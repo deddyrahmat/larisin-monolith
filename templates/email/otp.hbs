@@ -1,0 +1,108 @@
+<div style="text-align: center; margin-bottom: 24px;">
+  {{#if (eq purpose 'WITHDRAWAL')}}
+    <span class="badge badge-success" style="background-color: #dcfce7; color: #15803d; border: 1px solid #bbf7d0;">Otorisasi Penarikan Saldo</span>
+    <h2 style="margin-top: 12px; font-size: 22px; color: #0f172a;">Konfirmasi Penarikan Saldo Dompet 💰</h2>
+    <p class="text-muted" style="margin-top: 6px; font-size: 14px; line-height: 1.6;">
+      Halo <strong>{{#if name}}{{name}}{{else if firstName}}{{firstName}}{{else}}Mitra Penjual Larisin{{/if}}</strong>, permintaan penarikan saldo dompet toko Anda sedang diproses. Gunakan kode verifikasi (OTP) di bawah ini untuk mengonfirmasi dan melanjutkan transfer dana ke rekening bank Anda:
+    </p>
+  {{else if (eq purpose 'LOGIN_2FA')}}
+    <span class="badge badge-warning" style="background-color: #fef9c3; color: #a16207; border: 1px solid #fef08a;">Keamanan Akun &bull; 2FA</span>
+    <h2 style="margin-top: 12px; font-size: 22px; color: #0f172a;">Verifikasi Masuk Akun 🔐</h2>
+    <p class="text-muted" style="margin-top: 6px; font-size: 14px; line-height: 1.6;">
+      Halo <strong>{{#if name}}{{name}}{{else if firstName}}{{firstName}}{{else}}Pengguna Larisin{{/if}}</strong>, kami mendeteksi permintaan masuk (login) ke akun Larisin Anda. Gunakan kode verifikasi (OTP) di bawah ini untuk melanjutkan proses login:
+    </p>
+  {{else if (eq purpose 'PASSWORD_RESET')}}
+    <span class="badge badge-danger" style="background-color: #fee2e2; color: #b91c1c; border: 1px solid #fecaca;">Reset Kata Sandi</span>
+    <h2 style="margin-top: 12px; font-size: 22px; color: #0f172a;">Verifikasi Reset Kata Sandi 🔑</h2>
+    <p class="text-muted" style="margin-top: 6px; font-size: 14px; line-height: 1.6;">
+      Halo <strong>{{#if name}}{{name}}{{else if firstName}}{{firstName}}{{else}}Pengguna Larisin{{/if}}</strong>, kami menerima permintaan untuk mengatur ulang kata sandi akun Larisin Anda. Gunakan kode verifikasi (OTP) di bawah ini untuk membuat kata sandi baru:
+    </p>
+  {{else if (eq purpose 'PHONE_CHANGE')}}
+    <span class="badge badge-warning" style="background-color: #fef9c3; color: #a16207; border: 1px solid #fef08a;">Perubahan Akun</span>
+    <h2 style="margin-top: 12px; font-size: 22px; color: #0f172a;">Verifikasi Perubahan Data Akun 📱</h2>
+    <p class="text-muted" style="margin-top: 6px; font-size: 14px; line-height: 1.6;">
+      Halo <strong>{{#if name}}{{name}}{{else if firstName}}{{firstName}}{{else}}Pengguna Larisin{{/if}}</strong>, ada permintaan untuk mengubah nomor telepon pada akun Larisin Anda. Gunakan kode verifikasi (OTP) di bawah ini untuk mengonfirmasi perubahan data tersebut:
+    </p>
+  {{else}}
+    <span class="badge {{defaultVal badgeClass 'badge-info'}}">{{defaultVal badgeLabel "Pendaftaran Akun"}}</span>
+    <h2 style="margin-top: 12px; font-size: 22px; color: #0f172a;">{{defaultVal headerTitle "Verifikasi Pendaftaran Akun 🛡️"}}</h2>
+    <p class="text-muted" style="margin-top: 6px; font-size: 14px; line-height: 1.6;">
+      Halo <strong>{{#if name}}{{name}}{{else if firstName}}{{firstName}}{{else}}Pengguna Larisin{{/if}}</strong>, {{defaultVal actionText "terima kasih telah mendaftar di Larisin. Gunakan kode verifikasi (OTP) di bawah ini untuk menyelesaikan pendaftaran dan mengaktifkan akun Anda:"}}
+    </p>
+  {{/if}}
+</div>
+
+<!-- OTP Highlight Card -->
+<div style="background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%); border: 2px dashed #2563eb; border-radius: 14px; padding: 26px 20px; text-align: center; margin: 24px 0;">
+  <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px; color: #1e40af; margin-bottom: 8px;">
+    KODE VERIFIKASI (OTP)
+  </div>
+  <div style="font-size: 38px; font-weight: 800; letter-spacing: 12px; color: #1e3a8a; font-family: 'SF Mono', Monaco, Consolas, 'Courier New', monospace; display: inline-block; padding-left: 12px;">
+    {{otp}}
+  </div>
+  <div style="font-size: 13px; color: #475569; margin-top: 12px; font-weight: 500;">
+    ⏳ Kode berlaku selama <strong>{{defaultVal expiresInMinutes 5}} menit</strong>
+  </div>
+</div>
+
+<!-- Security Telemetry / Operation Metadata Box (Standar Tokopedia & Shopee 2026) -->
+<div class="info-box" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 20px; margin: 20px 0;">
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 8px;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px; width: 45%;">Keperluan Aktivitas</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 600; text-align: right;">
+      {{#if (eq purpose 'WITHDRAWAL')}}
+        Otorisasi Penarikan Saldo Toko
+      {{else if (eq purpose 'LOGIN_2FA')}}
+        Verifikasi Masuk Akun (2FA)
+      {{else if (eq purpose 'PASSWORD_RESET')}}
+        Reset Kata Sandi Akun
+      {{else if (eq purpose 'PHONE_CHANGE')}}
+        Perubahan Nomor Telepon
+      {{else}}
+        {{defaultVal activityLabel "Pendaftaran Akun Baru"}}
+      {{/if}}
+    </div>
+  </div>
+  {{#if email}}
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 8px;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px; width: 45%;">Email Akun</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 500; text-align: right; font-family: monospace;">{{email}}</div>
+  </div>
+  {{/if}}
+  <div class="info-row" style="display: table; width: 100%;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px; width: 45%;">Waktu Permintaan</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 500; text-align: right;">{{formatDate (defaultVal timestamp (formatDate createdAt))}}</div>
+  </div>
+</div>
+
+<!-- Security Alert Box -->
+<div style="background-color: #fffbeb; border-left: 4px solid #f59e0b; padding: 14px 16px; border-radius: 8px; margin: 22px 0;">
+  <div style="display: table; width: 100%;">
+    <div style="display: table-cell; width: 24px; vertical-align: top; font-size: 16px;">⚠️</div>
+    <div style="display: table-cell; vertical-align: top; padding-left: 8px;">
+      <strong style="color: #92400e; font-size: 13px;">PERINGATAN KEAMANAN:</strong>
+      <p style="margin: 4px 0 0 0; font-size: 12px; line-height: 1.5; color: #92400e;">
+        Jangan pernah membagikan kode verifikasi ini kepada siapa pun, termasuk pihak yang mengaku sebagai Customer Support atau Manajemen Larisin. Karyawan Larisin tidak pernah meminta kode OTP Anda.
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- Contextual Incident Response Footer -->
+<div style="font-size: 12px; color: #64748b; margin-top: 18px; text-align: center; line-height: 1.5;">
+  {{#if (eq purpose 'WITHDRAWAL')}}
+    Jika Anda <strong>tidak merasa melakukan penarikan dana</strong>, segera ubah kata sandi akun Anda atau hubungi <a href="https://larisin.com/help" style="color: #2563eb; text-decoration: underline; font-weight: 600;">Pusat Bantuan Larisin</a> demi melindungi saldo toko Anda.
+  {{else if (eq purpose 'LOGIN_2FA')}}
+    Jika Anda <strong>tidak mencoba masuk ke akun</strong>, seseorang mungkin mengetahui kata sandi Anda. Segera <a href="https://larisin.com/reset-password" style="color: #2563eb; text-decoration: underline; font-weight: 600;">ubah kata sandi akun Anda</a> sekarang.
+  {{else if (eq purpose 'PASSWORD_RESET')}}
+    Jika Anda <strong>tidak meminta reset kata sandi</strong>, abaikan email ini dan kata sandi Anda tetap aman. Namun jika aktivitas ini mencurigakan, segera amankan akun Anda.
+  {{else if (eq purpose 'PHONE_CHANGE')}}
+    Jika Anda <strong>tidak meminta perubahan data nomor telepon</strong>, segera hubungi <a href="https://larisin.com/help" style="color: #2563eb; text-decoration: underline; font-weight: 600;">Pusat Bantuan Larisin</a>.
+  {{else}}
+    {{#if securityNote}}
+      {{securityNote}}
+    {{else}}
+      Jika Anda tidak merasa melakukan pendaftaran akun di Larisin, abaikan email ini dengan aman.
+    {{/if}}
+  {{/if}}
+</div>

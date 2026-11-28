@@ -1,0 +1,87 @@
+import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
+
+export class RequestStepUpOtpDto {
+  @IsOptional()
+  @IsString()
+  purpose?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsIn(['EMAIL', 'WHATSAPP'])
+  channel?: 'EMAIL' | 'WHATSAPP';
+}
+
+export class ChangePasswordDto {
+  @IsOptional()
+  @IsString()
+  oldPassword?: string;
+
+  @IsOptional()
+  @IsString()
+  currentPassword?: string;
+
+  @IsNotEmpty({ message: 'Password baru wajib diisi' })
+  @IsString()
+  @MinLength(8, { message: 'Password baru minimal 8 karakter' })
+  newPassword!: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(6, 6, { message: 'Kode OTP harus 6 digit angka' })
+  @Matches(/^[0-9]{6}$/, { message: 'Kode OTP harus berupa 6 digit angka' })
+  otpCode?: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(6, 6, { message: 'Kode OTP harus 6 digit angka' })
+  @Matches(/^[0-9]{6}$/, { message: 'Kode OTP harus berupa 6 digit angka' })
+  otp?: string;
+}
+
+export class ForgotPasswordDto {
+  @IsNotEmpty({ message: 'Email wajib diisi' })
+  @IsEmail({}, { message: 'Format email tidak valid' })
+  email!: string;
+
+  @IsOptional()
+  @IsString()
+  @IsIn(['EMAIL', 'WHATSAPP'])
+  channel?: 'EMAIL' | 'WHATSAPP';
+}
+
+export class VerifyResetPasswordOtpDto {
+  @IsNotEmpty({ message: 'Email wajib diisi' })
+  @IsEmail({}, { message: 'Format email tidak valid' })
+  email!: string;
+
+  @IsNotEmpty({ message: 'Kode OTP wajib diisi' })
+  @IsString()
+  @Length(6, 6, { message: 'Kode OTP harus 6 digit angka' })
+  otp!: string;
+}
+
+export class ResendResetPasswordOtpDto {
+  @IsNotEmpty({ message: 'Email wajib diisi' })
+  @IsEmail({}, { message: 'Format email tidak valid' })
+  email!: string;
+
+  @IsOptional()
+  @IsString()
+  @IsIn(['EMAIL', 'WHATSAPP'])
+  channel?: 'EMAIL' | 'WHATSAPP';
+}
+
+export class ResetPasswordDto {
+  @IsOptional()
+  @IsEmail({}, { message: 'Format email tidak valid' })
+  email?: string;
+
+  @IsNotEmpty({ message: 'Token reset wajib disertakan' })
+  @IsString()
+  token!: string;
+
+  @IsNotEmpty({ message: 'Password baru wajib diisi' })
+  @IsString()
+  @MinLength(8, { message: 'Password baru minimal 8 karakter' })
+  password!: string;
+}

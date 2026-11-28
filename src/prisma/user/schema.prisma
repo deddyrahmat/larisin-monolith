@@ -1,0 +1,165 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-user"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id        String    @id @default(cuid())
+  email     String    @unique
+  name      String
+  password  String
+  role      String    @default("CUSTOMER")
+  isActive  Boolean   @default(true)
+  deletedAt DateTime? // <-- NEW field for Soft Delete
+  profile   Profile?
+  addresses Address[]
+  roles     UserRole[]
+  wishlistItems WishlistItem[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@map("users")
+}
+
+// Customer wishlist (auth-only). productId adalah referensi string ke
+// product-catalog DB — TANPA @relation lintas database (Database-per-Module Rule).
+// Detail produk di-hydrate via PRODUCT_CONTRACT.getPublicProductsBatch().
+model WishlistItem {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([productId])
+  @@map("wishlist_items")
+}
+
+model Profile {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phoneNumber   String?
+  birthDate     DateTime?
+  gender        String?
+  profileImage  String?
+  bio           String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("profiles")
+}
+
+model Address {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label       String   // "Home", "Office", "Other"
+  fullName    String
+  phoneNumber String
+  province    String
+  city        String
+  district    String
+  village     String
+  provinceCode String?
+  cityCode    String?
+  districtCode String?
+  villageCode String?
+  shippingGatewayCityId String?
+  postalCode  String
+  detail      String   // Detailed address (street, no., etc)
+  note        String?   // Notes address (colour, landmark, etc)
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("addresses")
+  @@index([userId])
+}
+
+enum RoleType {
+  GLOBAL
+  TENANT
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  name        String   @unique // Format: "resource:action" e.g., "product:create", "wallet:read"
+  description String?
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   // e.g., "Super Admin", "Vendor Owner", "Vendor Staff"
+  isSystem    Boolean  @default(false) // Jika true, role tidak bisa dihapus
+  type        RoleType // Enum: GLOBAL, TENANT (Vendor)
+  tenantId    String?  // <-- NEW field to support custom tenant roles
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@map("roles")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  @@id([roleId, permissionId])
+
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id       String   @id @default(uuid())
+  userId   String
+  roleId   String
+  tenantId String?    // NULL untuk role GLOBAL. Berisi vendorId untuk role TENANT
+  user     User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role     Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roleId, tenantId])
+  @@map("user_roles")
+}
+
+model RegionProvince {
+  code String @id
+  name String
+  @@map("regions_provinces")
+}
+
+model RegionRegency {
+  code String @id
+  provinceCode String
+  name String
+  shippingGatewayCityId String?
+  @@map("regions_regencies")
+}
+
+model RegionDistrict {
+  code String @id
+  regencyCode String
+  name String
+  @@map("regions_districts")
+}
+
+model RegionVillage {
+  code String @id
+  districtCode String
+  name String
+  postalCode String?
+  @@map("regions_villages")
+}

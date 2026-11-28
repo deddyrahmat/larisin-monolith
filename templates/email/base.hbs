@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <title>{{title}} — Larisin</title>
+  <style>
+    /* Reset & Base */
+    body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+    table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+    img { -ms-interpolation-mode: bicubic; border: 0; height: auto; line-height: 100%; outline: none; text-decoration: none; }
+    body { margin: 0; padding: 0; width: 100% !important; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+    
+    /* Layout */
+    .wrapper { width: 100%; table-layout: fixed; background-color: #f1f5f9; padding: 32px 0; }
+    .main-card { max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03); border: 1px solid #e2e8f0; }
+    .content-body { padding: 32px 28px; }
+    
+    /* Typography */
+    h1, h2, h3, h4 { color: #0f172a; margin: 0 0 12px 0; font-weight: 700; }
+    p { color: #334155; font-size: 15px; line-height: 1.6; margin: 0 0 16px 0; }
+    .text-muted { color: #64748b; font-size: 13px; }
+    
+    /* Components */
+    .btn-primary { display: inline-block; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color: #ffffff !important; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 15px; text-align: center; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25); }
+    .btn-secondary { display: inline-block; background-color: #f8fafc; color: #334155 !important; border: 1px solid #cbd5e1; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px; text-align: center; }
+    
+    /* Status Badges */
+    .badge { display: inline-block; padding: 6px 14px; border-radius: 9999px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+    .badge-success { background-color: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+    .badge-warning { background-color: #fef9c3; color: #a16207; border: 1px solid #fef08a; }
+    .badge-info { background-color: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+    .badge-danger { background-color: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
+    
+    /* Info Box & Tables */
+    .info-box { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin: 20px 0; }
+    .info-row { display: table; width: 100%; margin-bottom: 8px; }
+    .info-row:last-child { margin-bottom: 0; }
+    .info-label { display: table-cell; color: #64748b; font-size: 13px; width: 40%; }
+    .info-value { display: table-cell; color: #0f172a; font-size: 14px; font-weight: 600; text-align: right; }
+    
+    .item-table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+    .item-table th { text-align: left; padding: 10px 12px; background-color: #f8fafc; color: #64748b; font-size: 12px; font-weight: 600; border-bottom: 1px solid #e2e8f0; }
+    .item-table td { padding: 14px 12px; border-bottom: 1px solid #f1f5f9; color: #1e293b; font-size: 14px; }
+    
+    .divider { height: 1px; background-color: #e2e8f0; margin: 24px 0; }
+
+    @media only screen and (max-width: 620px) {
+      .main-card { width: 95% !important; border-radius: 12px !important; }
+      .content-body { padding: 24px 16px !important; }
+      .btn-primary { display: block !important; width: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <table class="main-card" role="presentation" cellpadding="0" cellspacing="0" width="100%">
+      <tr>
+        <td>
+          {{> header}}
+          <div class="content-body">
+            {{{body}}}
+          </div>
+          {{> footer}}
+        </td>
+      </tr>
+    </table>
+  </div>
+</body>
+</html>

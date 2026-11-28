@@ -1,0 +1,231 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-notification"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum NotificationType {
+  USER_WELCOME
+  USER_PASSWORD_RESET
+  USER_EMAIL_VERIFICATION
+  USER_SECURITY_ALERT
+  USER_STAFF_INVITATION
+  ORDER_CREATED
+  ORDER_CONFIRMED
+  ORDER_SHIPPED
+  ORDER_ARRIVED
+  ORDER_COMPLETED
+  ORDER_CANCELLED
+  ORDER_NEW_SELLER
+  PAYMENT_CREATED
+  PAYMENT_SUCCESS
+  PAYMENT_FAILED
+  PAYMENT_EXPIRED
+  PAYMENT_REFUND_INITIATED
+  PAYMENT_REFUND_SUCCESS
+  REVIEW_REMINDER_D3
+  REVIEW_REMINDER_D14
+  REVIEW_REMINDER_D25
+  REVIEW_RECEIVED
+  REVIEW_REPLY_RECEIVED
+  VENDOR_REGISTERED
+  VENDOR_VERIFICATION_SUBMITTED
+  VENDOR_VERIFICATION_APPROVED
+  VENDOR_VERIFICATION_REJECTED
+  VENDOR_SUSPENDED
+  VENDOR_WALLET_DISBURSEMENT
+  VENDOR_WITHDRAWAL_SUCCESS
+  VENDOR_WITHDRAWAL_FAILED
+  VENDOR_ACCOUNT_VERIFIED
+  SYSTEM_MAINTENANCE
+  SYSTEM_ANNOUNCEMENT
+}
+
+enum NotificationCategory {
+  TRANSACTIONAL
+  SECURITY
+  REMINDER
+  SYSTEM
+  MARKETING
+}
+
+enum NotificationChannel {
+  EMAIL
+  PUSH
+  IN_APP
+  SMS
+  WHATSAPP
+}
+
+enum NotificationPriority {
+  CRITICAL
+  TRANSACTIONAL
+  MARKETING
+}
+
+enum DeliveryStatus {
+  QUEUED
+  SENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED
+}
+
+model Notification {
+  id              String               @id @default(cuid())
+  userId          String
+  type            NotificationType
+  category        NotificationCategory
+  priority        NotificationPriority @default(TRANSACTIONAL)
+  title           String               @db.VarChar(200)
+  body            String               @db.Text
+  imageUrl        String?
+  actionUrl       String?
+  sourceService   String
+  sourceEventId   String?
+  referenceId     String?
+  referenceType   String?
+  idempotencyKey  String               @unique
+  isRead          Boolean              @default(false)
+  readAt          DateTime?
+  requestedChannels NotificationChannel[]
+  deliveries      NotificationDelivery[]
+  scheduledAt     DateTime?
+  sentAt          DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@index([userId, isRead])
+  @@index([userId, category])
+  @@index([userId, createdAt])
+  @@index([type])
+  @@index([referenceId])
+  @@index([scheduledAt])
+  @@map("notifications")
+}
+
+model NotificationDelivery {
+  id                String           @id @default(cuid())
+  notificationId    String
+  notification      Notification     @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  channel           NotificationChannel
+  status            DeliveryStatus   @default(QUEUED)
+  recipientAddress  String?
+  providerMessageId String?
+  providerResponse  Json?
+  attemptCount      Int              @default(0)
+  maxAttempts       Int              @default(3)
+  nextRetryAt       DateTime?
+  lastAttemptAt     DateTime?
+  failureReason     String?
+  queuedAt          DateTime         @default(now())
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  failedAt          DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  @@unique([notificationId, channel])
+  @@index([notificationId])
+  @@index([status])
+  @@index([channel])
+  @@index([nextRetryAt])
+  @@map("notification_deliveries")
+}
+
+model NotificationTemplate {
+  id          String              @id @default(cuid())
+  type        NotificationType    @unique
+  channel     NotificationChannel
+  subjectTemplate String?
+  titleTemplate   String
+  bodyTemplate    String          @db.Text
+  language    String              @default("id")
+  version     Int                 @default(1)
+  isActive    Boolean             @default(true)
+  createdBy   String?
+  updatedBy   String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([type, channel, language])
+  @@map("notification_templates")
+}
+
+model UserNotificationPreference {
+  id          String               @id @default(cuid())
+  userId      String               @unique
+  emailTransactional  Boolean      @default(true)
+  emailSecurity       Boolean      @default(true)
+  emailReminder       Boolean      @default(true)
+  emailMarketing      Boolean      @default(false)
+  emailSystem         Boolean      @default(true)
+  pushTransactional   Boolean      @default(true)
+  pushSecurity        Boolean      @default(true)
+  pushReminder        Boolean      @default(true)
+  pushMarketing       Boolean      @default(false)
+  pushSystem          Boolean      @default(true)
+  inAppTransactional  Boolean      @default(true)
+  inAppSecurity       Boolean      @default(true)
+  inAppReminder       Boolean      @default(true)
+  inAppMarketing      Boolean      @default(true)
+  inAppSystem         Boolean      @default(true)
+  isMuted             Boolean      @default(false)
+  mutedUntil          DateTime?
+  notificationEmail   String?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  @@map("user_notification_preferences")
+}
+
+model DeviceToken {
+  id          String    @id @default(cuid())
+  userId      String
+  token       String    @unique
+  platform    String
+  deviceName  String?
+  appVersion  String?
+  isActive    Boolean   @default(true)
+  lastUsedAt  DateTime  @default(now())
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([token])
+  @@index([userId, platform])
+  @@index([isActive])
+  @@map("device_tokens")
+}
+
+model NotificationDLQ {
+  id              String           @id @default(cuid())
+  notificationId  String?
+  channel         NotificationChannel
+  type            NotificationType
+  payload         Json
+  failureReason   String           @db.Text
+  attemptCount    Int
+  lastAttemptAt   DateTime
+  isResolved      Boolean          @default(false)
+  resolvedAt      DateTime?
+  resolvedBy      String?
+  resolutionNote  String?
+  createdAt       DateTime         @default(now())
+
+  @@index([isResolved])
+  @@index([channel])
+  @@index([type])
+  @@index([createdAt])
+  @@map("notification_dlq")
+}

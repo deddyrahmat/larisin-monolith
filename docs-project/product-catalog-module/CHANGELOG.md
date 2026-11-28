@@ -1,0 +1,35 @@
+---
+title: Changelog Product Catalog Module, Merchandising & Banner Engine
+module: product-catalog-module
+doc_type: reference
+status: stable
+owner: "@team-catalog"
+last_reviewed: 2026-11-24
+source_of_truth:
+  - docs-project/product-catalog-module/README.md
+  - docs-project/product-catalog-module/MIGRATION-MAP.md
+---
+
+# Changelog: Product Catalog Module, Merchandising & Banner Engine
+
+Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `product-catalog-module` dicatat pada berkas ini mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
+
+---
+
+## [2026.1-LTS] - 2026-11-24
+
+### Added
+
+- Pembangunan struktur dokumentasi lengkap `docs-project/product-catalog-module/` (**46 file**) mengikuti kerangka *Diátaxis* dan *gold-template* 6 modul sebelumnya (`user-module/` s/d `blog-module/`).
+- Konsolidasi dan pemetaan **45 kelompok/file dokumen legacy** dari `larisin-monolith/docs/` melalui [MIGRATION-MAP.md](./MIGRATION-MAP.md) (termasuk 7 dokumen inti `docs/product-catalog-module/*`, 14 berkas RFC `docs/promo-banner-ordering-2026/*`, `BENCHMARK_DAN_AUDIT_API_PROBLEM.md`, `migration-plans/plan-product.md`, dan 20+ dokumen lintas modul & arsip).
+- Dokumentasi *code-verified* untuk seluruh **17 file kode sumber** di `src/modules/product-catalog/`, **5 controller classes / 31+ routes & aliases**, **5 model Prisma** & **1 enum** (`src/prisma/product-catalog/schema.prisma`), **`PRODUCT_CONTRACT`** (8 method), **4 listened events**, **6 orphan emitted events**, **in-memory `catalogCache` & `cachedActiveBanners`**, **0 direct Redis keys**, dan **0 `@Cron`**.
+- Penyertaan spesifikasi *promotion-ready* **`[Planned / RFC v1.0]`** untuk blueprint `promo-banner-ordering-2026` (`PATCH /api/v1/admin/banners/:id/sequence`, `pg_advisory_xact_lock`, `<BannerSequenceCell />`, `ADR-0007` berstatus `proposed`) yang dapat langsung dipromosikan menjadi stabil hanya dengan menghapus label status saat implementasi selesai.
+- Penambahan 5 panduan integrasi frontend (B2C Catalog/PDP, B2C SEO/OG/Share, B2B Vendor Catalog/Promo, B2B Admin Banner/Category, dan Mobile RN Flash Sale), 4 Production Runbooks pada [40-security/data-privacy-and-operations.md](./40-security/data-privacy-and-operations.md), 7 ADR MADR 4.0, dan 3 rekaman histori.
+
+### Changed
+
+- **Rekonsiliasi Penuh terhadap Kode Aktual (`src/modules/product-catalog/`, `src/prisma/product-catalog/schema.prisma`, `scripts/seed/seed-product.ts`)**:
+  - Menghilangkan seluruh kontradiksi era microservice (port `3002`, gRPC `50052`, Kong, DB lama, env token lama, Multer 8 berkas + `batch-delete`, `ThrottlerModule`, serta kerusakan teks *find-and-replace*) dan menggantinya dengan realita Modular Monolith (NestJS 12 Fastify, Prisma 7, DB `larisin_products`, `PRODUCT_DATABASE_URL`, `DB_POOL_MAX_PRODUCT_CATALOG=6`, `PRODUCT_FILE_GATEWAY_TOKEN`, soft delete, `ACTIVE_VERIFIED` & `ACTIVE_BASIC`).
+  - Meluruskan mitos caching & pencarian: **0 Redis key langsung** (memakai in-memory `Map` 30s/15s + single-slot banner 60s) dan pencarian memakai Prisma `contains` (`ILIKE`) sementara kolom `search_vector` hanya *placeholder* skema.
+  - Memisahkan secara tegas 31+ rute aktif dari kontrak `[Planned / RFC v1.0]` `promo-banner-ordering-2026`.
+- Menambahkan blok `> [!WARNING] Implementation Note` secara jujur untuk seluruh **23 temuan *security gap*, bug, & *technical debt* (P0–P3)**: 3 rute `ProductMediaController` tanpa `@UseGuards`, Vendor Banner Takeover via `promotion:manage`, bypass *Vendor Sovereignty* lewat header `X-Shop-Id`, *stock overselling race condition* & stok varian diabaikan, bypass `ValidationPipe` di `PATCH /products/:id/status`, kebocoran `GET /banners?status=INACTIVE`, `CreateBannerDto.description` Prisma 500, `ShopAuditPublisher` payload mismatch, destructive `Category → Product` cascade, `update()` abaikan `categoryId`, *cache key collision* `catalogCache`, dan 0 file `*.spec.ts`.

@@ -1,0 +1,41 @@
+<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-danger">Pesanan Dibatalkan</span>
+  <h2 style="margin-top: 12px; font-size: 22px;">Pemberitahuan Pembatalan Pesanan ❌</h2>
+  <p class="text-muted">Halo <strong>{{defaultVal customerName (defaultVal shopName "Pelanggan Larisin")}}</strong>, pesanan dengan rincian di bawah ini telah dibatalkan.</p>
+</div>
+
+<div class="info-box" style="background-color: #fef2f2; border: 1px solid #fecaca;">
+  <div class="info-row">
+    <div class="info-label" style="color: #b91c1c;">No. Pesanan</div>
+    <div class="info-value" style="color: #b91c1c;">#{{orderNumber}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Alasan Pembatalan</div>
+    <div class="info-value">{{defaultVal reason "Dibatalkan oleh sistem / pengguna"}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Waktu Pembatalan</div>
+    <div class="info-value">{{formatDate timestamp}}</div>
+  </div>
+</div>
+
+{{#if totalAmount}}
+<div class="info-box" style="background-color: #ffffff; border: 1px solid #e2e8f0;">
+  <div class="info-row">
+    <div class="info-label">Total Nilai Pesanan</div>
+    <div class="info-value">{{formatRupiah totalAmount}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Status Pengembalian Dana</div>
+    <div class="info-value" style="color: #16a34a;">Diproses Otomatis (jika sudah terbayar)</div>
+  </div>
+</div>
+{{/if}}
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="https://larisin.com/orders/{{orderNumber}}" class="btn-secondary">Lihat Rincian Pembatalan</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px;">
+  Jika Anda membutuhkan bantuan lebih lanjut seputar pembatalan ini, silakan hubungi Pusat Bantuan Larisin.
+</p>

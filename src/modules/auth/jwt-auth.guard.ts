@@ -1,0 +1,83 @@
+import {
+  Injectable,
+  CanActivate,
+  ExecutionContext,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
+import type { FastifyRequest } from 'fastify';
+import { UnauthorizedAppException } from '../../core/exceptions/app.exception.js';
+import { ErrorCode } from '../../core/exceptions/error-codes.js';
+import { AuthCookieService } from './session/auth-cookie.service.js';
+import { resolveClientApp, CLIENT_APPS } from './session/client-app.js';
+
+interface RequestWithUser extends FastifyRequest {
+  user?: Record<string, unknown>;
+}
+
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+    private readonly cookies: AuthCookieService,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<RequestWithUser>();
+    const app = resolveClientApp(request);
+
+    const token = this.extractBearer(request) ?? this.cookies.readAccess(request, app);
+
+    if (!token) {
+      throw new UnauthorizedAppException(
+        'Missing authentication token',
+        ErrorCode.UNAUTHORIZED,
+      );
+    }
+
+    try {
+      const payload = await this.jwtService.verifyAsync<{
+        sub: string;
+        typ?: string;
+        aud?: string;
+        [key: string]: unknown;
+      }>(token, {
+        secret:
+          this.configService.get<string>('JWT_SECRET') ||
+          'larisin-default-jwt-secret-2026',
+      });
+
+      // If it's the new style token, check type and audience
+      if (payload.typ) {
+        if (payload.typ !== 'access') {
+          throw new UnauthorizedAppException('Wrong token type', ErrorCode.INVALID_TOKEN);
+        }
+        if (payload.aud !== CLIENT_APPS[app].aud) {
+          throw new UnauthorizedAppException(
+            'Token mismatch for client app',
+            ErrorCode.SESSION_AUDIENCE_MISMATCH,
+          );
+        }
+      }
+
+      request.user = { ...payload, id: payload.sub, userId: payload.sub };
+    } catch (error) {
+      if (error instanceof UnauthorizedAppException) {
+        throw error;
+      }
+      throw new UnauthorizedAppException(
+        'Invalid or expired token',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+    return true;
+  }
+
+  private extractBearer(request: FastifyRequest): string | undefined {
+    const authHeader = request.headers.authorization;
+    if (typeof authHeader !== 'string') return undefined;
+    const [type, token] = authHeader.split(' ');
+    return type === 'Bearer' ? token : undefined;
+  }
+}

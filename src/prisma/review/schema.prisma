@@ -1,0 +1,181 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-review"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model ReviewEligibility {
+  id              String            @id @default(cuid())
+  userId          String
+  subOrderId      String
+  shopId          String
+  productId       String
+  productName     String            @default("")
+  productImageUrl String?
+  status          EligibilityStatus @default(PENDING)
+  expiresAt       DateTime
+  remindersSent   Int               @default(0)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  review          Review?
+
+  @@unique([userId, subOrderId, productId])
+  @@index([userId])
+  @@index([productId])
+  @@map("review_eligibilities")
+}
+
+model Review {
+  id             String    @id @default(cuid())
+  eligibilityId  String    @unique
+  eligibility    ReviewEligibility @relation(fields: [eligibilityId], references: [id])
+  userId         String
+  productId      String
+  shopId         String
+  rating         Int       // 1 to 5
+  title          String?   @db.VarChar(150)
+  content        String?   @db.Text
+  isAnonymous    Boolean   @default(false)
+  helpfulVotes   Int       @default(0)
+  helpfulCount   Int       @default(0)
+  notHelpfulCount Int      @default(0)
+  isEdited       Boolean   @default(false)
+  editCount      Int       @default(0)
+  editableUntil  DateTime?
+  lastEditedAt   DateTime?
+  status         ReviewStatus @default(PUBLISHED)
+  
+  media          ReviewMedia[]
+  comments       ReviewComment[]
+  votes          ReviewVote[]
+
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([productId])
+  @@index([userId])
+  @@index([shopId])
+  @@map("reviews")
+}
+
+model ReviewMedia {
+  id        String    @id @default(cuid())
+  reviewId  String
+  review    Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  type      MediaType
+  url       String
+  fileId    String?
+  thumbnail String?   // Used for videos
+  createdAt DateTime  @default(now())
+
+  @@map("review_media")
+}
+
+model ReviewComment {
+  id        String    @id @default(cuid())
+  reviewId  String
+  review    Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  userId    String    // Either buyer or seller (shopId)
+  role      UserRole  @default(BUYER)
+  content   String    @db.Text
+  parentId  String?
+  parent    ReviewComment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: SetNull)
+  replies   ReviewComment[] @relation("CommentReplies")
+  
+  isDeleted Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@map("review_comments")
+}
+
+model ReviewVote {
+  id        String    @id @default(cuid())
+  reviewId  String
+  review    Review    @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  userId    String
+  createdAt DateTime  @default(now())
+
+  @@unique([reviewId, userId])
+  @@map("review_votes")
+}
+
+model ProductRatingAggregate {
+  productId      String    @id
+  averageRating  Float     @default(0) // Arithmetic Mean
+  bayesianScore  Float     @default(0) // Bayesian Average for sorting
+  totalReviews   Int       @default(0)
+  totalSold      Int       @default(0)
+  rating1Count   Int       @default(0)
+  rating2Count   Int       @default(0)
+  rating3Count   Int       @default(0)
+  rating4Count   Int       @default(0)
+  rating5Count   Int       @default(0)
+  updatedAt      DateTime  @updatedAt
+
+  @@map("product_rating_aggregates")
+}
+
+model VideoUploadSession {
+  id             String       @id @default(cuid())
+  userId         String
+  reviewId       String
+  uploadId       String
+  filePath       String
+  fileName       String
+  fileSize       Int
+  mimeType       String
+  totalParts     Int
+  completedParts Json         @default("[]")
+  status         UploadStatus @default(INITIATED)
+  failReason     String?
+  fileId         String?
+  publicUrl      String?
+  expiresAt      DateTime
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([userId])
+  @@index([reviewId])
+  @@map("video_upload_sessions")
+}
+
+enum EligibilityStatus {
+  PENDING
+  REVIEWED
+  EXPIRED
+}
+
+enum ReviewStatus {
+  PUBLISHED
+  HIDDEN
+  DELETED
+}
+
+enum MediaType {
+  IMAGE
+  VIDEO
+}
+
+enum UserRole {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+enum UploadStatus {
+  INITIATED
+  UPLOADING
+  COMPLETING
+  COMPLETED
+  FAILED
+  ABORTED
+}

@@ -1,0 +1,108 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-payment"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Payment {
+  id                String   @id @default(cuid())
+  orderId           String   @unique
+  userId            String
+  
+  // Amount
+  amount            Float
+  
+  // Payment Method
+  paymentMethod     String   @default("bank_transfer") // bank_transfer, e_wallet, card, etc
+  
+  // Payment Status
+  status            PaymentStatus @default(UNPAID)
+  
+  // Transaction Details
+  transactionId     String?  @unique
+  transactionToken  String?
+  transactionStatus String?
+  
+  // Virtual Account (if using bank transfer)
+  vaNumber          String?
+  bankCode          String?
+  
+  // Card Details (if using card)
+  maskedCard        String?
+  cardType          String?
+  
+  // Timestamps
+  expiresAt         DateTime
+  paidAt            DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  // Logs
+  logs              PaymentLog[]
+
+  @@index([orderId])
+  @@index([userId])
+  @@index([status])
+}
+
+enum PaymentStatus {
+  UNPAID
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+  REFUNDED
+}
+
+model PaymentLog {
+  id          String   @id @default(cuid())
+  paymentId   String
+  
+  // Log Details
+  status      String
+  message     String
+  errorCode   String?
+  errorMessage String?
+  
+  // Raw Response
+  rawData     Json?
+  
+  createdAt   DateTime @default(now())
+  
+  payment     Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+}
+
+model Refund {
+  id            String   @id @default(cuid())
+  paymentId     String
+  
+  // Refund Details
+  amount        Float
+  reason        String
+  status        RefundStatus @default(PENDING)
+  
+  // Transaction
+  transactionId String?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([paymentId])
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  PROCESSED
+  REJECTED
+  FAILED
+}

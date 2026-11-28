@@ -1,0 +1,16 @@
+node_modules
+dist
+npm-debug.log
+yarn-error.log
+.pnpm-debug.log
+.git
+.gitignore
+.env
+.env.local
+.DS_Store
+*.md
+docs
+test
+coverage
+.idea
+.vscode

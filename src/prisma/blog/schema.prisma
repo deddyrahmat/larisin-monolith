@@ -1,0 +1,99 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-blog"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model BlogCategory {
+  id          String    @id @default(cuid())
+  name        String    @unique // cth: "Review", "Tips", "Berita"
+  slug        String    @unique
+  description String?
+  articles    Article[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("blog_categories")
+}
+
+model Tag {
+  id        String       @id @default(cuid())
+  name      String       @unique
+  slug      String       @unique
+  articles  ArticleTag[]
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@map("blog_tags")
+}
+
+model Article {
+  id             String           @id @default(cuid())
+  title          String
+  slug           String           @unique
+  excerpt        String           @db.Text
+  content        String           @db.Text // Format MDX/HTML
+  thumbnailUrl   String
+  readingTime    Int              @default(1) // dalam menit
+  
+  // Status Publikasi
+  isFeatured     Boolean          @default(false)
+  status         ArticleStatus    @default(DRAFT)
+  publishedAt    DateTime?
+  
+  // SEO Meta
+  metaTitle      String?
+  metaDesc       String?
+  
+  // Relasi
+  authorId       String           // Reference ke User Service (UUID/CUID admin)
+  authorName     String           // Denormalisasi untuk read-heavy
+  categoryId     String
+  category       BlogCategory     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  
+  tags           ArticleTag[]
+  productEmbeds  ArticleProduct[] // Relasi ke product-catalog
+  
+  viewCount      Int              @default(0)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@map("articles")
+  @@index([slug])
+  @@index([status, publishedAt])
+  @@index([categoryId])
+}
+
+model ArticleTag {
+  articleId String
+  tagId     String
+  article   Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  tag       Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([articleId, tagId])
+  @@map("article_tags")
+}
+
+// Untuk Embed Produk di dalam Artikel
+model ArticleProduct {
+  id         String   @id @default(cuid())
+  articleId  String
+  productId  String   // ID produk dari product-catalog-service
+  article    Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  
+  @@unique([articleId, productId])
+  @@map("article_products")
+}
+
+enum ArticleStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}

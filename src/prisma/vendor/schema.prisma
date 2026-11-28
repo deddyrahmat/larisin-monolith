@@ -1,0 +1,362 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-vendor"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ShopStatus {
+  ACTIVE_BASIC
+  ACTIVE_VERIFIED
+  SUSPENDED
+  INACTIVE
+}
+
+enum VerificationStatus {
+  UNVERIFIED
+  PENDING_REVIEW
+  VERIFIED
+  REJECTED
+}
+
+enum CourierName {
+  JNE
+  J_T
+  SICEPAT
+  TIKI
+  POS
+  GRAB
+  GOJEK
+}
+
+model Shop {
+  id                  String             @id @default(cuid())
+  userId              String             @unique // Link ke User dari user-service
+  name                String
+  slug                String             @unique
+  description         String?
+  category            String?
+  status              ShopStatus         @default(ACTIVE_BASIC)
+  verificationStatus  VerificationStatus @default(UNVERIFIED)
+  documentKtpUrl      String?
+  documentNpwpUrl     String?
+  logoUrl             String?
+  bannerUrl           String?
+  address             String?
+  city                String?
+  cityCode            String?
+  shippingGatewayCityId String?
+  province            String?
+  postalCode          String?
+  latitude            Float?
+  longitude           Float?
+  // Bank Details (Deprecated: Gunakan ShopBankAccount)
+  bankCode          String?
+  bankAccountNumber String?
+  bankAccountName   String?
+  rejectionReason     String?
+  verifiedAt          DateTime?
+  verifiedBy          String?
+
+  // Dynamic limits per shop (null fallback to PlatformSettings)
+  maxStaffQuota       Int?
+  maxCustomRolesQuota Int?
+
+  couriers    ShopCourier[]
+  wallet      SellerWallet?
+  withdrawals Withdrawal[]
+  bankAccounts ShopBankAccount[]
+  bankAccountChangeLogs BankAccountChangeLog[]
+  members               ShopMember[]
+  staffInvitations      ShopStaffInvitation[]
+  activityLogs          ShopActivityLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@map("shops")
+}
+
+model ShopCourier {
+  id          String      @id @default(cuid())
+  shopId      String
+  courierName CourierName
+  isActive    Boolean     @default(true)
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([shopId, courierName])
+  @@index([shopId])
+  @@map("shop_couriers")
+}
+
+enum WalletTier {
+  BASIC
+  VERIFIED
+}
+
+model SellerWallet {
+  id                      String      @id @default(cuid())
+  shopId                  String      @unique
+  tier                    WalletTier  @default(BASIC)
+  balance                 Decimal     @default(0)         @db.Decimal(15, 2)
+  frozenBalance           Decimal     @default(0)         @db.Decimal(15, 2)
+  totalEarnings           Decimal     @default(0)         @db.Decimal(15, 2)
+  totalWithdrawn          Decimal     @default(0)         @db.Decimal(15, 2)
+  // Limit bulanan untuk tier BASIC
+  monthlyWithdrawalLimit  Decimal?    @db.Decimal(15, 2)
+  monthlyWithdrawnAmount  Decimal     @default(0)         @db.Decimal(15, 2)
+  currentMonthYear        String?
+
+  shop         Shop                @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  transactions WalletTransaction[]
+  withdrawals  Withdrawal[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([shopId])
+  @@map("seller_wallets")
+}
+
+enum TransactionType {
+  CREDIT // Dana masuk (dari order)
+  DEBIT // Dana keluar (withdrawal)
+}
+
+model WalletTransaction {
+  id              String          @id @default(cuid())
+  walletId        String
+  transactionType TransactionType
+  amount          Decimal         @db.Decimal(15, 2)
+  description     String
+  referenceId     String?         @unique // ID dari suborder atau withdrawal
+
+  wallet SellerWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([walletId])
+  @@index([referenceId])
+  @@map("wallet_transactions")
+}
+
+enum WithdrawalStatus {
+  PENDING
+  PENDING_REVIEW
+  APPROVED
+  PROCESSING
+  SUCCESS
+  REJECTED
+  CANCELLED
+}
+
+model Withdrawal {
+  id     String           @id @default(cuid())
+  walletId String
+  shopId String
+  amount Decimal          @db.Decimal(15, 2)
+  status WithdrawalStatus @default(PENDING)
+
+  // Bank Details Snapshot
+  shopBankAccountId String?
+  shopBankAccount   ShopBankAccount? @relation(fields: [shopBankAccountId], references: [id])
+  bankCode          String
+  bankAccountNumber String
+  bankAccountName   String
+
+  // Admin Notes
+  adminNotes      String?
+  processedAt     DateTime?
+  processedBy     String? // Admin user ID
+  proofUrl        String?
+  referenceNumber String?
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  wallet SellerWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([shopId])
+  @@index([status])
+  @@map("withdrawals")
+}
+
+enum BankAccountStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  READY
+  INACTIVE
+  BLOCKED
+}
+
+model ShopBankAccount {
+  id                String            @id @default(cuid())
+  shopId            String
+  shop              Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  bankCode          String
+  bankName          String
+  bankAccountNumber String
+  bankAccountName   String
+
+  status            BankAccountStatus @default(PENDING_VERIFICATION)
+  isPrimary         Boolean           @default(false)
+  isBlocked         Boolean           @default(false)
+  blockedReason     String?
+
+  verifiedAt        DateTime?
+  activeAt          DateTime?
+
+  addedByIp         String?
+  verifiedByOtp     Boolean           @default(false)
+  lastUsedAt        DateTime?
+  deactivatedAt     DateTime?
+
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  withdrawals       Withdrawal[]
+  changeLogs        BankAccountChangeLog[]
+
+  @@index([shopId])
+  @@index([shopId, isPrimary])
+  @@index([shopId, status])
+  @@map("shop_bank_accounts")
+}
+
+enum BankAccountAction {
+  ADDED
+  OTP_SENT
+  OTP_VERIFIED
+  OTP_FAILED
+  SET_PRIMARY
+  DEACTIVATED
+  BLOCKED_BY_ADMIN
+  UNBLOCKED_BY_ADMIN
+}
+
+model BankAccountChangeLog {
+  id              String            @id @default(cuid())
+  shopId          String
+  shop            Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  bankAccountId   String?
+  bankAccount     ShopBankAccount?  @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  
+  action          BankAccountAction
+  performedBy     String
+  performedByRole String
+  ipAddress       String?
+  userAgent       String?
+  metadata        Json?
+  
+  createdAt       DateTime          @default(now())
+
+  @@index([shopId])
+  @@index([bankAccountId])
+  @@map("bank_account_change_logs")
+}
+
+enum ShopMemberStatus {
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+enum StaffInvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  CANCELLED
+}
+
+enum ActivityLogCategory {
+  PRODUCT
+  PROMOTION
+  ORDER
+  STAFF
+  SHOP
+  FINANCE
+}
+
+model ShopMember {
+  id               String           @id @default(cuid())
+  shopId           String
+  shop             Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  userId           String           // Reference ke User DB (usr_...)
+  roleId           String           // Reference ke Role DB (TENANT)
+  roleNameSnapshot String           // Snapshot nama role saat ditugaskan
+  jobTitle         String?          // Deskripsi/jabatan opsional internal
+  isOwner          Boolean          @default(false)
+  status           ShopMemberStatus @default(ACTIVE)
+  invitedBy        String?          // User ID pengundang
+  joinedAt         DateTime         @default(now())
+  lastAccessAt     DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@unique([shopId, userId])
+  @@index([shopId])
+  @@index([userId])
+  @@index([shopId, status])
+  @@map("shop_members")
+}
+
+model ShopStaffInvitation {
+  id         String                @id @default(cuid())
+  shopId     String
+  shop       Shop                  @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  email      String
+  name       String
+  roleId     String
+  jobTitle   String?
+  tokenHash  String                @unique // SHA-256 hash dari activation token
+  status     StaffInvitationStatus @default(PENDING)
+  invitedBy  String                // User ID yang mengundang
+  expiresAt  DateTime
+  acceptedAt DateTime?
+  createdAt  DateTime              @default(now())
+  updatedAt  DateTime              @updatedAt
+
+  @@index([shopId])
+  @@index([email])
+  @@index([shopId, status])
+  @@map("shop_staff_invitations")
+}
+
+model ShopActivityLog {
+  id                  String              @id @default(cuid())
+  shopId              String
+  shop                Shop                @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  actorUserId         String              // ID user pelaku
+  actorNameSnapshot   String              // Snapshot nama saat aksi
+  actorEmailSnapshot  String              // Snapshot email saat aksi
+  actorRoleSnapshot   String              // Snapshot role saat aksi
+  category            ActivityLogCategory
+  action              String              // Kode aksi: PRODUCT_CREATED, PROMO_DISCOUNT_SET, dll
+  targetType          String?             // PRODUCT, SUB_ORDER, STAFF_MEMBER, dll
+  targetId            String?             // ID entitas target
+  targetLabel         String?             // Label deskriptif (nama produk, invoice, dll)
+  changes             Json?               // Snapshot diff: { before: {...}, after: {...} }
+  ipAddress           String?
+  userAgent           String?
+  traceId             String?
+  createdAt           DateTime            @default(now())
+
+  @@index([createdAt])
+  @@index([shopId, createdAt(sort: Desc)])
+  @@index([shopId, category, createdAt(sort: Desc)])
+  @@map("shop_activity_logs")
+}

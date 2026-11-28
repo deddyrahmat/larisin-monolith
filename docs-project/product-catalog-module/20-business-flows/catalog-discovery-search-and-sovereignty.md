@@ -1,0 +1,235 @@
+---
+title: Penemuan Katalog, Pencarian, PDP & Vendor Sovereignty Mode
+module: product-catalog-module
+doc_type: explanation
+status: stable
+owner: "@team-catalog"
+last_reviewed: 2026-11-24
+source_of_truth:
+  - src/modules/product-catalog/controller/product-catalog.controller.ts
+  - src/modules/product-catalog/service/product-catalog.service.ts
+  - src/modules/product-catalog/dto/product.dto.ts
+  - src/modules/product-catalog/presenter/product.presenter.ts
+  - src/prisma/product-catalog/schema.prisma
+  - src/core/security/api-rate-limit.guard.ts
+---
+
+# Penemuan Katalog, Pencarian, PDP & Vendor Sovereignty Mode
+
+## 1. Ringkasan, Aktor & Prasyarat
+
+Alur ini mencakup seluruh jalur baca (*read path*) berfrekuensi tinggi pada `product-catalog-module`: listing katalog multifilter & koleksi virtual (`GET /api/v1/products`), pencarian teks cepat (`GET /api/v1/products/search`), halaman detail produk atau *Product Detail Page* / PDP (`by-slug/:slug`, `slug/:slug`, `:id`, `id/:id`), produk terkait (`:id/related`), serta **Vendor Sovereignty Mode** yang memisahkan visibilitas produk *draft*/arsip khusus pemilik toko dari katalog publik dan Panel Admin.
+
+- **Tujuan Bisnis**: Menyajikan pengalaman penemuan produk (*discovery*) berlatensi rendah untuk Storefront Web B2C dan Aplikasi Mobile melalui *in-memory caching* (`catalogCache`), pengurutan fleksibel (11 `SortOption` & 4 koleksi virtual), serta memberikan pandangan manajemen etalase lengkap (`statusCounts`) bagi pemilik toko di Seller Center dalam satu *round-trip* API.
+- **Aktor Terlibat**:
+  - **Guest / Customer (B2C Web & Mobile)**: Membaca produk berstatus `isActive = true` dan `deletedAt = null`.
+  - **Vendor Owner / Staff (Seller Center)**: Mengakses etalase tokonya sendiri (`shopId` cocok dengan klaim JWT / `tenant_permissions`) sehingga dapat memfilter produk `ACTIVE`, `INACTIVE`, maupun `ALL` beserta ringkasan `meta.statusCounts`.
+  - **Platform Admin**: Secara prinsip *Vendor Sovereignty*, admin hanya melihat produk berstatus `ACTIVE` pada katalog publik (tidak melihat produk *draft* non-aktif milik vendor).
+- **Prasyarat**:
+  - Seluruh endpoint baca bersifat publik atau opsional terautentikasi (`OptionalJwtAuthGuard`).
+  - Rate limit global `ApiRateLimitGuard` menerapkan tier `public_read` (default `240 req / 60 detik` per IP).
+  - Database `larisin_products` memiliki indeks komposit *hot path* `@@index([deletedAt, isActive, createdAt(sort: Desc)])` dan `@@index([shopId, deletedAt, isActive, createdAt(sort: Desc)])`.
+
+---
+
+## 2. Diagram Alur (Sequence Diagram)
+
+Diagram berikut memperlihatkan percabangan *Public Discovery* vs *Vendor Sovereignty Mode* pada `GET /api/v1/products`, alur pencarian `ILIKE`, dan akses PDP.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client as "B2C / Mobile / Seller Center"
+    participant Guard as "ApiRateLimitGuard & OptionalJwtAuthGuard"
+    participant Ctrl as "ProductCatalogController"
+    participant Svc as "ProductCatalogService"
+    participant Cache as "In-Memory catalogCache (max 200)"
+    participant DB as "PostgreSQL (larisin_products)"
+
+    rect rgb(235, 245, 255)
+        note over Client,DB: "Alur 1: Listing Katalog & Vendor Sovereignty (GET /api/v1/products)"
+        Client->>Guard: "GET /api/v1/products?shopId=...&category=...&sort=..."
+        Guard->>Ctrl: "Lolos rate limit (240/60s); req.user diisi bila JWT valid"
+        Ctrl->>Ctrl: "Susun userContext (req.user + fallback X-Shop-Id/X-Tenant-Id)"
+        Ctrl->>Svc: "findAll(filters, userContext)"
+        Svc->>Svc: "Evaluasi isOwnerVendor & susun cacheKey (cat:* vs vendor:*)"
+        Svc->>Cache: "getCache(cacheKey)"
+        alt "Cache Hit (TTL 30s public / 15s vendor)"
+            Cache-->>Svc: "Cached responsePayload"
+            Svc-->>Client: "200 OK (langsung dari RAM)"
+        else "Cache Miss"
+            opt "Ada filter category / categoryId / categorySlug"
+                Svc->>DB: "resolveCategoryIds() -> category + 1-level children"
+                DB-->>Svc: "categoryIds[]"
+            end
+            alt "isOwnerVendor === true (Vendor Sovereignty Mode)"
+                Svc->>DB: "Promise.all([findMany, groupBy(isActive), count(promo)])"
+                DB-->>Svc: "items + statusCounts { all, active, inactive, promo }"
+                Svc->>Cache: "setCache(cacheKey, payload, 15s)"
+            else "Public / Platform Admin"
+                Svc->>Svc: "Paksa where.isActive = true"
+                Svc->>DB: "Promise.all([findMany, count])"
+                DB-->>Svc: "items + total"
+                Svc->>Cache: "setCache(cacheKey, payload, 30s)"
+            end
+            Svc-->>Ctrl: "{ data: MappedProduct[], meta }"
+            Ctrl-->>Client: "200 OK (ResponseInterceptor Envelope)"
+        end
+    end
+
+    rect rgb(245, 250, 235)
+        note over Client,DB: "Alur 2: Search (ILIKE) & PDP (by-slug / :id / :id/related)"
+        Client->>Ctrl: "GET /api/v1/products/search?q=laptop&limit=10"
+        Ctrl->>Svc: "search(query, min(limit, 50))"
+        Svc->>DB: "product.findMany (ILIKE pada name OR description, isActive=true)"
+        DB-->>Svc: "Product[]"
+        Svc-->>Client: "200 OK (MappedProduct[])"
+
+        Client->>Ctrl: "GET /api/v1/products/by-slug/:slug (atau /:id)"
+        Ctrl->>Svc: "findBySlug / findOne (userContext)"
+        Svc->>DB: "product.findUnique (+ images, variants, category)"
+        alt "!product || deletedAt || (!isActive && !isOwnerVendor)"
+            Svc-->>Client: "404 PRODUCT_NOT_FOUND"
+        else "Valid"
+            Svc-->>Client: "200 OK (MappedProduct)"
+        end
+    end
+```
+
+---
+
+## 3. Langkah-Langkah Detail & Alur Eksekusi
+
+### 3.1 Listing Katalog & Koleksi Virtual (`GET /api/v1/products`)
+
+1. **Resolusi Konteks Pengguna**: `OptionalJwtAuthGuard` mengekstrak `req.user` jika token valid (atau membiarkannya `undefined` untuk tamu). Controller membentuk `userContext` dengan menggabungkan `req.user`, `shopId`, dan `role`.
+2. **Evaluasi *Vendor Sovereignty Mode***:
+   `isOwnerVendor` bernilai `true` bila:
+   - `userContext.shopId` ada dan sama dengan `filters.shopId`, **atau**
+   - `filters.shopId` terdaftar sebagai kunci dalam `userContext.tenant_permissions`.
+3. **Pemeriksaan *In-Memory Cache* (`catalogCache`)**:
+   - Mode publik memakai prefix kunci `cat:...` dengan TTL **30 detik**.
+   - Mode vendor pemilik memakai prefix kunci `vendor:...` dengan TTL **15 detik**.
+   - Kapasitas maksimum `Map` adalah **200 entri**; jika `size > 200`, seluruh isi cache dibersihkan (`catalogCache.clear()`) sebelum menyimpan entri baru.
+4. **Penyaringan Status Aktif**:
+   - Jika `isOwnerVendor === false`: `where.isActive = true` **selalu dipaksakan** bersama `deletedAt: null`.
+   - Jika `isOwnerVendor === true`: mengikuti `filters.isActive` (`true`/`false`) atau `filters.status` (`ACTIVE`, `INACTIVE`, atau `ALL`/kosong untuk menampilkan keduanya).
+5. **Resolusi Kategori (`resolveCategoryIds`)**:
+   - Menerima `categoryId`, `category`, atau `categorySlug`.
+   - Mencari kategori berdasarkan `id` atau `slug` beserta `children` langsung (1 tingkat) lalu memfilter `where.categoryId = { in: [cat.id, ...childrenIds] }`.
+6. **Filter Tambahan & Pencarian**: Mendukung `shopId`, `slug`, `minPrice`/`maxPrice`, `minRating` (`rating >= minRating`), `inStock` (`stock > 0`), `hasDiscount` (`discountPercent > 0` atau `<= 0`), `productType === '_deals'` (`discountPercent > 0`), serta `search` (`contains` *case-insensitive* pada `name` dan `description`).
+7. **Pengurutan (Sort & Virtual Collections)**:
+   - Prioritas terendah ke tertinggi: default `createdAt: 'desc'` → `filters.sort` (11 nilai `SortOption`) → `filters.sortBy` + `filters.sortOrder` → **override tertinggi** oleh `filters.productType`.
+8. **Eksekusi Query & Agregasi**:
+   - **Mode Vendor**: Menjalankan 3 query paralel (`findMany`, `groupBy({ by: ['isActive'] })`, dan `count` produk promo) dalam satu `Promise.all` agar tidak membebani *connection pool* (`DB_POOL_MAX_PRODUCT_CATALOG=6`). Menghasilkan `meta.statusCounts: { all, active, inactive, promo }`.
+   - **Mode Publik**: Menjalankan 2 query paralel (`findMany` dan `count`).
+9. **Presentasi Seragam**: Tiap produk dipetakan melalui `toPublicProduct(item, { isFlashSale })`.
+
+### 3.2 Pencarian Cepat (`GET /api/v1/products/search`)
+
+1. Memvalidasi parameter query `q` (wajib ada; jika kosong → `400 BAD_REQUEST` `'Parameter q diperlukan'`).
+2. Membatasi `limit` default `10` dan maksimum `50` (`Math.min(+limit, 50)`).
+3. Menjalankan query Prisma `product.findMany` dengan filter `isActive: true`, `deletedAt: null`, dan `OR: [{ name: { contains: query, mode: 'insensitive' } }, { description: { contains: query, mode: 'insensitive' } }]`.
+4. **Klarifikasi Mitos FTS (`tsvector`)**: Meskipun `schema.prisma` baris 66 memiliki kolom `searchVector Unsupported("tsvector")? @map("search_vector")`, kode aktual **tidak menggunakan PostgreSQL Full-Text Search** (`to_tsvector` / `plainto_tsquery` / `@@`). Seluruh pencarian saat ini dieksekusi dengan operator SQL `ILIKE '%query%'` melalui Prisma `contains`.
+
+### 3.3 Halaman Detail Produk (PDP) & Produk Terkait
+
+1. **By Slug**: `GET /api/v1/products/by-slug/:slug` (kanonik) dan alias `GET /api/v1/products/slug/:slug` memanggil `findBySlug(slug, userContext)`.
+2. **By ID**: `GET /api/v1/products/:id` (kanonik) dan alias legacy `GET /api/v1/products/id/:id` memanggil `findOne(id, userContext)`.
+3. **Proteksi *Vendor Sovereignty* di PDP**: Jika `!product || product.deletedAt`, atau jika `!product.isActive && !isOwnerVendor`, service melempar `404 PRODUCT_NOT_FOUND` (menyembunyikan keberadaan produk arsip dari publik maupun admin).
+4. **Produk Terkait (`GET /api/v1/products/:id/related`)**: Default `limit = 8` (maks `20`), mengambil produk lain dalam `categoryId` yang sama dengan `id: { not: productId }`, `isActive: true`, `deletedAt: null`.
+
+---
+
+## 4. Aturan Bisnis & Validasi
+
+### 4.1 Tabel 11 `SortOption` & Dynamic `sortBy`
+
+| Nilai `sort` (`SortOption`) | Order SQL (Prisma) | Nilai `sortBy` Alternatif |
+|---|---|---|
+| `latest` *(default)* | `{ createdAt: 'desc' }` | `createdAt`, `created` |
+| `oldest` | `{ createdAt: 'asc' }` | `createdAt` + `sortOrder=asc` |
+| `price_asc` | `{ price: 'asc' }` | `price` + `sortOrder=asc` |
+| `price_desc` | `{ price: 'desc' }` | `price` + `sortOrder=desc` |
+| `name_asc` | `{ name: 'asc' }` | `name` + `sortOrder=asc` |
+| `name_desc` | `{ name: 'desc' }` | `name` + `sortOrder=desc` |
+| `stock_asc` | `{ stock: 'asc' }` | `stock` + `sortOrder=asc` |
+| `stock_desc` | `{ stock: 'desc' }` | `stock` + `sortOrder=desc` |
+| `popular` | `{ totalSold: 'desc' }` | `sold`, `totalSold` |
+| `rating` | `{ ratingScore: 'desc' }` | `rating`, `ratingScore` |
+| `discount_desc` | `{ discountPercent: 'desc' }` | *(tidak tersedia di `sortBy`)* |
+
+### 4.2 Koleksi Virtual (`productType`)
+
+| `productType` | Filter Tambahan | Override `orderBy` | Efek `isFlashSale` |
+|---|---|---|---|
+| `_deals` | `discountPercent > 0` (jika `hasDiscount` tidak diset) | `{ discountPercent: 'desc' }` | `true` (bila `discountPercent > 0`) |
+| `_featured_products` | *(tidak ada)* | `{ totalSold: 'desc' }` | `false` (kecuali `sort=discount_desc`) |
+| `_trending_products` | *(tidak ada)* | `[{ ratingScore: 'desc' }, { totalSold: 'desc' }, { createdAt: 'desc' }]` | `false` (kecuali `sort=discount_desc`) |
+| `_new_arrivals` | *(tidak ada)* | `{ createdAt: 'desc' }` | `false` (kecuali `sort=discount_desc`) |
+
+### 4.3 Validasi Query (`FindProductsDto`)
+
+- `page`: angka bulat ≥ 1 (default `1`).
+- `limit`: angka bulat 1–100 (default `20`).
+- `minPrice`, `maxPrice`: angka ≥ 0.
+- `minRating`: angka 1–5.
+- `sort`: harus salah satu dari 11 nilai enum `SortOption`.
+- `isActive`, `hasDiscount`, `inStock`: auto-transform dari string `'true'`/`'false'` ke boolean.
+
+---
+
+## 5. Edge Cases & Error Handling
+
+### 5.1 Matriks Penanganan Error
+
+| Skenario / Edge Case | Perilaku Sistem | HTTP Status & `error.code` | Dampak / Rollback |
+|---|---|---|---|
+| `GET /products/search` tanpa query `q` | Controller melempar `BadRequestAppException` | `400 BAD_REQUEST` | Tidak ada query DB |
+| Parameter `limit > 100` atau `sort` di luar enum pada `GET /products` | Ditolak `ValidationPipe` | `400 VALIDATION_ERROR` | Tidak ada query DB |
+| Slug atau ID produk tidak ditemukan / sudah *soft-deleted* | `findBySlug()` / `findOne()` melempar `NotFoundAppException` | `404 PRODUCT_NOT_FOUND` | Tidak ada perubahan state |
+| Produk berstatus `isActive = false` diakses publik atau bukan pemilik toko | Service menyamarkan sebagai tidak ditemukan | `404 PRODUCT_NOT_FOUND` | Mencegah enumerasi produk *draft* |
+| Rate limit `public_read` terlampaui (`> 240 req/60s`) | `ApiRateLimitGuard` memblokir dengan header `Retry-After` | `429 RATE_LIMIT_EXCEEDED` | Tidak ada query DB |
+| `resolveCategoryIds` gagal (mis. DB error sementara) | Ditangkap `try/catch`, fallback ke `[identifier]` | `200 OK` (atau error di query utama) | Degradasi ringan tanpa sub-kategori |
+
+### 5.2 Concurrency & Cache Behavior
+
+- **Multi-Instance Cache Skew**: Karena `catalogCache` disimpan di memori proses Node.js (`Map`), pada deployment multi-replika, mutasi produk pada Pod A hanya mengosongkan RAM Pod A. Pod B tetap menyajikan data lama hingga TTL berakhir (maks 30 detik untuk publik, 15 detik untuk vendor).
+- **Cache Stampede & Full Clear**: Saat `catalogCache.size > 200`, `setCache()` memanggil `this.catalogCache.clear()`, mengosongkan seluruh kunci sekaligus sehingga request serentak berikutnya serentak menembus PostgreSQL.
+
+---
+
+## 6. Catatan Implementasi Aktual (Implementation Notes)
+
+> [!WARNING] Implementation Note — Temuan Keamanan P0 & Bug P2 pada Kode Aktual
+> Audit langsung terhadap `ProductCatalogController` dan `ProductCatalogService` menemukan 5 isu penting yang aktif di kode saat ini:
+>
+> 1. **[P0 Security] Header Spoofing `X-Shop-Id` / `X-Tenant-Id` Membobol *Vendor Sovereignty***: Pada `ProductCatalogController` (`findAll`, `findBySlug`, `findBySlugAlt`, `findById`, `findByIdLegacy`), `userContext.shopId` dihitung sebagai `req.user?.shopId || (req.user && (req.headers?.['x-shop-id'] || req.headers?.['x-tenant-id']))`. Setiap pengguna terautentikasi yang tidak memiliki `req.user.shopId` di JWT (seperti **Customer biasa** atau **Platform Admin**) dapat menyisipkan header `X-Shop-Id: <targetShopId>` dan memicu `isOwnerVendor === true`. Akibatnya, penyerang bisa membaca seluruh produk *draft*/arsip (`isActive: false`) milik toko lain sekaligus melihat `meta.statusCounts` internal toko tersebut!
+> 2. **[P2 Bug] Tabrakan Kunci `catalogCache` (*Cache Key Collision*)**:
+>    - Kunci publik `cat:...` (`product-catalog.service.ts` baris 291) **tidak menyertakan `minRating` dan `slug`**. Request `?minRating=5` setelah request tanpa `minRating` akan mengembalikan hasil cache yang salah selama 30 detik.
+>    - Kunci vendor `vendor:...` (baris 292) **tidak menyertakan `minPrice`, `maxPrice`, `inStock`, `minRating`, `slug`, `hasDiscount`, dan `productType`**.
+> 3. **[P2 Bug] Perhitungan `meta.total` Vendor Salah pada Filter Gabungan**: Pada `findAll()` baris 480–503, `hasSpecificFilter` tidak memeriksa `hasDiscount` maupun `productType`, dan cabang `if / else if` mendahulukan `status`/`isActive` sebelum `hasDiscount`/`_deals`. Akibatnya, kombinasi seperti `?shopId=X&status=ACTIVE&hasDiscount=true` mengembalikan `meta.total = totalActive` (bukan jumlah produk aktif yang berdiskon), dan `?hasDiscount=false` mengembalikan `totalAll`.
+> 4. **[P2 Bug] `resolveCategoryIds()` Hanya 1 Tingkat (vs Pohon Kategori 3 Tingkat)**: `resolveCategoryIds()` (baris 250–252) hanya meng-`include` anak langsung (`children`), bukan cucu (*grandchildren*). Jika pengguna memfilter katalog berdasarkan kategori Level-1 yang memiliki produk di Level-3, produk Level-3 tersebut tidak akan muncul!
+> 5. **[P2 Bug] `getRelated()` Memanggil `findOne(..., { internal: true })` & `limit` Tanpa Guard `NaN`**: `ProductCatalogService.getRelated()` (baris 642) memanggil `findOne(productId, { internal: true })` yang melewati pengecekan `isActive`, sehingga publik dapat menanyakan produk terkait dari ID produk yang sedang *draft*/non-aktif. Selain itu, `Math.min(+limit, 50)` pada `search()` dan `Math.min(+limit, 20)` pada `getRelated()` tidak melindungi terhadap input non-numerik (`?limit=abc` → `NaN`) atau angka negatif.
+
+---
+
+## 7. Observability, Domain Events & Referensi Silang
+
+### 7.1 Observability & Sinyal Monitoring
+
+- **Audit & Domain Events**: Seluruh endpoint pada alur ini bersifat *read-only* sehingga tidak memancarkan *domain event* maupun entri `ShopAuditPublisher`.
+- **Query Performance Logging**: `ProductPrismaService` memasang `attachQueryPerformanceLogger(this, { moduleName: 'ProductCatalog' })` untuk mencatat query lambat (*slow queries*) di `larisin_products`.
+- **Sinyal Monitoring yang Disarankan**:
+  - Rasio *cache hit* vs *cache miss* dan frekuensi `catalogCache.clear()` akibat melebihi 200 kunci.
+  - Latensi query `ILIKE` pada `GET /api/v1/products/search` saat jumlah baris `products` tumbuh (berpotensi *sequential scan* tanpa indeks trigram `pg_trgm` atau aktivasi FTS `search_vector`).
+  - Deteksi anomali header `X-Shop-Id` dari akun ber-role `CUSTOMER` pada endpoint baca.
+
+### 7.2 Referensi Silang
+
+- Kontrak API Produk & Pencarian: [products-and-search.md](../30-api-reference/products-and-search.md)
+- Detail Cache & Kunci In-Memory: [caching-and-redis-keys.md](../10-data-model/caching-and-redis-keys.md)
+- Alur Hierarki Kategori 3 Tingkat: [category-hierarchy-management.md](./category-hierarchy-management.md)
+- Alur Flash Sale & Kebijakan Diskon: [flash-sale-and-discounts.md](./flash-sale-and-discounts.md)
+- Kontrol Keamanan & Mitigasi P0: [security-controls.md](../40-security/security-controls.md)
+- Integrasi B2C Storefront & UX: [b2c-catalog-and-pdp-ux.md](../60-frontend-integration/b2c-catalog-and-pdp-ux.md)

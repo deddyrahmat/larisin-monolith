@@ -1,0 +1,51 @@
+﻿<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-danger" style="background-color: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; font-size: 12px; font-weight: 700; padding: 6px 14px; border-radius: 9999px; display: inline-block;">⚠️ Penarikan Ditolak / Gagal</span>
+  <h2 style="margin-top: 14px; font-size: 22px; color: #0f172a; font-weight: 700;">Penarikan Saldo Toko Belum Berhasil</h2>
+  <p class="text-muted" style="color: #64748b; font-size: 14px; line-height: 1.5; margin: 6px 0 0 0;">
+    Halo <strong>{{defaultVal userName (defaultVal shopName "Mitra Penjual Larisin")}}</strong>, permintaan penarikan saldo toko <strong>{{defaultVal shopName ""}}</strong> belum dapat kami proses.
+  </p>
+</div>
+
+<div class="info-box" style="background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%); border: 1px solid #fca5a5; border-radius: 12px; padding: 20px 24px; margin: 20px 0;">
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 10px;">
+    <div class="info-label" style="display: table-cell; color: #991b1b; font-size: 13px; font-weight: 600;">Nominal Dikembalikan ke Saldo</div>
+    <div class="info-value" style="display: table-cell; color: #b91c1c; font-size: 22px; font-weight: 800; text-align: right;">{{formatRupiah amount}}</div>
+  </div>
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 6px;">
+    <div class="info-label" style="display: table-cell; color: #991b1b; font-size: 13px;">ID Permintaan</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 600; text-align: right; font-family: monospace;">#{{withdrawalId}}</div>
+  </div>
+  <div class="info-row" style="display: table; width: 100%;">
+    <div class="info-label" style="display: table-cell; color: #991b1b; font-size: 13px;">Waktu Pemrosesan</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 500; text-align: right;">{{formatDate timestamp}}</div>
+  </div>
+</div>
+
+<div style="background-color: #fff1f2; border-left: 4px solid #e11d48; padding: 14px 18px; border-radius: 6px; margin: 20px 0;">
+  <strong style="color: #9f1239; font-size: 13px; display: block; margin-bottom: 4px;">Alasan Penolakan / Kegagalan:</strong>
+  <span style="color: #475569; font-size: 14px;">{{defaultVal reason "Data nomor atau nama rekening bank tidak sesuai dengan catatan perbankan"}}</span>
+</div>
+
+<h3 style="font-size: 15px; color: #0f172a; margin: 24px 0 12px 0; font-weight: 700;">Data Rekening yang Diajukan</h3>
+<div class="info-box" style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px;">
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 8px;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px;">Bank Tujuan</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 14px; font-weight: 600; text-align: right;">{{bankCode}}</div>
+  </div>
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 8px;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px;">Nomor Rekening</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 14px; font-weight: 600; text-align: right; font-family: monospace;">{{bankAccountNumber}}</div>
+  </div>
+  <div class="info-row" style="display: table; width: 100%;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px;">Nama Pemilik Rekening</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 14px; font-weight: 600; text-align: right;">{{bankAccountName}}</div>
+  </div>
+</div>
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="https://vendor.larisin.com/wallet/withdrawal" class="btn-primary" style="display: inline-block; background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color: #ffffff !important; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 15px; text-align: center; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);">Ajukan Ulang Penarikan</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px; color: #94a3b8; margin: 0;">
+  Seluruh saldo telah dikembalikan secara otomatis ke Saldo Tersedia di Dompet Toko Anda. Pastikan nama pemilik rekening sesuai dengan buku tabungan saat mengajukan ulang.
+</p>

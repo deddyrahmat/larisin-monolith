@@ -1,0 +1,61 @@
+<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-success">Pesanan Baru Masuk</span>
+  <h2 style="margin-top: 12px; font-size: 22px;">Toko Anda Menerima Pesanan Baru! 📦</h2>
+  <p class="text-muted">Halo <strong>{{defaultVal shopName "Penjual Larisin"}}</strong>, pembeli telah melakukan pemesanan di toko Anda. Segera siapkan dan kemas produk pesanan.</p>
+</div>
+
+<div class="info-box">
+  <div class="info-row">
+    <div class="info-label">No. Sub-Pesanan</div>
+    <div class="info-value" style="color: #2563eb;">#{{orderNumber}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Nama Pembeli</div>
+    <div class="info-value">{{defaultVal customerName "Pembeli"}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Kurir Pengiriman</div>
+    <div class="info-value">{{defaultVal courierName "Reguler"}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Tujuan Pengiriman</div>
+    <div class="info-value">{{defaultVal shippingAddressCity "Indonesia"}}</div>
+  </div>
+</div>
+
+<h3 style="font-size: 16px; margin-top: 24px;">Daftar Produk yang Dipesan</h3>
+{{#if items}}
+  <table class="item-table">
+    <thead>
+      <tr>
+        <th>Produk</th>
+        <th style="text-align: center;">Jumlah</th>
+        <th style="text-align: right;">Subtotal</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{#each items}}
+        <tr>
+          <td style="font-weight: 500;">{{this.productName}}</td>
+          <td style="text-align: center; font-weight: 600;">{{this.quantity}}</td>
+          <td style="text-align: right; font-weight: 600;">{{formatRupiah (multiply this.price this.quantity)}}</td>
+        </tr>
+      {{/each}}
+    </tbody>
+  </table>
+{{/if}}
+
+<div class="info-box" style="background-color: #f0fdf4; border: 1px solid #bbf7d0;">
+  <div class="info-row">
+    <div class="info-label" style="color: #15803d; font-weight: 600;">Total Nilai Pesanan Toko</div>
+    <div class="info-value" style="color: #15803d; font-size: 18px;">{{formatRupiah totalAmount}}</div>
+  </div>
+</div>
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="https://vendor.larisin.com/orders/{{orderNumber}}" class="btn-primary" style="background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);">Buka Dashboard Penjual & Kemas</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px;">
+  Kemas pesanan Anda dengan aman dan input nomor resi pengiriman setelah diserahkan ke pihak kurir.
+</p>

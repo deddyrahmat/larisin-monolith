@@ -1,0 +1,38 @@
+<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-success">Pembayaran Lunas</span>
+  <h2 style="margin-top: 12px; font-size: 22px;">Pembayaran Anda Berhasil Diterima! 💳</h2>
+  <p class="text-muted">Halo <strong>{{defaultVal customerName "Pelanggan Setia"}}</strong>, transaksi pembayaran Anda telah kami konfirmasi. Penjual sedang menyiapkan pesanan Anda.</p>
+</div>
+
+<div class="info-box" style="background-color: #f0fdf4; border: 1px solid #bbf7d0;">
+  <div class="info-row">
+    <div class="info-label" style="color: #15803d;">Total Pembayaran</div>
+    <div class="info-value" style="color: #15803d; font-size: 20px;">{{formatRupiah amount}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">No. Invoice / Pesanan</div>
+    <div class="info-value" style="color: #2563eb;">#{{parentOrderId}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Metode Pembayaran</div>
+    <div class="info-value">{{defaultVal paymentMethod "Pembayaran Digital"}}</div>
+  </div>
+  {{#if transactionId}}
+  <div class="info-row">
+    <div class="info-label">ID Transaksi Gateway</div>
+    <div class="info-value" style="font-family: monospace; font-size: 13px;">{{transactionId}}</div>
+  </div>
+  {{/if}}
+  <div class="info-row">
+    <div class="info-label">Waktu Pembayaran</div>
+    <div class="info-value">{{formatDate paidAt}}</div>
+  </div>
+</div>
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="{{defaultVal actionUrl (concat 'https://larisin.com/orders/' parentOrderId)}}" class="btn-primary">Lihat Status Pesanan</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px;">
+  Simpan email ini sebagai bukti transaksi resmi yang sah di Larisin.
+</p>

@@ -1,0 +1,242 @@
+---
+title: ERD & Kamus Data Relasional Order Module
+module: order-module
+doc_type: reference
+status: stable
+owner: "@team-order"
+last_reviewed: 2026-11-24
+source_of_truth:
+  - src/prisma/order/schema.prisma
+  - src/modules/order/repository/order-prisma.service.ts
+  - src/core/database/database-pool.helper.ts
+  - .env.example
+---
+
+# ERD & Kamus Data Relasional Order Module
+
+Dokumen ini merupakan spesifikasi *code-verified* untuk seluruh **12 tabel relasional** (9 tabel multi-vendor aktif + 3 tabel single-vendor legacy) dan **8 enum** pada database PostgreSQL khusus Order Module (`larisin_orders`, environment variable `ORDER_DATABASE_URL`, skema PostgreSQL `public`, output Prisma Client `@prisma/client-order`).
+
+> **Catatan Tipe Data Prisma 7 → PostgreSQL**: Seluruh tabel multi-vendor aktif (`CartItem`, `parent_orders`, `sub_orders`, `sub_order_items`, `sub_order_disputes`, `vouchers`, `platform_settings.minWithdrawal`) menggunakan **`DECIMAL(12, 2)`** (dan **`DECIMAL(5, 2)`** untuk `adminFeePercent`). Sebaliknya, tabel legacy (`Order`, `OrderItem`) dan `PlatformSettings.commissionRate` masih menggunakan **`Float`** (`DOUBLE PRECISION`).
+
+---
+
+## 1. Entity Relationship Diagram (ERD)
+
+```mermaid
+erDiagram
+    Cart ||--o{ CartItem : "1:N (Cascade)"
+    parent_orders ||--o{ sub_orders : "1:N (Cascade)"
+    sub_orders ||--o{ sub_order_items : "1:N (Cascade)"
+    sub_orders ||--o| sub_order_disputes : "1:1 (Cascade)"
+    vouchers ||--o{ user_vouchers : "1:N (Cascade)"
+    vouchers ||..o{ parent_orders : "relasi logis voucherId (tanpa DB FK)"
+    Order ||--o{ OrderItem : "1:N Legacy (Cascade)"
+    Order ||..o| ShippingDetails : "1:1 Legacy logis (tanpa DB FK)"
+
+    Cart {
+        TEXT id PK "cuid()"
+        TEXT userId "indexed (tidak unique)"
+        TIMESTAMP createdAt
+        TIMESTAMP updatedAt
+    }
+
+    CartItem {
+        TEXT id PK "cuid()"
+        TEXT cartId FK
+        TEXT productId "ref ke DB product-catalog"
+        TEXT shopId "ref ke DB vendor"
+        INT quantity "default: 1"
+        DECIMAL price "Decimal(12,2)"
+    }
+
+    parent_orders {
+        TEXT id PK "cuid()"
+        TEXT userId "indexed"
+        TEXT customerName "PII-Umum"
+        TEXT customerEmail "PII-Umum"
+        TEXT shippingAddressStreet "nullable PII-Umum"
+        DECIMAL subtotal "Decimal(12,2)"
+        DECIMAL totalShippingCost "Decimal(12,2)"
+        DECIMAL totalAdminFee "Decimal(12,2)"
+        DECIMAL discountAmount "Decimal(12,2)"
+        TEXT voucherId "nullable (tanpa FK)"
+        DECIMAL totalAmount "Decimal(12,2)"
+        ParentOrderStatus status "default: PENDING"
+        PaymentStatus paymentStatus "default: UNPAID"
+    }
+
+    sub_orders {
+        TEXT id PK "cuid()"
+        TEXT parentOrderId FK
+        TEXT shopId "indexed"
+        TEXT userId "indexed"
+        DECIMAL subtotal "Decimal(12,2)"
+        DECIMAL shippingCost "Decimal(12,2)"
+        DECIMAL adminFeePercent "Decimal(5,2) default: 2"
+        DECIMAL adminFeeAmount "Decimal(12,2)"
+        DECIMAL totalAmount "Decimal(12,2)"
+        TEXT courierName "nullable"
+        TEXT trackingNumber "nullable"
+        SubOrderStatus status "default: PENDING"
+        PaymentStatus paymentStatus "default: UNPAID"
+        TIMESTAMP cancelRequestedAt "nullable (PACKED cancel)"
+        TEXT processedByUserId "nullable"
+        TEXT shippedByUserId "nullable"
+    }
+
+    sub_order_items {
+        TEXT id PK "cuid()"
+        TEXT subOrderId FK
+        TEXT productId "indexed"
+        TEXT productName "snapshot"
+        TEXT productImage "nullable snapshot"
+        DECIMAL price "Decimal(12,2)"
+        INT quantity
+        DECIMAL subtotal "Decimal(12,2)"
+    }
+
+    sub_order_disputes {
+        TEXT id PK "cuid()"
+        TEXT subOrderId UK,FK
+        TEXT userId "indexed"
+        TEXT shopId "indexed"
+        DisputeSolutionType solutionType "REFUND_ONLY | RETURN_AND_REFUND"
+        TEXT reasonCode
+        DECIMAL refundAmount "Decimal(12,2)"
+        TEXT_ARRAY evidenceImageUrls "PII-Umum"
+        TEXT evidenceVideoUrl "nullable PII-Umum"
+        DisputeStatus status "default: PENDING_SELLER_REVIEW"
+        TIMESTAMP sellerResponseDeadline "nullable (3x24h)"
+    }
+
+    vouchers {
+        TEXT id PK "cuid()"
+        TEXT code UK
+        TEXT description
+        DECIMAL discountAmount "Decimal(12,2)"
+        DECIMAL minPurchase "Decimal(12,2)"
+        INT quota "default: 100"
+        BOOLEAN isActive "default: true"
+        TIMESTAMP startsAt
+        TIMESTAMP expiresAt
+    }
+
+    user_vouchers {
+        TEXT id PK "cuid()"
+        TEXT userId "unique(userId, voucherId)"
+        TEXT voucherId FK
+        BOOLEAN isUsed "default: false"
+    }
+
+    platform_settings {
+        TEXT id PK "default: global"
+        TEXT platformName
+        TEXT contactEmail
+        FLOAT commissionRate "default: 2.0"
+        DECIMAL minWithdrawal "Decimal(12,2) default: 100000"
+        BOOLEAN maintenanceMode "default: false"
+        INT maxStaffPerShop "default: 20"
+        INT maxCustomRolesPerShop "default: 10"
+        INT staffInviteExpiryHours "default: 72"
+        INT shopAuditRetentionDays "default: 180"
+    }
+```
+
+---
+
+## 2. Daftar Lengkap 8 Prisma Enums
+
+| Enum | Nilai Valid | Penggunaan |
+|---|---|---|
+| `ParentOrderStatus` | `PENDING`, `PAID`, `PROCESSING`, `COMPLETED`, `CANCELLED`, `RETURNED` | Status agregat pada `parent_orders.status` |
+| `SubOrderStatus` (13 nilai) | `PENDING`, `PAID`, `PROCESSING`, `PACKED`, `SHIPPED`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `RETURN_REQUESTED`, `RETURN_APPROVED`, `RETURN_SHIPPED`, `DISPUTE_IN_MEDIATION`, `RETURNED` | Status granular per toko pada `sub_orders.status` *(catatan: tidak ada `CANCEL_REQUESTED` — gunakan kolom `cancelRequestedAt`)* |
+| `DisputeSolutionType` | `REFUND_ONLY`, `RETURN_AND_REFUND` | Jenis solusi klaim pada `sub_order_disputes` |
+| `DisputeStatus` (9 nilai) | `PENDING_SELLER_REVIEW`, `SELLER_APPROVED`, `BUYER_SHIPPED_BACK`, `SELLER_RECEIVED`, `REJECTED_BY_SELLER`, `ADMIN_MEDIATION`, `RESOLVED_REFUNDED`, `RESOLVED_REJECTED`, `CANCELLED_BY_BUYER` | Siklus hidup sengketa pada `sub_order_disputes.status` |
+| `CancelledByActor` | `BUYER`, `SELLER`, `ADMIN`, `SYSTEM` | Audit aktor pembatalan pada `sub_orders.cancelledBy` |
+| `PaymentStatus` | `UNPAID`, `PENDING`, `PAID`, `FAILED`, `EXPIRED`, `REFUNDED` | Status pembayaran pada `parent_orders`, `sub_orders`, dan `Order` legacy |
+| `OrderStatus` *(Legacy)* | `PENDING`, `PROCESSING`, `PACKED`, `SHIPPED`, `DELIVERED`, `CANCELLED`, `RETURNED` | Hanya dipakai tabel legacy `Order` |
+| `ShippingStatus` *(Legacy)* | `PENDING`, `IN_TRANSIT`, `OUT_FOR_DELIVERY`, `DELIVERED`, `FAILED` | Hanya dipakai tabel legacy `ShippingDetails` |
+
+---
+
+## 3. Kamus Data Per Tabel (Dengan Klasifikasi PII UU PDP)
+
+Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kontak/bukti visual identitas), **PII-Umum** (nama, email, alamat pengiriman), dan **Non-PII**.
+
+### A. Tabel Keranjang (`Cart` & `CartItem`)
+
+| Tabel | Kolom | Tipe Prisma / PG | Constraint & Default | PII | Keterangan |
+|---|---|---|---|:---:|---|
+| `Cart` | `id`, `userId`, `createdAt`, `updatedAt` | `TEXT`, `TIMESTAMP(3)` | `id` PK, `@@index([userId])` | Non-PII | `userId` tidak `@unique` di schema, namun `CartService` mencari dengan `findFirst` |
+| `CartItem` | `id`, `cartId`, `productId`, `shopId` | `TEXT` | PK, FK → `Cart.id` (Cascade), indexed | Non-PII | `shopId` dipakai untuk mengelompokkan paket pengiriman per toko |
+| `CartItem` | `quantity`, `price`, `createdAt`, `updatedAt` | `INT`, `DECIMAL(12,2)`, `TIMESTAMP(3)` | `quantity @default(1)` | Non-PII | Harga awal di cart selalu diverifikasi ulang saat checkout |
+
+### B. Tabel `parent_orders` (Model `ParentOrder`)
+
+| Kolom | Tipe Prisma / PG | Constraint & Default | PII (UU PDP) | Keterangan |
+|---|---|:---:|:---:|---|
+| `id`, `userId` | `TEXT` | `id` PK, `userId` Indexed | Non-PII | ID transaksi gabungan & pemilik pesanan |
+| `customerName`, `customerEmail` | `TEXT` | `NOT NULL` | PII-Umum | Snapshot identitas pembeli saat checkout |
+| `shippingAddressId`, `shippingAddressStreet`, `shippingAddressCity`, `shippingAddressCityCode`, `shippingAddressProvince`, `shippingAddressPostalCode`, `shippingAddressPhone` | `TEXT?` | `NULL` | **PII-Umum / Sensitif** | Snapshot alamat pengiriman permanen (`shippingAddressPhone` bersifat sensitif di log) |
+| `subtotal`, `totalShippingCost`, `totalAdminFee`, `discountAmount`, `totalAmount` | `DECIMAL(12,2)` | `default: 0` (kecuali `subtotal`, `totalAmount`) | Non-PII | Ringkasan finansial invoice gabungan |
+| `voucherId` | `TEXT?` | `NULL` (tanpa DB FK) | Non-PII | Referensi logis ke `vouchers.id` bila memakai voucher |
+| `status`, `paymentStatus` | `ParentOrderStatus`, `PaymentStatus` | `PENDING`, `UNPAID`, Indexed | Non-PII | Status agregat pesanan & pembayaran |
+| `createdAt`, `updatedAt` | `TIMESTAMP(3)` | `now()`, `@updatedAt` | Non-PII | Audit timestamp UTC |
+
+### C. Tabel `sub_orders` (Model `SubOrder`)
+
+| Kolom | Tipe Prisma / PG | Constraint & Default | PII | Keterangan |
+|---|---|:---:|:---:|---|
+| `id`, `parentOrderId`, `shopId`, `userId` | `TEXT` | PK, FK → `parent_orders.id` (Cascade), Indexed | Non-PII | Kunci pemisahan per toko; **SSOT untuk GMV** |
+| `subtotal`, `shippingCost`, `adminFeeAmount`, `totalAmount` | `DECIMAL(12,2)` | `adminFeeAmount @default(0)` | Non-PII | Nilai finansial per toko (`totalAmount = subtotal + shippingCost`) |
+| `adminFeePercent` | `DECIMAL(5,2)` | `@default(2)` | Non-PII | Snapshot tarif komisi platform saat checkout |
+| `courierName`, `trackingNumber`, `shippingEstimate` | `TEXT?` | `NULL` | Non-PII | Kurir & nomor resi pengiriman (wajib saat `SHIPPED`) |
+| `status`, `paymentStatus` | `SubOrderStatus`, `PaymentStatus` | `PENDING`, `UNPAID` | Non-PII | Status operasional granular per toko |
+| `cancelReasonCode`, `cancelReason`, `cancelNote`, `cancelledBy`, `cancelledByUserId`, `cancelledAt`, `cancelRequestedAt` | `TEXT?`, `CancelledByActor?`, `TIMESTAMP(3)?` | `NULL` | Non-PII | Jejak audit pembatalan (`cancelRequestedAt` menandai pengajuan batal saat `PACKED`) |
+| `processedByUserId`, `shippedByUserId` | `TEXT?` | `NULL` | Non-PII | Atribusi staf toko yang memproses & mengirim paket |
+| `createdAt`, `updatedAt` | `TIMESTAMP(3)` | `now()`, `@updatedAt` | Non-PII | Audit timestamp UTC |
+
+### D. Tabel `sub_order_items` (Model `SubOrderItem`)
+
+| Kolom | Tipe Prisma / PG | Constraint & Default | PII | Keterangan |
+|---|---|:---:|:---:|---|
+| `id`, `subOrderId`, `productId` | `TEXT` | PK, FK → `sub_orders.id` (Cascade), Indexed | Non-PII | Item baris produk per toko |
+| `productName`, `productImage` | `TEXT`, `TEXT?` | `NOT NULL` / `NULL` | Non-PII | Snapshot nama & gambar produk saat checkout |
+| `price`, `quantity`, `subtotal` | `DECIMAL(12,2)`, `INT`, `DECIMAL(12,2)` | `NOT NULL` | Non-PII | Harga terverifikasi server & subtotal baris |
+| `createdAt`, `updatedAt` | `TIMESTAMP(3)` | `now()`, `@updatedAt` | Non-PII | Audit timestamp UTC |
+
+### E. Tabel `sub_order_disputes` (Model `SubOrderDispute`)
+
+| Kolom | Tipe Prisma / PG | Constraint & Default | PII (UU PDP) | Keterangan |
+|---|---|:---:|:---:|---|
+| `id`, `subOrderId`, `userId`, `shopId` | `TEXT` | PK, `subOrderId @unique` FK → `sub_orders.id` (Cascade) | Non-PII | Maks 1 tiket sengketa per `SubOrder` |
+| `solutionType`, `reasonCode`, `reasonDescription`, `buyerNote` | `DisputeSolutionType`, `TEXT`, `TEXT?` | `default: REFUND_ONLY` | PII-Umum | Detail keluhan pembeli |
+| `refundAmount` | `DECIMAL(12,2)` | `NOT NULL` | Non-PII | Nominal refund diajukan (dibatasi ≤ `buyerPaidAmount`) |
+| `evidenceImageUrls`, `evidenceVideoUrl`, `sellerCounterProofUrls` | `TEXT[]`, `TEXT?`, `TEXT[]` | `@default([])` | **PII-Sensitif** | URL bukti foto/video unboxing & bukti banding penjual di File Gateway |
+| `status`, `sellerResponseDeadline`, `sellerRejectReason` | `DisputeStatus`, `TIMESTAMP(3)?`, `TEXT?` | `PENDING_SELLER_REVIEW` | Non-PII | SLA respon penjual 3×24 jam |
+| `returnCourierName`, `returnTrackingNumber`, `returnShippedAt`, `returnReceivedAt` | `TEXT?`, `TIMESTAMP(3)?` | `NULL` | Non-PII | Logistik pengiriman balik (khusus `RETURN_AND_REFUND`) |
+| `adminNotes`, `arbitratedBy`, `arbitratedAt`, `createdAt`, `updatedAt` | `TEXT?`, `TIMESTAMP(3)?` | — | Non-PII | Jejak putusan arbitrase Admin |
+
+### F. Tabel Voucher & Pengaturan (`vouchers`, `user_vouchers`, `platform_settings`)
+
+- **`vouchers`**: `id` (PK), `code` (`UNIQUE`), `description`, `discountAmount` (`DECIMAL(12,2)`), `minPurchase` (`DECIMAL(12,2)`, default `0`), `quota` (`INT`, default `100`), `isActive` (`BOOLEAN`, default `true`), `startsAt` (`TIMESTAMP(3)`), `expiresAt` (`TIMESTAMP(3)`), `createdByUserId?`, `updatedByUserId?`, `createdAt`, `updatedAt`. Composite index `@@index([isActive, startsAt, expiresAt])`.
+- **`user_vouchers`**: `id` (PK), `userId`, `voucherId` (FK → `vouchers.id` Cascade), `isUsed` (`BOOLEAN`, default `false`), `createdAt`, `updatedAt`. Composite unique `@@unique([userId, voucherId])`, index `@@index([userId])`.
+- **`platform_settings`**: Singleton `id = "global"`, `platformName`, `contactEmail`, `commissionRate` (`FLOAT`, default `2.0`), `minWithdrawal` (`DECIMAL(12,2)`, default `100000`), `maintenanceMode` (`BOOLEAN`, default `false`), `maxStaffPerShop` (`INT`, default `20`), `maxCustomRolesPerShop` (`INT`, default `10`), `staffInviteExpiryHours` (`INT`, default `72`), `shopAuditRetentionDays` (`INT`, default `180`), `updatedAt`.
+
+### G. Tabel Legacy Single-Vendor (`Order`, `OrderItem`, `ShippingDetails`)
+
+> [!WARNING] Implementation Note
+> Tiga tabel berikut hanya digunakan oleh jalur legacy `OrderService` (`/api/v1/orders/checkout`, `/api/v1/orders/*`, `/api/v1/shipping/:orderId`). Tabel `Order` & `OrderItem` memakai **`Float`** (rentan presisi desimal) dan `ShippingDetails` tidak memiliki DB foreign key ke `Order`. **DILARANG** menambah fitur baru pada ketiga tabel ini.
+
+- **`Order`**: `id`, `userId`, `customerName`, `customerEmail`, `shippingAddress*`, `shippingCost`/`subtotal`/`shippingCost_Backup`/`taxAmount`/`totalAmount` (`FLOAT`), `shippingCourier?`, `shippingEstimate?`, `status` (`OrderStatus`), `paymentStatus` (`PaymentStatus`), `createdAt`, `updatedAt`.
+- **`OrderItem`**: `id`, `orderId` (FK Cascade), `productId`, `productName`, `productImage?`, `price`/`subtotal` (`FLOAT`), `quantity` (`INT`).
+- **`ShippingDetails`**: `id`, `orderId` (`@unique`, tanpa FK), `courierName`, `trackingNumber?`, `estimatedDelivery?`, `actualDelivery?`, `status` (`ShippingStatus`).
+
+---
+
+## 4. Strategi Indexing & Connection Pool PostgreSQL
+
+- **Env Var**: `ORDER_DATABASE_URL="postgresql://postgres:postgres@localhost:5433/larisin_orders?schema=public"`
+- **Asymmetric Pool (`OrderPrismaService`)**: `DB_POOL_MAX_ORDER=3` (`defaultMax: 3`), `DB_POOL_MIN_DEFAULT=1`
+- **Timeouts**: `DB_POOL_IDLE_TIMEOUT_MS=30000`, `DB_POOL_CONNECTION_TIMEOUT_MS=5000`
+- **Slow Query Profiler**: `DB_SLOW_QUERY_THRESHOLD_MS=150` via `attachQueryPerformanceLogger(this, { moduleName: 'Order' })`

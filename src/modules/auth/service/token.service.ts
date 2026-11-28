@@ -1,0 +1,176 @@
+import { Injectable } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { randomBytes } from 'crypto';
+import { AuthClaimsService, SessionClaims } from '../session/auth-claims.service.js';
+import { AuthSessionStore } from '../session/auth-session.store.js';
+import { CLIENT_APPS, ClientAppId } from '../session/client-app.js';
+import { UnauthorizedAppException } from '../../../core/exceptions/app.exception.js';
+import { ErrorCode } from '../../../core/exceptions/error-codes.js';
+import { TokenPair } from '../contract/auth.contract.js';
+
+export interface RefreshTokenPayload {
+  sub: string;
+  aud: string;
+  typ: 'refresh';
+  jti: string;
+}
+
+export interface AccessTokenPayload extends SessionClaims {
+  aud: string;
+  typ: 'access';
+}
+
+@Injectable()
+export class TokenService {
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly claimsService: AuthClaimsService,
+    private readonly sessionStore: AuthSessionStore,
+  ) {}
+
+  async issueTokens(claims: SessionClaims, app: ClientAppId): Promise<TokenPair> {
+    const aud = CLIENT_APPS[app].aud;
+    const jti = randomBytes(16).toString('hex');
+
+    // Await Redis persistence before returning tokens to eliminate race conditions on immediate refresh
+    await this.sessionStore.storeRefreshToken(claims.sub, jti);
+
+    return {
+      accessToken: this.jwtService.sign(
+        { ...claims, aud, typ: 'access' },
+        { expiresIn: '15m' },
+      ),
+      refreshToken: this.jwtService.sign(
+        { sub: claims.sub, aud, typ: 'refresh', jti },
+        {
+          secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+          expiresIn: '30d',
+        },
+      ),
+    };
+  }
+
+  async refreshAccessToken(
+    refreshToken: string | undefined,
+    app: ClientAppId,
+  ): Promise<TokenPair> {
+    const { tokens } = await this.refreshSessionWithUser(refreshToken, app);
+    return tokens;
+  }
+
+  async refreshSessionWithUser(
+    refreshToken: string | undefined,
+    app: ClientAppId,
+  ): Promise<{
+    tokens: TokenPair;
+    user: {
+      id: string;
+      name: string;
+      role: string;
+      avatarUrl: string | null;
+    } & SessionClaims;
+  }> {
+    if (!refreshToken) {
+      throw new UnauthorizedAppException(
+        'Refresh token tidak ditemukan',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+
+    let payload: RefreshTokenPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<RefreshTokenPayload>(refreshToken, {
+        secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+      });
+    } catch {
+      throw new UnauthorizedAppException(
+        'Refresh token tidak valid atau telah kedaluwarsa',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+
+    if (payload.typ !== 'refresh' || payload.aud !== CLIENT_APPS[app].aud || !payload.jti) {
+      throw new UnauthorizedAppException(
+        'Refresh token tidak valid',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+
+    // Refresh Token Rotation (RTR) & Anti-Theft Validation
+    const newJti = randomBytes(16).toString('hex');
+    const isRotated = await this.sessionStore.validateAndRotateRefreshToken(
+      payload.sub,
+      payload.jti,
+      newJti,
+    );
+
+    if (!isRotated) {
+      throw new UnauthorizedAppException(
+        'Sesi refresh token telah dicabut atau digunakan kembali secara tidak sah. Silakan login kembali.',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+
+    const loaded = await this.claimsService.loadUserWithClaims(payload.sub);
+    if (!loaded) {
+      throw new UnauthorizedAppException('Sesi login tidak valid', ErrorCode.UNAUTHORIZED);
+    }
+
+    const { user, claims } = loaded;
+    const aud = CLIENT_APPS[app].aud;
+
+    const tokens: TokenPair = {
+      accessToken: this.jwtService.sign(
+        { ...claims, aud, typ: 'access' },
+        { expiresIn: '15m' },
+      ),
+      refreshToken: this.jwtService.sign(
+        { sub: claims.sub, aud, typ: 'refresh', jti: newJti },
+        {
+          secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+          expiresIn: '30d',
+        },
+      ),
+    };
+
+    return {
+      tokens,
+      user: {
+        id: user.id,
+        name: user.name,
+        role: claims.primaryRole,
+        avatarUrl: user.profile?.profileImage || null,
+        ...claims,
+      },
+    };
+  }
+
+  async revokeSession(userId: string, jti: string): Promise<void> {
+    await this.sessionStore.revokeSession(userId, jti);
+  }
+
+  async revokeAllSessions(userId: string): Promise<void> {
+    await this.sessionStore.revokeAllUserSessions(userId);
+  }
+
+  async verifyAccessToken(token: string, app: ClientAppId): Promise<SessionClaims> {
+    let payload: AccessTokenPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<AccessTokenPayload>(token);
+    } catch {
+      throw new UnauthorizedAppException(
+        'Access token tidak valid atau telah kedaluwarsa',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+
+    if (payload.typ !== 'access' || payload.aud !== CLIENT_APPS[app].aud) {
+      throw new UnauthorizedAppException(
+        'Access token tidak valid untuk aplikasi ini',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+
+    return payload;
+  }
+}

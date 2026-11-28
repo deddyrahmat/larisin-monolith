@@ -1,0 +1,43 @@
+<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-info">Dalam Pengiriman</span>
+  <h2 style="margin-top: 12px; font-size: 22px;">Pesanan Anda Sedang Dikirim! 🚚</h2>
+  <p class="text-muted">Halo <strong>{{defaultVal customerName "Pelanggan Setia"}}</strong>, paket pesanan Anda dari toko <strong>{{defaultVal shopName "Toko"}}</strong> telah diserahkan ke jasa kurir.</p>
+</div>
+
+<div class="info-box" style="background-color: #f0f9ff; border: 1px solid #bae6fd;">
+  <div class="info-row">
+    <div class="info-label" style="color: #0369a1;">No. Resi Pengiriman</div>
+    <div class="info-value" style="color: #0369a1; font-family: monospace; font-size: 16px;">{{trackingNumber}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Jasa Kurir</div>
+    <div class="info-value">{{defaultVal courierName "Ekspedisi"}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">No. Pesanan</div>
+    <div class="info-value">#{{orderNumber}}</div>
+  </div>
+  {{#if estimatedDelivery}}
+  <div class="info-row">
+    <div class="info-label">Estimasi Tiba</div>
+    <div class="info-value">{{estimatedDelivery}}</div>
+  </div>
+  {{/if}}
+</div>
+
+<h3 style="font-size: 16px; margin-top: 24px;">Alamat Pengiriman</h3>
+<div style="background-color: #f8fafc; padding: 14px 18px; border-radius: 8px; border: 1px solid #e2e8f0; margin-bottom: 24px;">
+  <div style="font-weight: 600; color: #1e293b;">{{defaultVal customerName "Penerima"}}</div>
+  <div style="color: #475569; font-size: 14px; margin-top: 4px; line-height: 1.5;">
+    {{defaultVal shippingAddressStreet "Alamat Tujuan"}}<br>
+    {{defaultVal shippingAddressCity ""}}
+  </div>
+</div>
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="{{defaultVal actionUrl (concat 'https://larisin.com/orders/' orderNumber)}}" class="btn-primary">Lacak Paket Pesanan</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px;">
+  Pastikan Anda merekam video unboxing saat paket tiba untuk kemudahan klaim garansi bila terjadi kendala.
+</p>

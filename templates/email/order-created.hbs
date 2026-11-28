@@ -1,0 +1,69 @@
+<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-warning">Menunggu Pembayaran</span>
+  <h2 style="margin-top: 12px; font-size: 22px;">Pesanan Anda Berhasil Dibuat!</h2>
+  <p class="text-muted">Halo <strong>{{defaultVal customerName "Pelanggan Setia"}}</strong>, terima kasih telah berbelanja di Larisin. Silakan selesaikan pembayaran sebelum batas waktu berakhir.</p>
+</div>
+
+<div class="info-box">
+  <div class="info-row">
+    <div class="info-label">No. Invoice / Pesanan</div>
+    <div class="info-value" style="color: #2563eb;">#{{orderNumber}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Waktu Pemesanan</div>
+    <div class="info-value">{{formatDate createdAt}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Total Tagihan</div>
+    <div class="info-value" style="color: #ea580c; font-size: 16px;">{{formatRupiah totalAmount}}</div>
+  </div>
+</div>
+
+<h3 style="font-size: 16px; margin-top: 28px;">Rincian Pesanan</h3>
+{{#if subOrders}}
+  {{#each subOrders}}
+    <div style="margin-bottom: 16px; padding: 12px; background-color: #f8fafc; border-radius: 8px; border-left: 3px solid #3b82f6;">
+      <div style="font-weight: 700; font-size: 14px; color: #1e293b; margin-bottom: 6px;">🏪 {{defaultVal this.shopName "Toko Penjual"}}</div>
+      {{#if this.items}}
+        <table class="item-table" style="margin: 8px 0 0 0;">
+          {{#each this.items}}
+            <tr>
+              <td style="font-weight: 500;">{{this.productName}} <span style="color: #64748b; font-size: 12px;">&times; {{this.quantity}}</span></td>
+              <td style="text-align: right; font-weight: 600;">{{formatRupiah this.price}}</td>
+            </tr>
+          {{/each}}
+        </table>
+      {{/if}}
+    </div>
+  {{/each}}
+{{/if}}
+
+<div class="info-box" style="background-color: #ffffff; border: 1px solid #e2e8f0;">
+  <div class="info-row">
+    <div class="info-label">Subtotal Produk</div>
+    <div class="info-value">{{formatRupiah subtotal}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Total Ongkos Kirim</div>
+    <div class="info-value">{{formatRupiah totalShippingCost}}</div>
+  </div>
+  {{#if (gt discountAmount 0)}}
+  <div class="info-row">
+    <div class="info-label">Diskon Promo / Voucher</div>
+    <div class="info-value" style="color: #16a34a;">- {{formatRupiah discountAmount}}</div>
+  </div>
+  {{/if}}
+  <div class="divider" style="margin: 10px 0;"></div>
+  <div class="info-row">
+    <div class="info-label" style="font-weight: 700; font-size: 14px; color: #0f172a;">Total Pembayaran</div>
+    <div class="info-value" style="font-size: 18px; color: #2563eb;">{{formatRupiah totalAmount}}</div>
+  </div>
+</div>
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="{{defaultVal actionUrl (concat 'https://larisin.com/orders/' orderNumber)}}" class="btn-primary" style="padding: 14px 36px;">Bayar Sekarang</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px;">
+  Pesanan akan diproses otomatis setelah pembayaran Anda kami verifikasi.
+</p>

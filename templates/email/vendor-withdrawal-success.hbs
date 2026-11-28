@@ -1,0 +1,52 @@
+﻿<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-success" style="background-color: #dcfce7; color: #15803d; border: 1px solid #86efac; font-size: 12px; font-weight: 700; padding: 6px 14px; border-radius: 9999px; display: inline-block;">💸 Transfer Berhasil</span>
+  <h2 style="margin-top: 14px; font-size: 22px; color: #0f172a; font-weight: 700;">Penarikan Saldo Berhasil Ditransfer!</h2>
+  <p class="text-muted" style="color: #64748b; font-size: 14px; line-height: 1.5; margin: 6px 0 0 0;">
+    Halo <strong>{{defaultVal userName (defaultVal shopName "Mitra Penjual Larisin")}}</strong>, dana penarikan dari toko <strong>{{defaultVal shopName ""}}</strong> telah berhasil kami transfer ke rekening bank Anda.
+  </p>
+</div>
+
+<div class="info-box" style="background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%); border: 1px solid #86efac; border-radius: 12px; padding: 20px 24px; margin: 20px 0;">
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 10px;">
+    <div class="info-label" style="display: table-cell; color: #166534; font-size: 13px; font-weight: 600;">Total Dana Ditransfer</div>
+    <div class="info-value" style="display: table-cell; color: #15803d; font-size: 22px; font-weight: 800; text-align: right;">{{formatRupiah amount}}</div>
+  </div>
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 6px;">
+    <div class="info-label" style="display: table-cell; color: #166534; font-size: 13px;">ID Penarikan</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 600; text-align: right; font-family: monospace;">#{{withdrawalId}}</div>
+  </div>
+  {{#if referenceNumber}}
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 6px;">
+    <div class="info-label" style="display: table-cell; color: #166534; font-size: 13px;">No. Referensi Transfer / IRIS</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 600; text-align: right; font-family: monospace;">{{referenceNumber}}</div>
+  </div>
+  {{/if}}
+  <div class="info-row" style="display: table; width: 100%;">
+    <div class="info-label" style="display: table-cell; color: #166534; font-size: 13px;">Waktu Berhasil</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 13px; font-weight: 500; text-align: right;">{{formatDate timestamp}}</div>
+  </div>
+</div>
+
+<h3 style="font-size: 15px; color: #0f172a; margin: 24px 0 12px 0; font-weight: 700;">Rincian Rekening Penerima</h3>
+<div class="info-box" style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 24px;">
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 8px;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px;">Bank Penerima</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 14px; font-weight: 600; text-align: right;">{{bankCode}}</div>
+  </div>
+  <div class="info-row" style="display: table; width: 100%; margin-bottom: 8px;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px;">Nomor Rekening</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 14px; font-weight: 600; text-align: right; font-family: monospace;">{{bankAccountNumber}}</div>
+  </div>
+  <div class="info-row" style="display: table; width: 100%;">
+    <div class="info-label" style="display: table-cell; color: #64748b; font-size: 13px;">Nama Pemilik Rekening</div>
+    <div class="info-value" style="display: table-cell; color: #0f172a; font-size: 14px; font-weight: 600; text-align: right;">{{bankAccountName}}</div>
+  </div>
+</div>
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="https://vendor.larisin.com/wallet" class="btn-primary" style="display: inline-block; background: linear-gradient(135deg, #16a34a 0%, #15803d 100%); color: #ffffff !important; padding: 14px 28px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 15px; text-align: center; box-shadow: 0 4px 12px rgba(22, 163, 74, 0.25);">Lihat Riwayat Mutasi Dompet</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px; color: #94a3b8; margin: 0;">
+  Silakan periksa mutasi rekening bank Anda. Waktu efektif masuknya dana dapat bervariasi bergantung pada kliring bank terkait.
+</p>

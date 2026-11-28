@@ -1,0 +1,149 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-product-catalog"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Category {
+  id          String      @id @default(cuid())
+  name        String      @unique
+  slug        String      @unique
+  description String?
+  parentId    String?     
+  parent      Category?   @relation("CategoryToParent", fields: [parentId], references: [id])
+  children    Category[]  @relation("CategoryToParent")
+  products    Product[]
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@map("categories")
+}
+
+model Product {
+  id           String         @id @default(cuid())
+  name         String
+  slug         String         @unique
+  description  String?
+  price           Decimal
+  stock           Int            @default(0)
+  discountPercent Int            @default(0)
+  totalSold       Int            @default(0)
+  rating          Float          @default(0)
+  ratingScore     Float          @default(0) // Bayesian score for sorting
+  reviewCount     Int            @default(0)
+  categoryId      String
+  shopId          String?        // Multi-vendor: Link ke vendor service
+  weight          Int            @default(300)  // Berat dalam gram
+  length          Int?           // Panjang dalam cm
+  width           Int?           // Lebar dalam cm
+  height          Int?           // Tinggi dalam cm
+
+  // Soft-delete
+  isActive        Boolean        @default(true)
+  deletedAt       DateTime?
+
+  // Audit & Attribution (Staff Tracking)
+  createdByUserId      String?
+  createdByName        String?
+  updatedByUserId      String?
+  updatedByName        String?
+  deletedByUserId      String?
+  promoUpdatedByUserId String?
+  promoUpdatedByName   String?
+  promoUpdatedAt       DateTime?
+
+  // Denormalisasi shopName — hindari N+1 gRPC per listing
+  shopName        String?        @default("Toko")
+
+  // tsvector untuk FTS (diisi otomatis via DB trigger)
+  searchVector    Unsupported("tsvector")? @map("search_vector")
+
+  category        Category       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  images          ProductImage[]
+  variants        ProductVariant[]
+  variantTypes    Json?          // Definisi dinamis tipe varian (misal: [{ name: "RAM", options: ["16GB", "32GB"] }])
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@map("products")
+  @@index([categoryId])
+  @@index([shopId])
+  @@index([categoryId, price])        // Composite: kategori + harga
+  @@index([totalSold(sort: Desc)])    // Sort terpopuler
+  @@index([ratingScore(sort: Desc)])  // Sort rating terbaik (Bayesian)
+  @@index([createdAt(sort: Desc)])    // Sort terbaru (default)
+  @@index([stock])                    // Filter stok tersedia
+  @@index([isActive])                 // Filter produk aktif
+  @@index([price])                    // Range harga
+  @@index([deletedAt, isActive, createdAt(sort: Desc)]) // Composite: filter aktif + order terbaru (Hot Path)
+  @@index([shopId, deletedAt, isActive])                 // Filter etalase toko aktif
+  @@index([shopId, deletedAt, createdAt(sort: Desc)])    // Seller Centre default etalase toko terurut terbaru
+  @@index([shopId, deletedAt, isActive, createdAt(sort: Desc)]) // Seller Centre filter tab status terurut terbaru
+}
+
+model ProductImage {
+  id         String   @id @default(cuid())
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  url        String
+  publicId   String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("product_images")
+  @@index([productId])
+}
+
+model ProductVariant {
+  id          String   @id @default(cuid())
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name        String?  // Nama lengkap varian (misal: "Space Gray, 16GB / 512GB")
+  color       String?  // Kompatibilitas mundur pakaian (Warna)
+  size        String?  // Kompatibilitas mundur pakaian (Ukuran)
+  attributes  Json?    // Atribut dinamis fleksibel (misal: { "Processor": "i7", "RAM": "16GB" })
+  priceOffset Decimal  @default(0)
+  stock       Int      @default(0)
+  sku         String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("product_variants")
+  @@index([productId])
+}
+
+
+// Enum untuk mengontrol siklus hidup banner
+enum BannerStatus {
+  ACTIVE      // Banner aktif dan tampil langsung
+  INACTIVE    // Banner diarsipkan/tidak aktif
+  SCHEDULED   // Banner hanya tampil pada rentang waktu tertentu
+}
+
+model Banner {
+  id             String       @id @default(cuid())
+  title          String       // Nama banner (berguna untuk alt text & SEO)
+  imageUrl       String       // URL gambar resolusi tinggi untuk Desktop (Rasio 16:6 atau 4:1)
+  mobileImageUrl String?      // URL gambar opsional untuk Mobile (Rasio 2:1 atau 1:1)
+  clickUrl       String       // URL tujuan redirect saat diklik (Internal/Eksternal)
+  status         BannerStatus @default(ACTIVE)
+  startDate      DateTime?    // Tanggal mulai tampil (Wajib jika status = SCHEDULED)
+  endDate        DateTime?    // Tanggal selesai tampil (Wajib jika status = SCHEDULED)
+  sequence       Int          @default(0) // Urutan tampilan (ASC)
+  clickCount     Int          @default(0) // Akumulasi total klik untuk analisis CTR
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@map("banners")
+  @@index([status])
+  @@index([status, sequence])                           // Urutan banner aktif (Homepage Hero Carousel)
+  @@index([status, startDate, endDate])                 // Filter jadwal banner promo aktif
+  @@index([status, sequence, startDate, endDate])       // Composite query & urutan banner promo
+}

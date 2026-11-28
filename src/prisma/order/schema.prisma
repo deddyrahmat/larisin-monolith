@@ -1,0 +1,407 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output = "../../../node_modules/@prisma/client-order"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Cart {
+  id        String   @id @default(cuid())
+  userId    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  items     CartItem[]
+
+  @@index([userId])
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  cartId    String
+  productId String
+  shopId    String   // Multi-vendor: Which shop this product belongs to
+  quantity  Int      @default(1)
+  price     Decimal  @db.Decimal(12, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+
+  @@index([cartId])
+  @@index([productId])
+  @@index([shopId])
+}
+
+// ========== Multi-Vendor Order Models ==========
+
+enum ParentOrderStatus {
+  PENDING
+  PAID
+  PROCESSING
+  COMPLETED
+  CANCELLED
+  RETURNED
+}
+
+model ParentOrder {
+  id                    String              @id @default(cuid())
+  userId                String
+  
+  // Customer Snapshot
+  customerName          String
+  customerEmail         String
+  
+  // Shipping Address Snapshot
+  shippingAddressId     String?
+  shippingAddressStreet String?
+  shippingAddressCity   String?
+  shippingAddressCityCode String?
+  shippingAddressProvince String?
+  shippingAddressPostalCode String?
+  shippingAddressPhone  String?
+  
+  // Order Summary
+  subtotal              Decimal @db.Decimal(12, 2)
+  totalShippingCost     Decimal @db.Decimal(12, 2) @default(0)
+  totalAdminFee         Decimal @db.Decimal(12, 2) @default(0)
+  discountAmount        Decimal @db.Decimal(12, 2) @default(0)
+  voucherId             String?
+  totalAmount           Decimal @db.Decimal(12, 2)
+  
+  // Status
+  status                ParentOrderStatus @default(PENDING)
+  paymentStatus         PaymentStatus @default(UNPAID)
+  
+  // Relations
+  subOrders             SubOrder[]
+  
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([paymentStatus])
+  @@map("parent_orders")
+}
+
+enum SubOrderStatus {
+  PENDING
+  PAID
+  PROCESSING
+  PACKED
+  SHIPPED
+  DELIVERED
+  COMPLETED
+  CANCELLED
+  RETURN_REQUESTED
+  RETURN_APPROVED
+  RETURN_SHIPPED
+  DISPUTE_IN_MEDIATION
+  RETURNED
+}
+
+enum DisputeSolutionType {
+  REFUND_ONLY
+  RETURN_AND_REFUND
+}
+
+enum DisputeStatus {
+  PENDING_SELLER_REVIEW
+  SELLER_APPROVED
+  BUYER_SHIPPED_BACK
+  SELLER_RECEIVED
+  REJECTED_BY_SELLER
+  ADMIN_MEDIATION
+  RESOLVED_REFUNDED
+  RESOLVED_REJECTED
+  CANCELLED_BY_BUYER
+}
+
+enum CancelledByActor {
+  BUYER
+  SELLER
+  ADMIN
+  SYSTEM
+}
+
+model SubOrder {
+  id                    String              @id @default(cuid())
+  parentOrderId         String
+  shopId                String              // Link ke Vendor Service
+  userId                String
+  
+  // Order Summary per Shop
+  subtotal              Decimal @db.Decimal(12, 2)
+  shippingCost          Decimal @db.Decimal(12, 2)
+  adminFeePercent       Decimal @db.Decimal(5, 2) @default(2) // 2% default
+  adminFeeAmount        Decimal @db.Decimal(12, 2) @default(0)
+  totalAmount           Decimal @db.Decimal(12, 2)
+  
+  // Shipping
+  courierName           String?
+  trackingNumber        String?
+  shippingEstimate      String?
+  
+  // Status
+  status                SubOrderStatus @default(PENDING)
+  paymentStatus         PaymentStatus @default(UNPAID)
+  
+  // Cancellation Audit
+  cancelReasonCode      String?
+  cancelReason          String?
+  cancelNote            String?
+  cancelledBy           CancelledByActor?
+  cancelledByUserId     String?
+  cancelledAt           DateTime?
+  cancelRequestedAt     DateTime?
+
+  // Staff Fulfillment Tracking
+  processedByUserId     String?
+  shippedByUserId       String?
+
+  // Relations
+  parentOrder           ParentOrder @relation(fields: [parentOrderId], references: [id], onDelete: Cascade)
+  items                 SubOrderItem[]
+  dispute               SubOrderDispute?
+  
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([parentOrderId])
+  @@index([shopId])
+  @@index([userId])
+  @@index([status])
+  @@map("sub_orders")
+}
+
+model SubOrderDispute {
+  id                     String              @id @default(cuid())
+  subOrderId             String              @unique
+  userId                 String              // Pembeli
+  shopId                 String              // Toko
+  
+  // Rincian Komplain
+  solutionType           DisputeSolutionType @default(REFUND_ONLY)
+  reasonCode             String              // DAMAGED, WRONG_ITEM, INCOMPLETE, NOT_AS_DESCRIBED, DEFECTIVE, OTHER
+  reasonDescription      String
+  buyerNote              String?
+  refundAmount           Decimal             @db.Decimal(12, 2)
+  
+  // Bukti Digital (Decoupled URLs)
+  evidenceImageUrls      String[]            @default([])
+  evidenceVideoUrl       String?
+  
+  // Status & SLA
+  status                 DisputeStatus       @default(PENDING_SELLER_REVIEW)
+  sellerResponseDeadline DateTime?
+  sellerRejectReason     String?
+  sellerCounterProofUrls String[]           @default([])
+  
+  // Resi Pengiriman Balik (Jika RETURN_AND_REFUND)
+  returnCourierName      String?
+  returnTrackingNumber   String?
+  returnShippedAt        DateTime?
+  returnReceivedAt       DateTime?
+  
+  // Putusan Arbitrase Admin
+  adminNotes             String?
+  arbitratedBy           String?
+  arbitratedAt           DateTime?
+  
+  subOrder               SubOrder            @relation(fields: [subOrderId], references: [id], onDelete: Cascade)
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
+
+  @@index([userId])
+  @@index([shopId])
+  @@index([status])
+  @@map("sub_order_disputes")
+}
+
+model SubOrderItem {
+  id               String  @id @default(cuid())
+  subOrderId       String
+  productId        String
+  
+  // Product Snapshot at Purchase Time
+  productName      String
+  productImage     String?
+  price            Decimal @db.Decimal(12, 2)
+  quantity         Int
+  subtotal         Decimal @db.Decimal(12, 2)
+  
+  subOrder         SubOrder @relation(fields: [subOrderId], references: [id], onDelete: Cascade)
+  
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([subOrderId])
+  @@index([productId])
+  @@map("sub_order_items")
+}
+
+// ========== Legacy Order Models (For Backward Compatibility) ==========
+
+model Order {
+  id                    String   @id @default(cuid())
+  userId                String
+  
+  // Customer Snapshot (Denormalization)
+  customerName          String
+  customerEmail         String
+  
+  // Shipping Address Snapshot
+  shippingAddressId     String?
+  shippingAddressStreet String?
+  shippingAddressCity   String?
+  shippingAddressProvince String?
+  shippingAddressPostalCode String?
+  shippingAddressPhone  String?
+  
+  // Shipping Details
+  shippingCost          Float
+  shippingCourier       String?
+  shippingEstimate      String?
+  
+  // Order Summary
+  subtotal              Float
+  shippingCost_Backup   Float    @default(0)
+  taxAmount             Float    @default(0)
+  totalAmount           Float
+  
+  // Status
+  status                OrderStatus @default(PENDING)
+  paymentStatus         PaymentStatus @default(UNPAID)
+  
+  // Tracking
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  
+  items                 OrderItem[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([paymentStatus])
+}
+
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  PACKED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+  REFUNDED
+}
+
+model OrderItem {
+  id               String  @id @default(cuid())
+  orderId          String
+  productId        String
+  
+  // Product Snapshot at Purchase Time
+  productName      String
+  productImage     String?
+  price            Float
+  quantity         Int
+  subtotal         Float
+  
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  
+  order            Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model ShippingDetails {
+  id                String   @id @default(cuid())
+  orderId           String   @unique
+  
+  courierName       String
+  trackingNumber    String?
+  estimatedDelivery String?
+  actualDelivery    DateTime?
+  status            ShippingStatus @default(PENDING)
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+enum ShippingStatus {
+  PENDING
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  FAILED
+}
+
+model Voucher {
+  id              String        @id @default(cuid())
+  code            String        @unique
+  description     String
+  discountAmount  Decimal       @db.Decimal(12, 2)
+  minPurchase     Decimal       @db.Decimal(12, 2) @default(0)
+  quota           Int           @default(100)
+  isActive        Boolean       @default(true)
+  startsAt        DateTime      @default(now())
+  expiresAt       DateTime
+  createdByUserId String?
+  updatedByUserId String?
+  claimedBy       UserVoucher[]
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @default(now()) @updatedAt
+
+  @@index([isActive, startsAt, expiresAt])
+  @@map("vouchers")
+}
+
+model UserVoucher {
+  id          String   @id @default(cuid())
+  userId      String
+  voucherId   String
+  isUsed      Boolean  @default(false)
+  voucher     Voucher  @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@unique([userId, voucherId])
+  @@index([userId])
+  @@map("user_vouchers")
+}
+
+model PlatformSettings {
+  id              String   @id @default("global")
+  platformName    String   @default("Larisin B2B Portal")
+  contactEmail    String   @default("b2b-support@larisin.com")
+  commissionRate  Float    @default(2.0)
+  minWithdrawal   Decimal  @db.Decimal(12, 2) @default(100000)
+  maintenanceMode Boolean  @default(false)
+
+  // Vendor Governance & Audit Settings
+  maxStaffPerShop         Int      @default(20)
+  maxCustomRolesPerShop   Int      @default(10)
+  staffInviteExpiryHours  Int      @default(72)
+  shopAuditRetentionDays  Int      @default(180)
+
+  updatedAt       DateTime @updatedAt
+  
+  @@map("platform_settings")
+}

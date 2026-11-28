@@ -1,0 +1,28 @@
+<div style="text-align: center; margin-bottom: 24px;">
+  <span class="badge badge-danger">Pembayaran Gagal</span>
+  <h2 style="margin-top: 12px; font-size: 22px;">Pembayaran Anda Tidak Dapat Diproses ⚠️</h2>
+  <p class="text-muted">Halo <strong>{{defaultVal customerName "Pelanggan Setia"}}</strong>, transaksi pembayaran untuk pesanan #{{parentOrderId}} tidak berhasil diselesaikan.</p>
+</div>
+
+<div class="info-box" style="background-color: #fef2f2; border: 1px solid #fecaca;">
+  <div class="info-row">
+    <div class="info-label" style="color: #b91c1c;">No. Pesanan</div>
+    <div class="info-value" style="color: #b91c1c;">#{{parentOrderId}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Penyebab Kegagalan</div>
+    <div class="info-value">{{defaultVal reason "Kendala verifikasi pembayaran gateway"}}</div>
+  </div>
+  <div class="info-row">
+    <div class="info-label">Total Tagihan</div>
+    <div class="info-value">{{formatRupiah amount}}</div>
+  </div>
+</div>
+
+<div style="text-align: center; margin: 32px 0 16px 0;">
+  <a href="https://larisin.com/orders/{{parentOrderId}}/pay" class="btn-primary">Coba Pembayaran Lagi</a>
+</div>
+
+<p class="text-muted" style="text-align: center; font-size: 12px;">
+  Pastikan saldo rekening atau limit pembayaran Anda mencukupi sebelum mengulang transaksi.
+</p>
