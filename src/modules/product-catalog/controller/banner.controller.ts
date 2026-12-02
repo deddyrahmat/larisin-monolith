@@ -15,7 +15,13 @@ import {
 } from '@nestjs/common';
 
 import { BannersService } from '../service/banner.service.js';
-import { CreateBannerDto, UpdateBannerDto, BannerQueryDto } from '../dto/banner.dto.js';
+import { presentReorderBannerResult } from '../presenter/banner.presenter.js';
+import {
+  CreateBannerDto,
+  UpdateBannerDto,
+  BannerQueryDto,
+  ReorderBannerSequenceDto,
+} from '../dto/banner.dto.js';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard.js';
 import { PermissionsGuard } from '../../../core/guards/permissions.guard.js';
 import { RequirePermissions } from '../../../core/guards/require-permissions.decorator.js';
@@ -125,6 +131,17 @@ export class BannersController {
     }
 
     return this.bannersService.update(id, updateBannerDto);
+  }
+
+  @Patch(['admin/banners/:id/sequence', 'api/admin/banners/:id/sequence'])
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions({ action: 'promotion:manage' })
+  async reorderSequence(
+    @Param('id') id: string,
+    @Body() reorderDto: ReorderBannerSequenceDto,
+  ) {
+    const result = await this.bannersService.reorderSequence(id, reorderDto.direction);
+    return presentReorderBannerResult(result);
   }
 
   @Patch(['admin/banners/:id', 'api/admin/banners/:id'])

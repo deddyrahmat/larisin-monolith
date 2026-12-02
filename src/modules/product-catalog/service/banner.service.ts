@@ -1,13 +1,39 @@
 import { Injectable } from '@nestjs/common';
+import { BannerStatus, type Banner, type Prisma } from '@prisma/client-product-catalog';
 import { ProductPrismaService } from '../repository/product-prisma.service.js';
 import { CreateBannerDto, UpdateBannerDto, BannerQueryDto } from '../dto/banner.dto.js';
 import { NotFoundAppException, BadRequestAppException } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { createPaginationMeta } from '../../../core/utils/pagination.js';
+import {
+  computeBannerSequenceSwap,
+  normalizeContiguousBannerSequences,
+  type ReorderDirection,
+  type SequenceUpdateInstruction,
+} from '../domain/banner-sequence.policy.js';
+
+export interface ReorderBannerUseCaseResult {
+  movedBanner: SequenceUpdateInstruction;
+  swappedWithBanner: SequenceUpdateInstruction;
+  updatedCount: number;
+}
+
+const BANNER_SEQUENCE_LOCK_KEY = 735202601;
+const DETERMINISTIC_BANNER_ORDER: Prisma.BannerOrderByWithRelationInput[] = [
+  { sequence: 'asc' },
+  { createdAt: 'asc' },
+  { id: 'asc' },
+];
+
+const VALID_BANNER_STATUSES: readonly string[] = Object.values(BannerStatus);
+
+function isBannerStatus(value: string): value is BannerStatus {
+  return VALID_BANNER_STATUSES.includes(value);
+}
 
 @Injectable()
 export class BannersService {
-  private cachedActiveBanners: { data: any[]; expiresAt: number } | null = null;
+  private cachedActiveBanners: { data: Banner[]; expiresAt: number } | null = null;
   private readonly CACHE_TTL_MS = 60_000; // In-memory cache 60s untuk public hero banners
 
   constructor(private readonly prisma: ProductPrismaService) {}
@@ -37,7 +63,7 @@ export class BannersService {
 
     // High-performance path: Public Homepage Hero Carousels served directly from warm in-memory cache
     if (isDefaultPublicActive) {
-      let activeBanners: any[];
+      let activeBanners: Banner[];
 
       if (this.cachedActiveBanners && nowMs < this.cachedActiveBanners.expiresAt) {
         activeBanners = this.cachedActiveBanners.data;
@@ -53,7 +79,7 @@ export class BannersService {
               },
             ],
           },
-          orderBy: { sequence: 'asc' },
+          orderBy: DETERMINISTIC_BANNER_ORDER,
         });
 
         this.cachedActiveBanners = {
@@ -93,7 +119,7 @@ export class BannersService {
             },
           ],
         },
-        orderBy: { sequence: 'asc' },
+        orderBy: DETERMINISTIC_BANNER_ORDER,
       });
 
       this.cachedActiveBanners = {
@@ -108,10 +134,12 @@ export class BannersService {
     const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: Prisma.BannerWhereInput = {};
 
     if (query.status && query.status !== 'all') {
-      where.status = query.status;
+      if (isBannerStatus(query.status)) {
+        where.status = query.status;
+      }
     } else if (!query.status) {
       where.OR = [
         { status: 'ACTIVE' },
@@ -174,40 +202,50 @@ export class BannersService {
   async create(createBannerDto: CreateBannerDto) {
     const targetStatus = createBannerDto.status || 'ACTIVE';
 
-    // Jika urutan tidak disertakan, otomatis ambil urutan terakhir dari hero aktif + 1
-    if (createBannerDto.sequence === undefined || createBannerDto.sequence === null) {
-      const { nextSequence } = await this.getNextSequence();
-      createBannerDto.sequence = nextSequence;
-    } else {
-      createBannerDto.sequence = Number(createBannerDto.sequence);
-    }
+    const banner = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BANNER_SEQUENCE_LOCK_KEY})`;
 
-    // Validasi Integritas: Batalkan simpan jika ada urutan yang sama pada status aktif keduanya
-    if (targetStatus === 'ACTIVE') {
-      const conflicting = await this.prisma.banner.findFirst({
-        where: {
-          status: 'ACTIVE',
-          sequence: createBannerDto.sequence,
-        },
-        select: { id: true, title: true, sequence: true },
-      });
-
-      if (conflicting) {
-        throw new BadRequestAppException(
-          `Proses simpan dibatalkan: Urutan ${createBannerDto.sequence} sudah digunakan oleh promo aktif "${conflicting.title}". Promo berstatus aktif tidak boleh memiliki urutan yang sama.`,
-          ErrorCode.BAD_REQUEST,
-          {
-            sequence: createBannerDto.sequence,
-            conflictingBannerId: conflicting.id,
-            conflictingTitle: conflicting.title,
-          },
-        );
+      let sequence: number;
+      if (createBannerDto.sequence === undefined || createBannerDto.sequence === null) {
+        const lastActiveBanner = await tx.banner.findFirst({
+          where: { status: 'ACTIVE' },
+          orderBy: { sequence: 'desc' },
+          select: { sequence: true },
+        });
+        sequence = (lastActiveBanner?.sequence ?? 0) + 1;
+      } else {
+        sequence = Number(createBannerDto.sequence);
       }
-    }
 
-    const banner = await this.prisma.banner.create({
-      data: createBannerDto,
+      // Validasi Integritas: Batalkan simpan jika ada urutan yang sama pada status aktif keduanya
+      if (targetStatus === 'ACTIVE') {
+        const conflicting = await tx.banner.findFirst({
+          where: {
+            status: 'ACTIVE',
+            sequence,
+          },
+          select: { id: true, title: true, sequence: true },
+        });
+
+        if (conflicting) {
+          throw new BadRequestAppException(
+            `Proses simpan dibatalkan: Urutan ${sequence} sudah digunakan oleh promo aktif "${conflicting.title}". Promo berstatus aktif tidak boleh memiliki urutan yang sama.`,
+            ErrorCode.BANNER_SEQUENCE_CONFLICT,
+            {
+              sequence,
+              conflictingBannerId: conflicting.id,
+              conflictingTitle: conflicting.title,
+            },
+          );
+        }
+      }
+
+      createBannerDto.sequence = sequence;
+      return tx.banner.create({
+        data: createBannerDto,
+      });
     });
+
     this.invalidateCache();
     return banner;
   }
@@ -219,8 +257,8 @@ export class BannersService {
     search?: string,
   ) {
     const skip = (page - 1) * limit;
-    const where: any = {};
-    if (status) {
+    const where: Prisma.BannerWhereInput = {};
+    if (status && isBannerStatus(status)) {
       where.status = status;
     }
     if (search) {
@@ -232,86 +270,160 @@ export class BannersService {
         where,
         skip,
         take: limit,
-        orderBy: { sequence: 'asc' },
+        orderBy: DETERMINISTIC_BANNER_ORDER,
       }),
       this.prisma.banner.count({ where }),
     ]);
 
     return {
       data,
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-      },
+      meta: createPaginationMeta(total, page, limit),
     };
   }
 
-  async update(id: string, updateBannerDto: UpdateBannerDto) {
-    const banner = await this.prisma.banner.findUnique({ where: { id } });
-    if (!banner) {
-      throw new NotFoundAppException(
-        `Banner with ID ${id} not found`,
-        ErrorCode.NOT_FOUND,
-        { bannerId: id },
-      );
-    }
+  async reorderSequence(
+    id: string,
+    direction: ReorderDirection,
+  ): Promise<ReorderBannerUseCaseResult> {
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Serialisasi akses paralel multi-admin sebelum membaca data (anti race-condition)
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BANNER_SEQUENCE_LOCK_KEY})`;
 
-    const targetStatus = updateBannerDto.status ?? banner.status;
-    const targetSequence =
-      updateBannerDto.sequence !== undefined
-        ? Number(updateBannerDto.sequence)
-        : banner.sequence;
-
-    if (updateBannerDto.sequence !== undefined) {
-      updateBannerDto.sequence = targetSequence;
-    }
-
-    // Validasi Integritas: Batalkan simpan jika ada urutan yang sama pada status aktif keduanya
-    if (targetStatus === 'ACTIVE') {
-      const conflicting = await this.prisma.banner.findFirst({
-        where: {
-          id: { not: id },
-          status: 'ACTIVE',
-          sequence: targetSequence,
-        },
+      const orderedBanners = await tx.banner.findMany({
+        orderBy: DETERMINISTIC_BANNER_ORDER,
         select: { id: true, title: true, sequence: true },
       });
 
-      if (conflicting) {
+      const decision = computeBannerSequenceSwap(orderedBanners, id, direction);
+
+      if (!decision.allowed) {
+        if (decision.errorCode === 'BANNER_NOT_FOUND') {
+          throw new NotFoundAppException(
+            decision.userMessage,
+            ErrorCode.BANNER_NOT_FOUND,
+            { bannerId: id },
+          );
+        }
+
         throw new BadRequestAppException(
-          `Proses simpan dibatalkan: Urutan ${targetSequence} sudah digunakan oleh promo aktif "${conflicting.title}". Promo berstatus aktif tidak boleh memiliki urutan yang sama.`,
-          ErrorCode.BAD_REQUEST,
+          decision.userMessage,
+          ErrorCode.BANNER_SEQUENCE_OUT_OF_BOUNDS,
           {
-            sequence: targetSequence,
-            conflictingBannerId: conflicting.id,
-            conflictingTitle: conflicting.title,
+            bannerId: id,
+            direction,
+            currentSequence: decision.currentSequence,
           },
         );
       }
-    }
 
-    const updated = await this.prisma.banner.update({
-      where: { id },
-      data: updateBannerDto,
+      for (const mutation of decision.mutations) {
+        await tx.banner.update({
+          where: { id: mutation.id },
+          data: { sequence: mutation.newSequence },
+        });
+      }
+
+      return {
+        movedBanner: decision.movedBanner,
+        swappedWithBanner: decision.swappedWithBanner,
+        updatedCount: decision.mutations.length,
+      };
     });
+
+    this.invalidateCache();
+    return result;
+  }
+
+  async update(id: string, updateBannerDto: UpdateBannerDto) {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BANNER_SEQUENCE_LOCK_KEY})`;
+
+      const banner = await tx.banner.findUnique({ where: { id } });
+      if (!banner) {
+        throw new NotFoundAppException(
+          'Banner promo tidak ditemukan atau telah dihapus.',
+          ErrorCode.BANNER_NOT_FOUND,
+          { bannerId: id },
+        );
+      }
+
+      const targetStatus = updateBannerDto.status ?? banner.status;
+      const targetSequence =
+        updateBannerDto.sequence !== undefined
+          ? Number(updateBannerDto.sequence)
+          : banner.sequence;
+
+      // Validasi Integritas: Batalkan simpan jika ada urutan yang sama pada status aktif keduanya
+      if (targetStatus === 'ACTIVE') {
+        const conflicting = await tx.banner.findFirst({
+          where: {
+            id: { not: id },
+            status: 'ACTIVE',
+            sequence: targetSequence,
+          },
+          select: { id: true, title: true, sequence: true },
+        });
+
+        if (conflicting) {
+          throw new BadRequestAppException(
+            `Proses simpan dibatalkan: Urutan ${targetSequence} sudah digunakan oleh promo aktif "${conflicting.title}". Promo berstatus aktif tidak boleh memiliki urutan yang sama.`,
+            ErrorCode.BANNER_SEQUENCE_CONFLICT,
+            {
+              sequence: targetSequence,
+              conflictingBannerId: conflicting.id,
+              conflictingTitle: conflicting.title,
+            },
+          );
+        }
+      }
+
+      if (updateBannerDto.sequence !== undefined) {
+        updateBannerDto.sequence = targetSequence;
+      }
+
+      return tx.banner.update({
+        where: { id },
+        data: updateBannerDto,
+      });
+    });
+
     this.invalidateCache();
     return updated;
   }
 
   async remove(id: string) {
-    const banner = await this.prisma.banner.findUnique({ where: { id } });
-    if (!banner) {
-      throw new NotFoundAppException(
-        `Banner with ID ${id} not found`,
-        ErrorCode.NOT_FOUND,
-        { bannerId: id },
-      );
-    }
-    const deleted = await this.prisma.banner.delete({
-      where: { id },
+    const deleted = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BANNER_SEQUENCE_LOCK_KEY})`;
+
+      const banner = await tx.banner.findUnique({ where: { id } });
+      if (!banner) {
+        throw new NotFoundAppException(
+          'Banner promo tidak ditemukan atau telah dihapus.',
+          ErrorCode.BANNER_NOT_FOUND,
+          { bannerId: id },
+        );
+      }
+
+      const removedBanner = await tx.banner.delete({
+        where: { id },
+      });
+
+      const remainingBanners = await tx.banner.findMany({
+        orderBy: DETERMINISTIC_BANNER_ORDER,
+        select: { id: true, title: true, sequence: true },
+      });
+
+      const mutations = normalizeContiguousBannerSequences(remainingBanners);
+      for (const mutation of mutations) {
+        await tx.banner.update({
+          where: { id: mutation.id },
+          data: { sequence: mutation.newSequence },
+        });
+      }
+
+      return removedBanner;
     });
+
     this.invalidateCache();
     return deleted;
   }

@@ -68,3 +68,15 @@ export class BannerQueryDto {
   @IsString()
   sortOrder?: 'asc' | 'desc';
 }
+
+export enum BannerReorderDirection {
+  UP = 'UP',
+  DOWN = 'DOWN',
+}
+
+export class ReorderBannerSequenceDto {
+  @IsEnum(BannerReorderDirection, {
+    message: 'Arah perubahan urutan harus berupa UP (naik) atau DOWN (turun).',
+  })
+  direction!: BannerReorderDirection;
+}
