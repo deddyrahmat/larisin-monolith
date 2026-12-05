@@ -59,13 +59,13 @@ export interface FileGatewayUploadResult {
 
 Mengunggah satu file gambar produk melalui `multipart/form-data` ke sub-folder `products/:productId/images` pada File Gateway.
 
-- **Auth & Permission**: **Tidak ada guard** (lihat P0 Implementation Note di bawah!)
-- **Rate Limit**: Hanya `ApiRateLimitGuard` global tier `mutation` (`90 req / 60s`); belum memakai `MediaUploadRateLimiter`
+- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard` (`product:update` / `product:create`, `isTenantSpecific: true`) + verifikasi kepemilikan `product.shopId` di DB & sanitasi `SAFE_PRODUCT_ID_REGEX`
+- **Rate Limit**: `ApiRateLimitGuard` (`mutation` 90/m) + **`MediaUploadRateLimiter`** (`scope = 'product-catalog'`, default **30 req / 60s** per `userId`, konfigurabel via `MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX`)
 - **Request Content-Type**: `multipart/form-data` (kirim 1 file pada field form apa saja, lazimnya `file`)
-- **Validasi Aktual**:
-  - `req.isMultipart()` harus bernilai `true` (`400 Bad Request`)
-  - File wajib ada (`400 Bad Request`)
-  - `data.mimetype.startsWith('image/')` (`400 Bad Request`) — **tanpa whitelist ekstensi/MIME dan tanpa batas ukuran selain 50 MB global**
+- **Validasi Aktual (`uploadWithPolicy` — `PRODUCT_CATALOG_MEDIA_POLICIES.productImage`)**:
+  - `req.isMultipart()` wajib `true` (`400 Bad Request`)
+  - Whitelist MIME & verifikasi *magic bytes*: `image/jpeg`, `image/png`, `image/webp`, `image/avif` (`image/svg+xml` ditolak)
+  - Maksimal ukuran file **5 MB** dan dimensi maks **`4096×4096px`** (anti-decompression bomb)
 
 ```bash
 curl -X POST "http://localhost:8010/api/v1/products/clxprod0001/media/image" \
@@ -102,8 +102,8 @@ curl -X POST "http://localhost:8010/api/v1/products/clxprod0001/media/image" \
 
 Menginisiasi sesi multipart upload video produk ke sub-folder `products/:productId/videos` pada File Gateway.
 
-- **Auth & Permission**: **Tidak ada guard** (lihat P0 Implementation Note)
-- **Rate Limit**: `mutation` (`90 req / 60s`)
+- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard` (`product:update` / `product:create`, `isTenantSpecific: true`) + DB ownership check
+- **Rate Limit**: `mutation` (`90 req / 60s`) + **`MediaUploadRateLimiter`** (`scope = 'product-catalog'`, default **30 req / 60s**)
 - **Request Content-Type**: `application/json`
 
 | Field | Tipe | Wajib | Validasi Aktual |
@@ -147,8 +147,8 @@ curl -X POST "http://localhost:8010/api/v1/products/clxprod0001/media/video/init
 
 Menyelesaikan dan menggabungkan seluruh chunk/part multipart upload video pada File Gateway.
 
-- **Auth & Permission**: **Tidak ada guard** (lihat P0 Implementation Note)
-- **Rate Limit**: `mutation` (`90 req / 60s`)
+- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard` (`product:update` / `product:create`, `isTenantSpecific: true`) + DB ownership check
+- **Rate Limit**: `mutation` (`90 req / 60s`) + **`MediaUploadRateLimiter`** (`scope = 'product-catalog'`, default **30 req / 60s**)
 - **Request Content-Type**: `application/json`
 
 | Field | Tipe | Wajib | Keterangan |
@@ -208,13 +208,13 @@ curl -X POST "http://localhost:8010/api/v1/products/clxprod0001/media/video/comp
 Mengunggah aset gambar banner promo secara terpisah untuk varian Desktop atau Mobile (Standar Smart Aspect-Aware Hero 2026) sebelum mengirim URL hasil unggahan ke `POST /api/v1/admin/banners` atau `PATCH /api/v1/admin/banners/:id`.
 
 - **Alias**: `POST /api/v1/api/admin/banners/media`
-- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'promotion:manage' })`
-- **Rate Limit**: `mutation` (`90 req / 60s`) — belum memakai `MediaUploadRateLimiter`
+- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })`
+- **Rate Limit**: `mutation` (`90 req / 60s`) + **`MediaUploadRateLimiter`** (`scope = 'default'`, default **15 req / 60s** per `userId`, konfigurabel via `MEDIA_UPLOAD_RATE_LIMIT_MAX`)
 - **Request Content-Type**: `multipart/form-data`
 - **Target Folder Upstream**: `banners/desktop` (default) atau `banners/mobile`
-- **Validasi Aktual (`uploadImageFromRequest` options)**:
-  - `allowedMimeTypes`: `['image/jpeg', 'image/png', 'image/webp', 'image/avif']`
-  - `maxFileSizeBytes`: `5 * 1024 * 1024` (5 MB)
+- **Validasi Aktual (`uploadWithPolicy` — `PRODUCT_CATALOG_MEDIA_POLICIES.bannerDesktop` / `bannerMobile`)**:
+  - Whitelist MIME & verifikasi *magic bytes*: `['image/jpeg', 'image/png', 'image/webp', 'image/avif']`
+  - `maxFileSizeBytes`: `5 * 1024 * 1024` (5 MB) + batas dimensi maks **`4096×4096px`**
 
 | Query Param | Nilai Valid | Default | `recommendedAspectRatio` pada Respons |
 | --- | --- | --- | --- |
@@ -253,19 +253,14 @@ curl -X POST "http://localhost:8010/api/v1/admin/banners/media?target=desktop" \
 }
 ```
 
-## Catatan Implementasi dan Kerentanan Kritis (P0)
+## Status Remediasi Keamanan (2026-12-05)
 
-> [!WARNING] Implementation Note
-> Audit keamanan pada `ProductMediaController` (`src/modules/product-catalog/controller/product-media.controller.ts`) dan `BannersController.uploadMedia()` (`src/modules/product-catalog/controller/banner.controller.ts`) menemukan beberapa celah **P0 (Critical)** yang wajib segera dimitigasi sebelum traffic produksi penuh:
->
-> 1. **[P0 — Seluruh 3 Route `ProductMediaController` Tanpa Autentikasi & Tanpa Ownership Check]**: `ProductMediaController` **tidak memiliki** `@UseGuards(JwtAuthGuard, PermissionsGuard)`, tidak mensyaratkan izin `product:create`/`product:update`, dan tidak pernah mengecek ke database apakah `:productId` eksis atau dimiliki oleh toko vendor pemanggil. Pelaku anonim dapat menyalahgunakan endpoint ini sebagai free public file hosting menggunakan token internal `PRODUCT_FILE_GATEWAY_TOKEN`.
-> 2. **[P0 — Stored XSS via `image/svg+xml`, Tanpa Magic Bytes, Batas 50 MB, dan `:productId` Path Traversal]**:
->    - `POST /products/:productId/media/image` memanggil metode legacy `FileUploaderService.uploadImageFromRequest(req, targetFolder)` tanpa `options`. Validasi hanya mengecek `data.mimetype.startsWith('image/')` pada header multipart yang dikontrol klien — memungkinkan upload file **`image/svg+xml` berisi skrip `<script>` (Stored XSS)** maupun file non-gambar yang MIME-nya dipalsukan.
->    - Tidak ada batas ukuran khusus gambar, sehingga mewarisi limit global `@fastify/multipart` **50 MB** (`src/main.ts` baris 28) dan memuat seluruh file ke RAM via `await data.toBuffer()` (risiko OOM/DoS).
->    - Parameter `:productId` langsung disisipkan ke `products/${productId}/images` dan `products/${productId}/videos` tanpa sanitasi atau validasi format ID → rentan **Path Traversal** (mis. `productId = "..%2F..%2Fusers"`).
-> 3. **[Incomplete API — Tidak Ada Route `video/part` dan `video/abort`]**: Meskipun `FileUploaderService` sudah mengimplementasikan `uploadVideoPart()` dan `abortVideoUpload()`, `ProductMediaController` tidak mendaftarkan route HTTP untuk keduanya. Klien tidak memiliki jalur resmi di monolith untuk mengirim chunk part video maupun membersihkan multipart upload yang gagal. Selain itu, `POST /products/:productId/media/video/complete` menerima tipe inline tanpa DTO `class-validator`, sehingga `ValidationPipe({ whitelist: true })` tidak memvalidasi field body dan tidak memeriksa apakah `:productId` cocok dengan `filePath`.
-> 4. **[Missing Defense — Tidak Menggunakan `MediaUploadRateLimiter`]**: `FileGatewayModule.register()` menyediakan `MediaUploadRateLimiter` (`15 req / 60s` per `userId` dengan Redis + fallback in-memory, dipakai oleh `UserMediaController`, `VendorMediaController`, dan `MediaController`), namun baik `ProductMediaController` maupun `BannersController.uploadMedia()` belum menginjeksi maupun memanggil `rateLimiter.enforce()`.
-> 5. **[P1 — Banner Media Masih Memakai Pipeline Legacy Unverified + Terdampak P0 Vendor Takeover]**: Meskipun `POST /admin/banners/media` membatasi MIME (`jpeg`, `png`, `webp`, `avif`) dan ukuran `5 MB`, endpoint ini tetap memanggil legacy `uploadImageFromRequest()` alih-alih `uploadWithPolicy()` — sehingga **tidak memverifikasi magic bytes** (`verifyFileMagicBytes`), **tidak memeriksa dimensi gambar** (`parseImageDimensions` terhadap decompression bomb), dan baru mengecek batas `5 MB` *setelah* seluruh buffer (hingga 50 MB) dibaca ke RAM! Selain itu, endpoint ini terkena celah P0 Vendor Banner Takeover melalui izin `promotion:manage`.
+> [!NOTE] Seluruh Kerentanan Kritis P0/P1 & Rate Limiting Sudah Diperbaiki
+> 1. **✅ Guard & Ownership `ProductMediaController` (P0-1 FIXED)**: Diproteksi `JwtAuthGuard`, `PermissionsGuard` (`product:update`/`product:create`, `isTenantSpecific: true`), sanitasi `SAFE_PRODUCT_ID_REGEX`, dan verifikasi kepemilikan `product.shopId` di DB.
+> 2. **✅ `uploadWithPolicy()` + Magic Bytes + Anti-Decompression Bomb (P0-1 & P3-3 FIXED)**: Kedua controller (`ProductMediaController.uploadImage` & `BannersController.uploadMedia`) sudah memakai `uploadWithPolicy()` (`jpeg/png/webp/avif`, maks `5 MB`, maks `4096×4096px`, SVG ditolak).
+> 3. **✅ `MediaUploadRateLimiter` Aktif & Konfigurabel via `.env`**: `ProductMediaController` memakai scope `product-catalog` (`MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX`, default `30 req/60s`), sedangkan `BannersController.uploadMedia` memakai scope `default` (`MEDIA_UPLOAD_RATE_LIMIT_MAX`, default `15 req/60s`).
+> 4. **✅ Strict Portal Segregation Banner (P0-2 FIXED)**: `POST /api/v1/admin/banners/media` memakai `isGlobalOnly: true`.
+> 5. **✅ DTO Video Multipart**: `InitiateProductVideoUploadDto` & `CompleteProductVideoUploadDto` (termasuk verifikasi prefix `filePath`) aktif; penambahan route `/video/part` & `/video/abort` dicatat sebagai pengembangan fungsional opsional.
 
 ## Dokumen Terkait
 

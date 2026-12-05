@@ -35,17 +35,18 @@ if [ ! -d "/app/node_modules/@prisma/client-user" ]; then
 fi
 
 # 4. Automatic Database Schema Sync (if AUTO_MIGRATE=true)
+# Prisma 7 reads each module's <MOD>_DATABASE_URL automatically via prisma.config.ts
 if [ "$AUTO_MIGRATE" = "true" ]; then
   echo "📦 Synchronizing Prisma schemas to PostgreSQL..."
-  npx prisma db push --schema=src/prisma/user/schema.prisma --url="${USER_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/vendor/schema.prisma --url="${VENDOR_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/product-catalog/schema.prisma --url="${PRODUCT_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/order/schema.prisma --url="${ORDER_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/payment/schema.prisma --url="${PAYMENT_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/blog/schema.prisma --url="${BLOG_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/chat/schema.prisma --url="${CHAT_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/notification/schema.prisma --url="${NOTIFICATION_DATABASE_URL}" --accept-data-loss
-  npx prisma db push --schema=src/prisma/review/schema.prisma --url="${REVIEW_DATABASE_URL}" --accept-data-loss
+  npx prisma db push --schema=src/prisma/user/schema.prisma
+  npx prisma db push --schema=src/prisma/vendor/schema.prisma
+  npx prisma db push --schema=src/prisma/product-catalog/schema.prisma
+  npx prisma db push --schema=src/prisma/order/schema.prisma
+  npx prisma db push --schema=src/prisma/payment/schema.prisma
+  npx prisma db push --schema=src/prisma/blog/schema.prisma
+  npx prisma db push --schema=src/prisma/chat/schema.prisma
+  npx prisma db push --schema=src/prisma/notification/schema.prisma
+  npx prisma db push --schema=src/prisma/review/schema.prisma
   echo "✅ All database schemas synchronized."
 fi
 

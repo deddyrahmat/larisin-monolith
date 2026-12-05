@@ -99,7 +99,12 @@ export class ProductMediaController {
     @Req() req: any,
   ) {
     await this.assertOwnedProduct(productId, actor);
-    await this.uploadRateLimiter.enforce(actor.userId);
+    await this.uploadRateLimiter.enforce(
+      actor.userId,
+      undefined,
+      undefined,
+      'product-catalog',
+    );
 
     return this.uploaderService.uploadWithPolicy(
       req,
@@ -119,7 +124,12 @@ export class ProductMediaController {
     @CurrentActor() actor: ActorContext,
   ) {
     await this.assertOwnedProduct(productId, actor);
-    await this.uploadRateLimiter.enforce(actor.userId);
+    await this.uploadRateLimiter.enforce(
+      actor.userId,
+      undefined,
+      undefined,
+      'product-catalog',
+    );
 
     const targetFolder = `products/${productId}/videos`;
     return this.uploaderService.initiateVideoUpload(
@@ -141,7 +151,12 @@ export class ProductMediaController {
     @CurrentActor() actor: ActorContext,
   ) {
     await this.assertOwnedProduct(productId, actor);
-    await this.uploadRateLimiter.enforce(actor.userId);
+    await this.uploadRateLimiter.enforce(
+      actor.userId,
+      undefined,
+      undefined,
+      'product-catalog',
+    );
 
     const expectedPrefix = `products/${productId}/videos/`;
     if (

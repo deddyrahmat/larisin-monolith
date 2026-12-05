@@ -121,12 +121,12 @@ flowchart LR
 2. **Global Rate Limiting (`ApiRateLimitGuard`)**:
    - Seluruh `GET` katalog, kategori, banner, dan admin diskon masuk tier **`public_read`** (**240 req / 60 detik**).
    - Seluruh `POST`/`PUT`/`PATCH`/`DELETE` masuk tier **`mutation`** (**90 req / 60 detik**), **kecuali** `POST`/`PATCH /api/v1/promos/:id/click` yang secara tidak sengaja cocok dengan aturan `path.includes('/promos')` sehingga terkena tier **`transactional_write`** (**30 req / 60 detik**).
-   - `MediaUploadRateLimiter` (15 req/menit/user) **belum terpasang** di `ProductMediaController` maupun `BannersController.uploadMedia`.
+   - **`MediaUploadRateLimiter` Aktif (Redis + Bounded Fallback)**: Terpasang di `ProductMediaController` (key `ratelimit:media-upload:product-catalog:{userId}`, default **30 req/60s** via `MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX`) dan `BannersController.uploadMedia()` (key `ratelimit:media-upload:{userId}`, default **15 req/60s** via `MEDIA_UPLOAD_RATE_LIMIT_MAX`).
 3. **Authentication & Authorization**:
-   - Rute baca produk utama (`GET /products`, `by-slug/:slug`, `:id`) memakai `OptionalJwtAuthGuard` untuk mendeteksi mode *Vendor Sovereignty* (`isOwnerVendor`).
+   - Rute baca produk utama (`GET /products`, `by-slug/:slug`, `:id`) memakai `OptionalJwtAuthGuard` untuk mendeteksi mode *Vendor Sovereignty* (`isOwnerVendor` berbasis klaim JWT murni tanpa spoofing header).
    - Mutasi produk (`POST`, `PATCH`, `DELETE /products*`) memakai `JwtAuthGuard` + `PermissionsGuard` dengan izin tenant (`product:create`, `product:update`, `product:delete`, `isTenantSpecific: true`).
-   - Mutasi kategori (`category:manage`), diskon admin (`product:read_all`), dan banner admin (`promotion:read`, `promotion:manage`) memakai `JwtAuthGuard` + `PermissionsGuard` *(perhatikan temuan P0 mengenai bentrok `promotion:manage` dengan tenant vendor)*.
-   - Seluruh 3 rute `ProductMediaController` saat ini **tanpa guard** (*temuan P0*).
+   - Mutasi kategori (`category:manage`), diskon & moderasi admin (`product:read_all`/`product:manage_all`), dan banner admin (`promotion:read`, `promotion:manage`) memakai `JwtAuthGuard` + `PermissionsGuard` dengan **`isGlobalOnly: true`** (memblokir tegas akun Vendor/Tenant).
+   - Seluruh 3 rute `ProductMediaController` diproteksi `JwtAuthGuard`, `PermissionsGuard` (`product:update` / `product:create`, `isTenantSpecific: true`), sanitasi `SAFE_PRODUCT_ID_REGEX`, cek kepemilikan DB, `MediaUploadRateLimiter`, serta `uploadWithPolicy()`.
 4. **ValidationPipe & Standardized Envelopes**:
    - `ValidationPipe({ whitelist: true, transform: true })` memvalidasi seluruh DTO kelas (kecuali `PATCH /products/:id/status` dan 2 rute video multipart yang memakai tipe body inline).
    - `ResponseInterceptor` membungkus respons sukses menjadi `{ success, statusCode, message, data, error: null, meta }`, sedangkan `GlobalExceptionFilter` memformat `AppException` *(catatan: error Prisma mentah `P2002`/`P2003`/`P2025` belum dipetakan dan mengembalikan HTTP 500)*.

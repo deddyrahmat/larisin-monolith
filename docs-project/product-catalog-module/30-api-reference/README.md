@@ -251,7 +251,7 @@ Tabel berikut merangkum seluruh endpoint aktif pada `ProductCatalogModule` beser
 | `GET` | `/banners` | `/promos`, `/api/banners`, `/api/promos` | None (Public) | Public | `public_read` (240/m) | [Banners & Promos](./banners-and-promos.md#get-apiv1banners) |
 | `PATCH` | `/banners/:id/click` | `/promos/:id/click`, `/api/banners/:id/click` | None (Public) | Public | `mutation` (90/m) / `transactional_write` (30/m pada `/promos`) | [Banners & Promos](./banners-and-promos.md#patch-dan-post-apiv1bannersidclick) |
 | `POST` | `/banners/:id/click` | `/promos/:id/click`, `/api/banners/:id/click` | None (Public) | Public | `mutation` (90/m) / `transactional_write` (30/m pada `/promos`) | [Banners & Promos](./banners-and-promos.md#patch-dan-post-apiv1bannersidclick) |
-| `POST` | `/admin/banners/media` | `/api/admin/banners/media` | `JwtAuthGuard`, `PermissionsGuard` | `promotion:manage` | `mutation` (90/m) | [Media Uploads](./media-uploads.md#post-apiv1adminbannersmedia) |
+| `POST` | `/admin/banners/media` | `/api/admin/banners/media` | `JwtAuthGuard`, `PermissionsGuard` | `promotion:manage` (`isGlobalOnly`) | `mutation` (90/m) + `MediaUploadRateLimiter` (15/m) | [Media Uploads](./media-uploads.md#post-apiv1adminbannersmedia) |
 | `POST` | `/admin/banners` | `/api/admin/banners` | `JwtAuthGuard`, `PermissionsGuard` | `promotion:manage` | `mutation` (90/m) | [Banners & Promos](./banners-and-promos.md#post-apiv1adminbanners) |
 | `GET` | `/admin/banners/next-sequence` | `/api/admin/banners/next-sequence` | `JwtAuthGuard`, `PermissionsGuard` | `promotion:read` | `public_read` (240/m) | [Banners & Promos](./banners-and-promos.md#get-apiv1adminbannersnext-sequence) |
 | `GET` | `/admin/banners` | `/api/admin/banners` | `JwtAuthGuard`, `PermissionsGuard` | `promotion:read` | `public_read` (240/m) | [Banners & Promos](./banners-and-promos.md#get-apiv1adminbanners) |
@@ -266,9 +266,9 @@ Tabel berikut merangkum seluruh endpoint aktif pada `ProductCatalogModule` beser
 
 | Method | Path (`/api/v1/...`) | Auth Guard | Permission | Rate Limit | Detail |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/products/:productId/media/image` | **Tidak Ada (P0 Gap)** | **Tidak Ada (P0 Gap)** | `mutation` (90/m) | [Media Uploads](./media-uploads.md#post-apiv1productsproductidmediaimage) |
-| `POST` | `/products/:productId/media/video/initiate` | **Tidak Ada (P0 Gap)** | **Tidak Ada (P0 Gap)** | `mutation` (90/m) | [Media Uploads](./media-uploads.md#post-apiv1productsproductidmediavideoinitiate) |
-| `POST` | `/products/:productId/media/video/complete` | **Tidak Ada (P0 Gap)** | **Tidak Ada (P0 Gap)** | `mutation` (90/m) | [Media Uploads](./media-uploads.md#post-apiv1productsproductidmediavideocomplete) |
+| `POST` | `/products/:productId/media/image` | `JwtAuthGuard`, `PermissionsGuard` | `product:update` / `product:create` (tenant + DB owner) | `mutation` (90/m) + `MediaUploadRateLimiter` (`product-catalog`, 30/m) | [Media Uploads](./media-uploads.md#post-apiv1productsproductidmediaimage) |
+| `POST` | `/products/:productId/media/video/initiate` | `JwtAuthGuard`, `PermissionsGuard` | `product:update` / `product:create` (tenant + DB owner) | `mutation` (90/m) + `MediaUploadRateLimiter` (`product-catalog`, 30/m) | [Media Uploads](./media-uploads.md#post-apiv1productsproductidmediavideoinitiate) |
+| `POST` | `/products/:productId/media/video/complete` | `JwtAuthGuard`, `PermissionsGuard` | `product:update` / `product:create` (tenant + DB owner) | `mutation` (90/m) + `MediaUploadRateLimiter` (`product-catalog`, 30/m) | [Media Uploads](./media-uploads.md#post-apiv1productsproductidmediavideocomplete) |
 
 ## Daftar Dokumen dalam Bagian Ini
 

@@ -134,13 +134,13 @@ Endpoint: `POST /api/v1/admin/banners/media?target=desktop|mobile` (alias `POST 
 
 | Aspek Validasi | Produk Image (`/products/:id/media/image`) | Produk Video (`/products/:id/media/video/*`) | Banner Image (`/admin/banners/media`) |
 |---|---|---|---|
-| Autentikasi & Guard | **Tidak ada** *(P0 Security Gap)* | **Tidak ada** *(P0 Security Gap)* | `JwtAuthGuard` + `promotion:manage` *(P0 Tenant Fallback)* |
-| Batas Ukuran File | Global Fastify **50 MB** | Divalidasi sisi File Gateway | **5 MB** (dicek *setelah* buffer penuh) |
-| Format MIME Diizinkan | Semua `image/*` (termasuk `image/svg+xml`) | Semua `video/*` | `image/jpeg`, `image/png`, `image/webp`, `image/avif` |
-| Verifikasi *Magic Bytes* | Tidak (`uploadImageFromRequest` legacy) | Tidak | Tidak (`uploadImageFromRequest` legacy) |
-| Validasi Dimensi Piksel | Tidak | Tidak | Tidak (hanya hint `recommendedAspectRatio`) |
-| Rate Limiter Khusus Upload | Tidak (`MediaUploadRateLimiter` tidak dipakai) | Tidak | Tidak (`MediaUploadRateLimiter` tidak dipakai) |
-| Folder Tujuan MinIO | `products/{productId}/images` | `products/{productId}/videos` | `banners/desktop` atau `banners/mobile` |
+| Autentikasi & Guard | `JwtAuthGuard` + `PermissionsGuard` (`product:update`/`product:create`, `isTenantSpecific: true`) + DB ownership check | `JwtAuthGuard` + `PermissionsGuard` (`product:update`/`product:create`, `isTenantSpecific: true`) + DB ownership check | `JwtAuthGuard` + `PermissionsGuard` (`promotion:manage`, `isGlobalOnly: true`) |
+| Batas Ukuran File | **5 MB** (`PRODUCT_CATALOG_MEDIA_POLICIES.productImage`) | **50 MB** (`InitiateProductVideoUploadDto`) | **5 MB** (`bannerDesktop` / `bannerMobile`) |
+| Format MIME Diizinkan | `image/jpeg`, `image/png`, `image/webp`, `image/avif` (SVG ditolak) | `video/*` (tervalidasi DTO) | `image/jpeg`, `image/png`, `image/webp`, `image/avif` |
+| Verifikasi *Magic Bytes* | **Ya** (`uploadWithPolicy()`) | Validasi ekstensi & prefix `products/{productId}/videos/` | **Ya** (`uploadWithPolicy()`) |
+| Validasi Dimensi Piksel | **Ya** (maks `4096×4096px`, anti-decompression bomb) | — | **Ya** (maks `4096×4096px` + hint `recommendedAspectRatio`) |
+| Rate Limiter Khusus Upload | **Ya** (`MediaUploadRateLimiter`, scope `product-catalog`, default **30 req/60s**, env `MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX`) | **Ya** (`MediaUploadRateLimiter`, scope `product-catalog`, default **30 req/60s**) | **Ya** (`MediaUploadRateLimiter`, scope `default`, default **15 req/60s**, env `MEDIA_UPLOAD_RATE_LIMIT_MAX`) |
+| Folder Tujuan MinIO | `products/{productId}/images` (tervalidasi `SAFE_PRODUCT_ID_REGEX`) | `products/{productId}/videos` (tervalidasi `SAFE_PRODUCT_ID_REGEX`) | `banners/desktop` atau `banners/mobile` |
 
 ---
 
@@ -166,20 +166,13 @@ Endpoint: `POST /api/v1/admin/banners/media?target=desktop|mobile` (alias `POST 
 
 ## 6. Catatan Implementasi Aktual (Implementation Notes)
 
-> [!WARNING] Implementation Note — Celah Keamanan Kritis P0 pada Pipeline Media Katalog
-> Audit menyeluruh terhadap `ProductMediaController`, `BannersController`, `FileUploaderService`, dan DTO katalog menemukan 6 celah kritis yang memerlukan remediasi segera:
->
-> 1. **[P0 Critical Security] Seluruh 3 Rute `ProductMediaController` Tidak Memiliki Guard Sama Sekali**: `POST /api/v1/products/:productId/media/image`, `POST .../video/initiate`, dan `POST .../video/complete` (`product-media.controller.ts` baris 12–64) **tidak memiliki `@UseGuards(JwtAuthGuard, PermissionsGuard)`** maupun pengecekan kepemilikan produk/toko! Pengguna anonim dari internet publik dapat mengunggah file sesuka hati ke bucket penyimpanan File Gateway/MinIO milik Larisin menggunakan kredensial internal `PRODUCT_FILE_GATEWAY_TOKEN` (*unauthenticated storage abuse*).
-> 2. **[P0 Security] Pemakaian `uploadImageFromRequest()` Legacy (SVG XSS, Tanpa Magic Bytes, 50 MB RAM, Path Traversal `:productId`)**:
->    - Meskipun `FileUploaderService` sudah menyediakan pipeline aman `uploadWithPolicy()` (dengan `verifyFileMagicBytes`, `parseImageDimensions`, dan *stream-level size limit*), baik `ProductMediaController` maupun `BannersController` masih memanggil method legacy `uploadImageFromRequest()`.
->    - Pada `ProductMediaController.uploadImage()`, tidak ada `allowedMimeTypes` sehingga **`image/svg+xml` lolos** — membuka risiko **Stored XSS** apabila URL publik dibuka langsung di browser.
->    - Pemeriksaan MIME hanya mempercayai header klien `Content-Type` tanpa verifikasi *magic bytes*, sehingga berkas eksekusi/HTML yang menyamar sebagai `image/jpeg` dapat lolos.
->    - Parameter `:productId` diinterpolasi mentah ke `products/${productId}/images` dan `products/${productId}/videos` tanpa sanitasi regex CUID/alphanumeric (**Path Traversal** bila File Gateway tidak menormalisasi `target_folder`).
->    - Tidak ada `maxFileSizeBytes` pada gambar produk (menerima hingga 50 MB penuh di RAM), dan pada banner pengecekan 5 MB dilakukan *sesudah* `toBuffer()` selesai menampung hingga 50 MB di memori.
-> 3. **[P1 Functional Gap] Rute `/video/part` dan `/video/abort` Hilang**: `FileUploaderService` memiliki `uploadVideoPart()` dan `abortVideoUpload()`, namun `ProductMediaController` **hanya mengekspos `/video/initiate` dan `/video/complete`**. Alur unggah video multipart lintas monolith tidak lengkap sehingga klien tidak dapat mengunggah *chunk* maupun membatalkan sesi tertunda via API monolith.
-> 4. **[P1 Security] `MediaUploadRateLimiter` Tidak Digunakan**: `FileGatewayModule` mengekspor `MediaUploadRateLimiter` (batas khusus unggah **15 req / 60 detik** per pengguna di Redis), tetapi tidak satu pun controller di `product-catalog-module` yang menginjeksi atau memanggilnya. Seluruh endpoint media hanya dilindungi `ApiRateLimitGuard` global tier `mutation` (**90 req / 60 detik** per IP).
-> 5. **[P2 Storage Leak] Tidak Ada Pembersihan File Gateway Saat Update/Delete**: Ketika gambar produk diganti (`PATCH /products/:id`), produk di-*soft delete* (`DELETE /products/:id`), atau banner diubah/dihapus, kode tidak pernah memanggil `fileStorage.deleteFile()` / `deleteFiles()`. Lebih jauh, `ProductImage.publicId` diisi dengan `url` (bukan `file_id` dari File Gateway), menyulitkan *garbage collection* objek lama.
-> 6. **[P2 Input Validation & Banner P0 Inheritance] URL Tidak Divalidasi**: `CreateProductDto.images[]`, `UpdateProductDto.images[]`, serta `CreateBannerDto.imageUrl`, `mobileImageUrl`, dan `clickUrl` hanya memakai `@IsString()` tanpa `@IsUrl()`, tanpa penolakan skema berbahaya (`javascript:`, `data:`), dan tanpa *domain allowlist*. Selain itu, `POST /api/v1/admin/banners/media` mewarisi celah P0 *Vendor Banner Takeover* dari `promotion:manage` pada `PermissionsGuard` (lihat [banner-management-and-ordering.md](./banner-management-and-ordering.md)).
+> [!NOTE] Status Remediasi Keamanan (2026-12-05)
+> Seluruh temuan keamanan kritis pada pipeline media katalog telah **DIPERBAIKI (P0-1, P0-2, P1-3, P3-3 FIXED)**:
+> 1. **✅ `ProductMediaController` Guard & Ownership**: Diproteksi `JwtAuthGuard` + `PermissionsGuard` (`product:update` / `product:create`, `isTenantSpecific: true`), sanitasi `SAFE_PRODUCT_ID_REGEX`, dan cek kepemilikan `product.shopId` di DB.
+> 2. **✅ Pipeline `uploadWithPolicy()`**: Baik `ProductMediaController.uploadImage()` maupun `BannersController.uploadMedia()` sudah bermigrasi ke `uploadWithPolicy()` (`PRODUCT_CATALOG_MEDIA_POLICIES` — magic bytes `jpeg/png/webp/avif`, maks `5 MB`, batas dimensi `4096×4096px`, SVG ditolak).
+> 3. **✅ `MediaUploadRateLimiter` Aktif & Konfigurabel**: Terpasang di seluruh 3 rute `ProductMediaController` (`scope = 'product-catalog'`, default `30 req/60s` via `MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX`) dan `BannersController.uploadMedia()` (`scope = 'default'`, default `15 req/60s` via `MEDIA_UPLOAD_RATE_LIMIT_MAX`).
+> 4. **✅ DTO Video & Validasi URL**: `InitiateProductVideoUploadDto` / `CompleteProductVideoUploadDto` aktif (validasi prefix `filePath` & batas 50 MB), serta `@IsSafeStorageUrl()` + `SAFE_BANNER_CLICK_URL_REGEX` aktif di DTO produk & banner.
+> 5. **Backlog Tersisa (Non-Security)**: Rute `/video/part` & `/video/abort` serta *orphan storage garbage collection* (`ProductImage.publicId` → `file_id`) tetap dicatat untuk iterasi optimasi storage berikutnya.
 
 ---
 

@@ -59,8 +59,11 @@ Satu-satunya pengguna Redis pada rute `product-catalog-module` adalah guard glob
 | `ratelimit:api:mutation:ip:{ip}` | `mutation` | **60 detik** | **90 req / 60s** | Seluruh `POST`/`PUT`/`PATCH`/`DELETE` pada `/products*`, `/categories*`, `/banners*`, `/admin/banners*` |
 | `ratelimit:api:transactional_write:ip:{ip}` | `transactional_write` | **60 detik** | **30 req / 60s** | **Quirk Aktual**: `POST`/`PATCH /api/v1/promos/:id/click` cocok dengan `path.includes('/promos')` sehingga terkena batas ketat 30/menit (sedangkan `/banners/:id/click` tetap 90/menit)! |
 
-> [!NOTE]
-> `MediaUploadRateLimiter` (`ratelimit:media-upload:{userId}`, 15 req/menit) **belum dipasang** di `ProductMediaController` maupun `BannersController.uploadMedia`.
+| `ratelimit:media-upload:product-catalog:{userId}` | `media_upload_product` | **60 detik** (`MEDIA_UPLOAD_RATE_LIMIT_WINDOW_SEC`) | **30 req / 60s** (`MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX`) | Seluruh 3 rute `ProductMediaController` (`/products/:productId/media/image`, `video/initiate`, `video/complete`) — diisolasi agar bulk upload katalog tidak mengganggu kuota upload umum |
+| `ratelimit:media-upload:{userId}` | `media_upload_default` | **60 detik** (`MEDIA_UPLOAD_RATE_LIMIT_WINDOW_SEC`) | **15 req / 60s** (`MEDIA_UPLOAD_RATE_LIMIT_MAX`) | `POST /api/v1/admin/banners/media` (berbagi bucket default dengan endpoint avatar/KYC/media umum) |
+
+> [!NOTE] Status Aktif (2026-12-05)
+> `MediaUploadRateLimiter` (`src/core/infrastructure/file-gateway/media-upload-rate-limiter.service.ts`) telah **aktif terpasang** di `ProductMediaController` dan `BannersController.uploadMedia()` dengan Redis atomic `INCR`/`EXPIRE` + fallback in-memory terbatas 10.000 key FIFO dan dapat dikonfigurasi via `.env`.
 
 ---
 

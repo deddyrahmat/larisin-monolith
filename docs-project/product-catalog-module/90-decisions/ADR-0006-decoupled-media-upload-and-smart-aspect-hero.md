@@ -53,10 +53,10 @@ Opsi terpilih: **Opsi 2**, karena menyederhanakan validasi DTO Pure JSON, menduk
 
 ### Negative Consequences
 
-- **[P0 Security Gap Aktual]**: Saat ekstraksi ke `ProductMediaController`, dekorator `@UseGuards(JwtAuthGuard, PermissionsGuard)` dan verifikasi kepemilikan produk **terlewat** pada ketiga rute `products/:productId/media/*`. Selain itu, `MediaUploadRateLimiter` belum terpasang di `ProductMediaController` maupun `BannersController.uploadMedia`.
+- **✅ [P0 Security Gap Resolved — 2026-12-05]**: `JwtAuthGuard`, `PermissionsGuard` (`isTenantSpecific: true` + DB ownership check), sanitasi `SAFE_PRODUCT_ID_REGEX`, `uploadWithPolicy()`, dan `MediaUploadRateLimiter` (scope `product-catalog` 30 req/60s di `ProductMediaController` & scope `default` 15 req/60s di `BannersController.uploadMedia`) telah terpasang dan terverifikasi.
 - **Potensi File Yatim (*Orphan Media*)**: Karena unggah media terpisah dari penyimpanan produk/banner dan `ProductCatalogService.update()`/`remove()` saat ini belum memanggil penghapusan berkas ke File Gateway, file yang batal disimpan atau diganti dapat menumpuk di MinIO.
 - **Beban Ekstra Dua Langkah di Klien**: Klien harus menjalankan 2 langkah (upload media → kirim URL di JSON) dan menangani state *in-progress* dengan rapi.
-- **Revisit Trigger**: Segera pasang `JwtAuthGuard` + `PermissionsGuard` + `MediaUploadRateLimiter` pada `ProductMediaController` (prioritas P0), serta jadwalkan mekanisme *orphan storage garbage collection* ketika volume penyimpanan MinIO bertumbuh signifikan.
+- **Revisit Trigger**: Jadwalkan mekanisme *orphan storage garbage collection* ketika volume penyimpanan MinIO bertumbuh signifikan.
 
 ---
 

@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: reference
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/main.ts
   - src/app.module.ts
@@ -61,7 +61,7 @@ Terdaftar sebagai `APP_GUARD` di `src/app.module.ts` (baris 49) dan diimplementa
   - `GET /api/v1/products*`, `/categories*`, `/banners`, `/admin/*` → **`public_read`** (default **240 req/60 detik**).
   - `POST/PUT/PATCH/DELETE /api/v1/products*`, `/categories*`, `/admin/banners*`, `/banners/:id/click` → **`mutation`** (default **90 req/60 detik**).
   - `POST/PATCH /api/v1/promos/:id/click` → **`transactional_write`** (default **30 req/60 detik**) karena path mengandung `/promos` (baris 90).
-  - **Gap**: `MediaUploadRateLimiter` (15 req/60 detik per user di `src/core/infrastructure/file-gateway/media-upload-rate-limiter.service.ts`) **belum dipasang** di `ProductMediaController` maupun `BannersController.uploadMedia()`.
+  - **Media Upload Rate Limiting (`MediaUploadRateLimiter`) — ✅ AKTIF**: Terpasang di `ProductMediaController` (`scope = 'product-catalog'`, key `ratelimit:media-upload:product-catalog:{userId}`, default **30 req/60s**, konfigurabel via `MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX`) dan `BannersController.uploadMedia()` (`scope = 'default'`, key `ratelimit:media-upload:{userId}`, default **15 req/60s**, konfigurabel via `MEDIA_UPLOAD_RATE_LIMIT_MAX` & `MEDIA_UPLOAD_RATE_LIMIT_WINDOW_SEC`). Menggunakan Redis atomic `INCR`/`EXPIRE` + fallback in-memory terbatas 10.000 key FIFO.
 
 ### Layer 3: Autentikasi, RBAC & Portal Segregation
 
