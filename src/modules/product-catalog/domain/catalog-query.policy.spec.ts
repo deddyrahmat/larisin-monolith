@@ -90,6 +90,34 @@ void describe('Catalog Query Pure Domain Policy (SYNC-01 s/d SYNC-06)', () => {
         false,
       );
     });
+
+    void it('HARDEN-BE-03: menolak fallback legacy shopId saat tenant_permissions terisi untuk akun multi-tenant', () => {
+      assert.equal(
+        isAuthorizedShopCatalogReader(
+          {
+            id: 'u_multi',
+            primaryRole: 'VENDOR_OWNER',
+            shopId: 'shp_b',
+            tenant_permissions: { shp_a: ['product:read'] },
+          },
+          'shp_b',
+        ),
+        false,
+      );
+
+      // Legacy single-shop token tanpa tenant_permissions tetap kompatibel
+      assert.equal(
+        isAuthorizedShopCatalogReader(
+          {
+            id: 'u_legacy',
+            primaryRole: 'VENDOR_OWNER',
+            shopId: 'shp_b',
+          },
+          'shp_b',
+        ),
+        true,
+      );
+    });
   });
 
   void describe('SYNC-02 (CAT-15): buildCatalogCacheKey & LruTtlCache', () => {
@@ -140,6 +168,28 @@ void describe('Catalog Query Pure Domain Policy (SYNC-01 s/d SYNC-06)', () => {
         false,
       );
       assert.notEqual(defaultKey, sortByPrice);
+    });
+
+    void it('HARDEN-BE-03: anti delimiter-collision saat search mengandung "|" & kanonikalisasi alias sortBy/sortOrder', () => {
+      const searchWithPipe = buildCatalogCacheKey(
+        { page: 1, limit: 20, search: 'a|shp_1' },
+        false,
+      );
+      const searchAndShop = buildCatalogCacheKey(
+        { page: 1, limit: 20, search: 'a', shopId: 'shp_1' },
+        false,
+      );
+      assert.notEqual(searchWithPipe, searchAndShop);
+
+      const aliasSort = buildCatalogCacheKey(
+        { page: 1, limit: 20, sortBy: 'created', sortOrder: 'descend' },
+        false,
+      );
+      const canonicalSort = buildCatalogCacheKey(
+        { page: 1, limit: 20, sortBy: 'createdAt', sortOrder: 'desc' },
+        false,
+      );
+      assert.equal(aliasSort, canonicalSort);
     });
 
     void it('LruTtlCache hanya mengeviksi 1 entri tertua saat melebihi kapasitas (zero cache stampede)', () => {

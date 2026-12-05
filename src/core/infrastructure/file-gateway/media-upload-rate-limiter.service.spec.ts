@@ -9,8 +9,8 @@ import {
 } from './media-upload-rate-limiter.service.js';
 import { TooManyRequestsAppException } from '../../exceptions/app.exception.js';
 
-describe('MediaUploadRateLimiter & Env Config Resolver', () => {
-  it('resolves safe defaults for default and product-catalog scopes', () => {
+void describe('MediaUploadRateLimiter & Env Config Resolver', () => {
+  void it('resolves safe defaults for default and product-catalog scopes', () => {
     const def = resolveMediaUploadRateLimitConfig('default', {});
     assert.equal(def.maxRequests, UPLOAD_RATE_LIMIT_MAX);
     assert.equal(def.windowSec, UPLOAD_RATE_LIMIT_WINDOW_SEC);
@@ -22,7 +22,7 @@ describe('MediaUploadRateLimiter & Env Config Resolver', () => {
     assert.equal(catalog.keyPrefix, 'ratelimit:media-upload:product-catalog');
   });
 
-  it('reads env overrides and falls back safely on invalid values', () => {
+  void it('reads env overrides and falls back safely on invalid values', () => {
     const custom = resolveMediaUploadRateLimitConfig('product-catalog', {
       MEDIA_UPLOAD_RATE_LIMIT_PRODUCT_MAX: '45',
       MEDIA_UPLOAD_RATE_LIMIT_WINDOW_SEC: '120',
@@ -38,7 +38,7 @@ describe('MediaUploadRateLimiter & Env Config Resolver', () => {
     assert.equal(invalid.windowSec, UPLOAD_RATE_LIMIT_WINDOW_SEC);
   });
 
-  it('isolates default vs product-catalog buckets and throws 429 when exceeded in memory', async () => {
+  void it('isolates default vs product-catalog buckets and throws 429 when exceeded in memory', async () => {
     const limiter = new MediaUploadRateLimiter({ getClient: () => null } as any);
 
     // Exhaust default scope at max 2
@@ -53,7 +53,7 @@ describe('MediaUploadRateLimiter & Env Config Resolver', () => {
     await limiter.enforce('user-1', 2, 60, 'product-catalog');
   });
 
-  it('uses Redis atomic INCR/EXPIRE with scoped key when Redis client is ready', async () => {
+  void it('uses Redis atomic INCR/EXPIRE with scoped key when Redis client is ready', async () => {
     const calls: string[] = [];
     const counts = new Map<string, number>();
     const fakeRedis = {

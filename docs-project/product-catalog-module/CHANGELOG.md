@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: reference
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - docs-project/product-catalog-module/README.md
   - docs-project/product-catalog-module/MIGRATION-MAP.md
@@ -13,6 +13,17 @@ source_of_truth:
 # Changelog: Product Catalog Module, Merchandising & Banner Engine
 
 Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `product-catalog-module` dicatat pada berkas ini mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
+
+---
+
+## [2026.2-Wave2] - 2026-12-05
+
+### Fixed & Hardened (Wave 2 Re-Audit: `HARDEN-BE-01` s/d `HARDEN-BE-04`)
+
+- **`HARDEN-BE-01` (CI Lint Green)**: Menambahkan prefix `void` pada `describe`/`it` di `media-upload-rate-limiter.service.spec.ts` sehingga `pnpm run lint` (`oxlint --type-aware`) lulus dengan `0` error.
+- **`HARDEN-BE-02` (`FindProductsDto` Hardening)**: Menegakkan `@IsInt()` + `@Max(10_000)` pada `page`, `@IsInt()` pada `limit`, `@Max(1_000_000_000)` pada `minPrice`/`maxPrice`, transform anti empty-string coercion (`?maxPrice=` → `undefined`, `?page=` → `1`), *allowlist* pada `sortBy`/`sortOrder`/`status` (anti *cache eviction DoS*), serta penyelarasan transform boolean `inStock`.
+- **`HARDEN-BE-03` (Cache Integrity & Strict Multi-Tenant RBAC)**: Mengganti `buildCatalogCacheKey` dari `.join('|')` ke `JSON.stringify([...])` dengan kanonikalisasi alias `sortBy`/`sortOrder`, serta membatasi fallback legacy `userContext.shopId` di `isAuthorizedShopCatalogReader` hanya bila `tenant_permissions` kosong.
+- **`HARDEN-BE-04` (Autocomplete Query Performance & Determinism)**: Memangkas over-fetch `variants` & seluruh foto pada `ProductCatalogService.search()` menjadi `images: { take: 1, orderBy: { createdAt: 'asc' } }`, proyeksi `category` ringkas, dan ranking deterministik `[{ totalSold: 'desc' }, { ratingScore: 'desc' }, { createdAt: 'desc' }]`, plus `orderBy: { createdAt: 'asc' }` pada `images` di listing/related/discounts.
 
 ---
 

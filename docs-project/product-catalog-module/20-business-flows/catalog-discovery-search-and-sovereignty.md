@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: explanation
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/controller/product-catalog.controller.ts
   - src/modules/product-catalog/service/product-catalog.service.ts
@@ -127,9 +127,9 @@ sequenceDiagram
 
 ### 3.2 Pencarian Cepat (`GET /api/v1/products/search`)
 
-1. Memvalidasi parameter query `q` (wajib ada; jika kosong → `400 BAD_REQUEST` `'Parameter q diperlukan'`).
-2. Membatasi `limit` default `10` dan maksimum `50` (`Math.min(+limit, 50)`).
-3. Menjalankan query Prisma `product.findMany` dengan filter `isActive: true`, `deletedAt: null`, dan `OR: [{ name: { contains: query, mode: 'insensitive' } }, { description: { contains: query, mode: 'insensitive' } }]`.
+1. Memvalidasi parameter query `q` (wajib ada; jika kosong → `400 VALIDATION_ERROR` `'Parameter q diperlukan'`, maksimal `100` karakter).
+2. Membatasi `limit` default `10` dan maksimum `50` melalui `parseSafePositiveInt(limit, 10, 50)`.
+3. Menjalankan query Prisma `product.findMany` ringan dengan filter `isActive: true`, `deletedAt: null`, `OR: [{ name: { contains: query, mode: 'insensitive' } }, { description: { contains: query, mode: 'insensitive' } }]`, urutan deterministik `[{ totalSold: 'desc' }, { ratingScore: 'desc' }, { createdAt: 'desc' }]`, serta proyeksi hemat bandwidth (`images: { take: 1, orderBy: { createdAt: 'asc' } }`, `category` ringkas, dan tanpa over-fetch `variants` — `toPublicProduct()` tetap mengembalikan `variants: []` demi kompatibilitas kontrak).
 4. **Klarifikasi Mitos FTS (`tsvector`)**: Meskipun `schema.prisma` baris 66 memiliki kolom `searchVector Unsupported("tsvector")? @map("search_vector")`, kode aktual **tidak menggunakan PostgreSQL Full-Text Search** (`to_tsvector` / `plainto_tsquery` / `@@`). Seluruh pencarian saat ini dieksekusi dengan operator SQL `ILIKE '%query%'` melalui Prisma `contains`.
 
 ### 3.3 Halaman Detail Produk (PDP) & Produk Terkait
@@ -170,12 +170,13 @@ sequenceDiagram
 
 ### 4.3 Validasi Query (`FindProductsDto`)
 
-- `page`: angka bulat ≥ 1 (default `1`).
-- `limit`: angka bulat 1–100 (default `20`).
-- `minPrice`, `maxPrice`: angka ≥ 0.
-- `minRating`: angka 1–5.
-- `sort`: harus salah satu dari 11 nilai enum `SortOption`.
-- `isActive`, `hasDiscount`, `inStock`: auto-transform dari string `'true'`/`'false'` ke boolean.
+- `page`: bilangan bulat (`@IsInt`) `1..10000` (default `1`; string kosong `''` aman kembali ke `1`).
+- `limit`: bilangan bulat (`@IsInt`) `1..100` (default `20`; string kosong `''` aman kembali ke `20`).
+- `minPrice`, `maxPrice`: angka `0..1_000_000_000` (`minPrice <= maxPrice`; string kosong `''` → `undefined`, tidak terkoersi ke `0`).
+- `minRating`: angka `1..5` (string kosong `''` → `undefined`).
+- `sort`: salah satu dari 12 nilai enum `SortOption` (opsional tanpa paksaan default agar koleksi `productType` tetap memakai urutan alaminya).
+- `sortBy`, `sortOrder`, `status`: divalidasi terhadap *allowlist* (`ALLOWED_CATALOG_SORT_BY`, `ALLOWED_CATALOG_SORT_ORDERS`, `ALLOWED_CATALOG_STATUSES`) untuk mencegah *cache eviction DoS*.
+- `isActive`, `hasDiscount`, `inStock`: transform seragam (`'true'`/`true` → `true`, `'false'`/`false` → `false`, selain itu → `undefined`).
 
 ---
 
@@ -210,6 +211,10 @@ sequenceDiagram
 > 4. **[FIXED — `SYNC-03`] `resolveCategoryIds()` 3 Tingkat**: Diperluas untuk mengumpulkan kategori Level 1 + Level 2 + Level 3 secara seragam dengan `CategoriesService.getTree()`.
 > 5. **[FIXED — `SYNC-01` & `SYNC-05`] `getRelated()` & Guard `limit`/`minPrice <= maxPrice`/`search`**: `getRelated()` kini memakai proyeksi ringan (`select: { categoryId, isActive, deletedAt }`) dan menolak produk draft dengan `404 PRODUCT_NOT_FOUND`. `parseSafePositiveInt()` melindungi `limit`/`page`, `minPrice > maxPrice` ditolak `400 VALIDATION_ERROR`, dan `search` dibatasi `<= 100` karakter.
 > 6. **[FIXED — `SYNC-04`] Prioritas 4 Tingkat `orderBy` & `SortOption.DISCOUNT_ASC`**: `FindProductsDto.sort` tidak lagi memaksakan default `latest`; urutan kini mengikuti `sortBy` → `sort` (termasuk `discount_asc` & `discount_desc`) → fallback alami `productType` → `createdAt desc`.
+> 7. **[FIXED — Wave 2 `HARDEN-BE-01` s/d `HARDEN-BE-04`] Hardening DTO, Cache Anti-Collision, Strict RBAC Fallback & Optimasi Autocomplete**:
+>    - `FindProductsDto` menegakkan `@IsInt()` + `@Max(10_000)` pada `page`, `@Max(1_000_000_000)` pada `minPrice`/`maxPrice`, transform anti empty-string coercion (`?maxPrice=` → `undefined`), allowlist `sortBy`/`sortOrder`/`status`, dan konsistensi transform boolean `inStock`.
+>    - `buildCatalogCacheKey()` beralih dari `.join('|')` ke `JSON.stringify([...])` dengan kanonikalisasi alias `sortBy`/`sortOrder`, dan `isAuthorizedShopCatalogReader()` membatasi fallback legacy `userContext.shopId` hanya bila `tenant_permissions` kosong.
+>    - `ProductCatalogService.search()` memangkas over-fetch `variants` dan seluruh foto menjadi `images: { take: 1, orderBy: { createdAt: 'asc' } }` + ranking deterministik (`totalSold DESC, ratingScore DESC, createdAt DESC`).
 
 ---
 

@@ -14,10 +14,49 @@ import {
   IsBoolean,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { SortOption } from '../domain/catalog-query.policy.js';
+import {
+  ALLOWED_CATALOG_SORT_BY,
+  ALLOWED_CATALOG_SORT_ORDERS,
+  ALLOWED_CATALOG_STATUSES,
+  ALLOWED_PRODUCT_TYPES,
+  MAX_CATALOG_PAGE,
+  MAX_CATALOG_PRICE,
+  MAX_CATALOG_SEARCH_LENGTH,
+  SortOption,
+} from '../domain/catalog-query.policy.js';
 import { IsSafeStorageUrl } from '../../../core/validators/safe-storage-url.validator.js';
 
 export { SortOption };
+
+const toOptionalNumber = ({ value }: { value: unknown }): unknown => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed === '' ? undefined : Number(trimmed);
+  }
+  return Number.NaN;
+};
+
+const toOptionalNumberWithDefault =
+  (defaultValue: number) =>
+  ({ value }: { value: unknown }): unknown => {
+    const parsed = toOptionalNumber({ value });
+    return parsed === undefined ? defaultValue : parsed;
+  };
+
+const toOptionalBoolean = ({ value }: { value: unknown }): boolean | undefined => {
+  if (value === 'true' || value === true) return true;
+  if (value === 'false' || value === false) return false;
+  return undefined;
+};
+
+const toOptionalTrimmedString = ({ value }: { value: unknown }): unknown => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
 
 export class VariantDto {
   @IsOptional()
@@ -254,75 +293,96 @@ export class AdminModerateProductDto {
 
 export class FindProductsDto {
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
+  @Transform(toOptionalNumberWithDefault(1))
+  @IsInt()
   @Min(1)
+  @Max(MAX_CATALOG_PAGE)
   page?: number = 1;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
+  @Transform(toOptionalNumberWithDefault(20))
+  @IsInt()
   @Min(1)
   @Max(100)
   limit?: number = 20;
 
-  @IsOptional() @IsString() categoryId?: string;
-  @IsOptional() @IsString() category?: string;
-  @IsOptional() @IsString() categorySlug?: string;
-  @IsOptional() @IsString() shopId?: string;
+  @IsOptional() @Transform(toOptionalTrimmedString) @IsString() @MaxLength(100) categoryId?: string;
+  @IsOptional() @Transform(toOptionalTrimmedString) @IsString() @MaxLength(100) category?: string;
+  @IsOptional() @Transform(toOptionalTrimmedString) @IsString() @MaxLength(100) categorySlug?: string;
+  @IsOptional() @Transform(toOptionalTrimmedString) @IsString() @MaxLength(100) shopId?: string;
+
   @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(toOptionalTrimmedString)
   @IsString()
-  @MaxLength(100)
+  @MaxLength(MAX_CATALOG_SEARCH_LENGTH)
   search?: string;
 
-  @IsOptional() @IsString() slug?: string;
+  @IsOptional() @Transform(toOptionalTrimmedString) @IsString() @MaxLength(255) slug?: string;
 
   @IsOptional()
-  @Transform(({ value }) => {
-    if (typeof value !== 'string') return value;
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-  })
-  @IsIn(['_deals', '_featured_products', '_trending_products', '_new_arrivals'])
+  @Transform(toOptionalTrimmedString)
+  @IsIn(ALLOWED_PRODUCT_TYPES)
   productType?: string;
 
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === 'true' || value === true) return true;
-    if (value === 'false' || value === false) return false;
-    return undefined;
-  })
+  @Transform(toOptionalBoolean)
   @IsBoolean()
   isActive?: boolean;
 
   @IsOptional()
-  @IsString()
+  @Transform(({ value }) => {
+    const trimmed = toOptionalTrimmedString({ value });
+    return typeof trimmed === 'string' ? trimmed.toUpperCase() : trimmed;
+  })
+  @IsIn(ALLOWED_CATALOG_STATUSES)
   status?: string;
 
-  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) minPrice?: number;
-  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) maxPrice?: number;
-  @IsOptional() @IsEnum(SortOption) sort?: SortOption;
-  @IsOptional() @IsString() sortBy?: string;
-  @IsOptional() @IsString() sortOrder?: string;
   @IsOptional()
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
+  @IsNumber()
+  @Min(0)
+  @Max(MAX_CATALOG_PRICE)
+  minPrice?: number;
+
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsNumber()
+  @Min(0)
+  @Max(MAX_CATALOG_PRICE)
+  maxPrice?: number;
+
+  @IsOptional()
+  @Transform(toOptionalTrimmedString)
+  @IsEnum(SortOption)
+  sort?: SortOption;
+
+  @IsOptional()
+  @Transform(toOptionalTrimmedString)
+  @IsIn(ALLOWED_CATALOG_SORT_BY)
+  sortBy?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    const trimmed = toOptionalTrimmedString({ value });
+    return typeof trimmed === 'string' ? trimmed.toLowerCase() : trimmed;
+  })
+  @IsIn(ALLOWED_CATALOG_SORT_ORDERS)
+  sortOrder?: string;
+
+  @IsOptional()
+  @Transform(toOptionalNumber)
   @IsNumber()
   @Min(1)
   @Max(5)
   minRating?: number;
 
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === 'true' || value === true) return true;
-    if (value === 'false' || value === false) return false;
-    return undefined;
-  })
+  @Transform(toOptionalBoolean)
   @IsBoolean()
   hasDiscount?: boolean;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @Transform(toOptionalBoolean)
   @IsBoolean()
   inStock?: boolean;
 }

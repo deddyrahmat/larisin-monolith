@@ -1,9 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { ProductCatalogService } from './product-catalog.service.js';
 import { ProductCatalogController } from '../controller/product-catalog.controller.js';
 import { AdminProductsController } from '../controller/admin-product.controller.js';
-import { SortOption } from '../dto/product.dto.js';
+import { FindProductsDto, SortOption } from '../dto/product.dto.js';
 import {
   BadRequestAppException,
   NotFoundAppException,
@@ -338,5 +341,60 @@ void describe('ProductCatalogService & Controllers — Cross-Repo Filter Sync (S
       limit: 100,
       totalPages: 1,
     });
+  });
+
+  void it('HARDEN-BE-02: FindProductsDto menolak float page/limit, overflow page/maxPrice, dan menangani string kosong serta inStock secara konsisten', async () => {
+    const floatDto = plainToInstance(FindProductsDto, { page: '1.5', limit: '10.5' });
+    const floatErrors = await validate(floatDto);
+    const floatProps = floatErrors.map((e) => e.property).sort();
+    assert.deepEqual(floatProps, ['limit', 'page']);
+
+    const overflowDto = plainToInstance(FindProductsDto, {
+      page: '999999',
+      maxPrice: '2000000000',
+      sortBy: 'invalid_random_col',
+    });
+    const overflowErrors = await validate(overflowDto);
+    const overflowProps = overflowErrors.map((e) => e.property).sort();
+    assert.deepEqual(overflowProps, ['maxPrice', 'page', 'sortBy']);
+
+    const emptyDto = plainToInstance(FindProductsDto, {
+      page: '',
+      limit: '',
+      minPrice: '',
+      maxPrice: '',
+      minRating: '',
+      sort: '',
+      status: '',
+      inStock: 'abc',
+    });
+    const emptyErrors = await validate(emptyDto);
+    assert.equal(emptyErrors.length, 0);
+    assert.equal(emptyDto.page, 1);
+    assert.equal(emptyDto.limit, 20);
+    assert.equal(emptyDto.minPrice, undefined);
+    assert.equal(emptyDto.maxPrice, undefined);
+    assert.equal(emptyDto.minRating, undefined);
+    assert.equal(emptyDto.inStock, undefined);
+  });
+
+  void it('HARDEN-BE-04: search() autocomplete tidak meng-include variants, hanya ambil 1 thumbnail utama, dan mengurutkan secara deterministik', async () => {
+    const h = createHarness();
+    h.setFindManyResult([createSampleProduct({ variants: undefined })]);
+
+    const results = await h.service.search('headphone', 5);
+
+    const queryArg = h.calls.findManyArgs[0];
+    assert.equal(queryArg.take, 5);
+    assert.equal(queryArg.include.variants, undefined);
+    assert.equal(queryArg.include.images.take, 1);
+    assert.deepEqual(queryArg.include.images.orderBy, { createdAt: 'asc' });
+    assert.deepEqual(queryArg.orderBy, [
+      { totalSold: 'desc' },
+      { ratingScore: 'desc' },
+      { createdAt: 'desc' },
+    ]);
+    // Kontrak JSON tetap kompatibel (`variants: []`)
+    assert.deepEqual(results[0].variants, []);
   });
 });

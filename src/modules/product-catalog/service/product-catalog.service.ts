@@ -213,7 +213,7 @@ export class ProductCatalogService {
           },
         },
         include: {
-          images: true,
+          images: { orderBy: { createdAt: 'asc' } },
           variants: true,
           category: true,
         },
@@ -420,7 +420,7 @@ export class ProductCatalogService {
       skip,
       take: limit,
       orderBy,
-      include: { images: true, category: true, variants: true },
+      include: { images: { orderBy: { createdAt: 'asc' } }, category: true, variants: true },
     });
 
     if (isOwnerVendor) {
@@ -587,8 +587,18 @@ export class ProductCatalogService {
           { description: { contains: query, mode: 'insensitive' } },
         ],
       },
+      orderBy: [{ totalSold: 'desc' }, { ratingScore: 'desc' }, { createdAt: 'desc' }],
       take: limit,
-      include: { images: true, category: true, variants: true },
+      include: {
+        images: {
+          take: 1,
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, url: true, publicId: true },
+        },
+        category: {
+          select: { id: true, name: true, slug: true },
+        },
+      },
     });
     return products.map((p) => this.formatProductResponse(p));
   }
@@ -618,7 +628,7 @@ export class ProductCatalogService {
         deletedAt: null,
       },
       take: limit,
-      include: { images: true, category: true, variants: true },
+      include: { images: { orderBy: { createdAt: 'asc' } }, category: true, variants: true },
     });
     return related.map((p) => this.formatProductResponse(p));
   }
@@ -1048,7 +1058,7 @@ export class ProductCatalogService {
         skip,
         take: limit,
         include: {
-          images: true,
+          images: { orderBy: { createdAt: 'asc' } },
           variants: true,
           category: true,
         },

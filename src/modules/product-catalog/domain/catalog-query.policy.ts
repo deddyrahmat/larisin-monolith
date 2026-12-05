@@ -17,6 +17,45 @@ export const CATALOG_CACHE_MAX_ENTRIES = 200;
 export const MAX_CATALOG_SEARCH_LENGTH = 100;
 export const MAX_CATEGORY_TREE_DEPTH = 3;
 export const MAX_PRODUCT_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_CATALOG_PAGE = 10_000;
+export const MAX_CATALOG_PRICE = 1_000_000_000;
+
+export const ALLOWED_CATALOG_SORT_BY = [
+  'price',
+  'stock',
+  'name',
+  'createdAt',
+  'created',
+  'sold',
+  'totalSold',
+  'rating',
+  'ratingScore',
+  'discount',
+  'discountPercent',
+] as const;
+
+export const ALLOWED_CATALOG_SORT_ORDERS = [
+  'asc',
+  'desc',
+  'ascend',
+  'descend',
+] as const;
+
+export const ALLOWED_CATALOG_STATUSES = ['ALL', 'ACTIVE', 'INACTIVE'] as const;
+
+const SORT_BY_CANONICAL_MAP: Record<string, string> = {
+  price: 'price',
+  stock: 'stock',
+  name: 'name',
+  createdAt: 'createdAt',
+  created: 'createdAt',
+  sold: 'totalSold',
+  totalSold: 'totalSold',
+  rating: 'ratingScore',
+  ratingScore: 'ratingScore',
+  discount: 'discountPercent',
+  discountPercent: 'discountPercent',
+};
 
 export const SAFE_PRODUCT_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 export const SAFE_CATEGORY_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -110,7 +149,10 @@ export function isAuthorizedShopCatalogReader(
   }
 
   const tenantPermsMap = userContext.tenant_permissions;
-  if (tenantPermsMap && Object.prototype.hasOwnProperty.call(tenantPermsMap, targetShopId)) {
+  if (tenantPermsMap && Object.keys(tenantPermsMap).length > 0) {
+    if (!Object.prototype.hasOwnProperty.call(tenantPermsMap, targetShopId)) {
+      return false;
+    }
     const perms = tenantPermsMap[targetShopId];
     return Array.isArray(perms) && perms.some((perm) => CATALOG_READ_PERMISSIONS.has(perm));
   }
@@ -119,16 +161,22 @@ export function isAuthorizedShopCatalogReader(
 }
 
 /**
- * SYNC-02 (CAT-15): Deterministic canonical cache key covering all 13 filter fields
- * across both public (`cat:*`) and owner-vendor (`vendor:*`) modes.
+ * SYNC-02 (CAT-15) & HARDEN-BE-03: Deterministic, delimiter-safe canonical cache key
+ * covering all 13 filter fields across both public (`cat:*`) and owner-vendor (`vendor:*`) modes.
  */
 export function buildCatalogCacheKey(
   filters: CatalogQueryFilters,
   isOwnerVendor: boolean,
   userShopId?: string,
 ): string {
-  const effectiveSortKey = filters.sortBy
-    ? `${filters.sortBy.trim()}_${(filters.sortOrder || 'asc').trim().toLowerCase()}`
+  const normalizedSortBy = filters.sortBy?.trim();
+  const canonicalField = normalizedSortBy ? SORT_BY_CANONICAL_MAP[normalizedSortBy] : undefined;
+  const canonicalDir = filters.sortOrder?.trim().toLowerCase().startsWith('desc')
+    ? 'desc'
+    : 'asc';
+
+  const effectiveSortKey = canonicalField
+    ? `${canonicalField}_${canonicalDir}`
     : (filters.sort ?? '');
 
   const categoryKey = (
@@ -140,7 +188,7 @@ export function buildCatalogCacheKey(
 
   const normalizedSearch = (filters.search || '').trim().toLowerCase();
 
-  const sharedFilterSegment = [
+  const sharedFilterSegment = JSON.stringify([
     filters.page || 1,
     filters.limit || 20,
     effectiveSortKey,
@@ -149,12 +197,12 @@ export function buildCatalogCacheKey(
     normalizedSearch,
     filters.shopId || '',
     (filters.slug || '').trim(),
-    filters.minPrice ?? '',
-    filters.maxPrice ?? '',
-    filters.minRating ?? '',
-    filters.inStock ? '1' : '',
-    filters.hasDiscount === undefined ? '' : filters.hasDiscount ? '1' : '0',
-  ].join('|');
+    filters.minPrice ?? null,
+    filters.maxPrice ?? null,
+    filters.minRating ?? null,
+    filters.inStock ? 1 : 0,
+    filters.hasDiscount === undefined ? null : filters.hasDiscount ? 1 : 0,
+  ]);
 
   if (!isOwnerVendor) {
     return `cat:${sharedFilterSegment}`;
@@ -162,9 +210,13 @@ export function buildCatalogCacheKey(
 
   const normalizedStatus = (filters.status || '').trim().toUpperCase();
   const normalizedActive =
-    filters.isActive === undefined ? '' : filters.isActive ? '1' : '0';
+    filters.isActive === undefined ? null : filters.isActive ? 1 : 0;
 
-  return `vendor:${filters.shopId || userShopId || ''}:${normalizedStatus}:${normalizedActive}:${sharedFilterSegment}`;
+  return `vendor:${JSON.stringify([
+    filters.shopId || userShopId || '',
+    normalizedStatus,
+    normalizedActive,
+  ])}:${sharedFilterSegment}`;
 }
 
 /**

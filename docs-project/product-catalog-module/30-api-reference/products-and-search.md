@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: reference
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/controller/product-catalog.controller.ts
   - src/modules/product-catalog/controller/admin-product.controller.ts
@@ -91,25 +91,25 @@ Seluruh field bersifat `@IsOptional()`. Memiliki aturan validasi identik dengan 
 
 | Query Param | Tipe | Default | Validasi | Keterangan |
 | --- | --- | --- | --- | --- |
-| `page` | `number` | `1` | `@Min(1)` | Nomor halaman |
-| `limit` | `number` | `20` | `@Min(1) @Max(100)` | Jumlah item per halaman |
-| `categoryId` | `string` | — | `@IsOptional() @IsString()` | ID atau slug kategori (prioritas 1); otomatis expand ke children 1 level |
-| `category` | `string` | — | `@IsOptional() @IsString()` | Alias kategori (prioritas 2) |
-| `categorySlug` | `string` | — | `@IsOptional() @IsString()` | Alias slug kategori (prioritas 3) |
-| `shopId` | `string` | — | `@IsOptional() @IsString()` | Filter etalase toko tertentu |
-| `search` | `string` | — | `@IsOptional() @IsString()` | Pencarian `ILIKE` (`contains`, `insensitive`) pada `name` dan `description` |
-| `slug` | `string` | — | `@IsOptional() @IsString()` | Filter kecocokan persis `slug` |
-| `productType` | `string` | — | `@IsOptional() @IsString()` | Preset koleksi: `_deals`, `_new_arrivals`, `_featured_products`, `_trending_products` |
-| `isActive` | `boolean` | — | `@IsBoolean()` (`'true'`/`'false'`) | Hanya berlaku bagi **owner vendor**; publik & admin selalu dipaksa `isActive: true` |
-| `status` | `string` | — | `@IsOptional() @IsString()` | `'ACTIVE'`, `'INACTIVE'`, atau `'ALL'` (hanya berlaku bagi **owner vendor**) |
-| `minPrice` | `number` | — | `@Min(0)` | Harga minimal (`price >= minPrice`) |
-| `maxPrice` | `number` | — | `@Min(0)` | Harga maksimal (`price <= maxPrice`) |
-| `sort` | `SortOption` | `latest` | `@IsEnum(SortOption)` | Salah satu dari 11 nilai `SortOption` |
-| `sortBy` | `string` | — | `@IsOptional() @IsString()` | Kolom sort fleksibel (`price`, `stock`, `name`, `createdAt`/`created`, `sold`/`totalSold`, `rating`/`ratingScore`). Mengesampingkan `sort` bila diisi |
-| `sortOrder` | `string` | `'asc'` | `@IsOptional() @IsString()` | `'desc'`, `'descend'`, atau awalan `'desc*'` → descending; lainnya ascending |
-| `minRating` | `number` | — | `@Min(1) @Max(5)` | Filter `rating >= minRating` |
-| `hasDiscount` | `boolean` | — | `@IsBoolean()` | `true` → `discountPercent > 0`; `false` → `discountPercent <= 0` |
-| `inStock` | `boolean` | — | `@IsBoolean()` | `true` → `stock > 0` |
+| `page` | `int` | `1` | `@IsInt() @Min(1) @Max(10000)` | Nomor halaman (string kosong aman → `1`; float/overflow → `400`) |
+| `limit` | `int` | `20` | `@IsInt() @Min(1) @Max(100)` | Jumlah item per halaman (string kosong aman → `20`) |
+| `categoryId` | `string` | — | `@IsOptional() @IsString() @MaxLength(100)` | ID atau slug kategori (prioritas 1); otomatis expand 3 level (`L1 → L2 → L3`) |
+| `category` | `string` | — | `@IsOptional() @IsString() @MaxLength(100)` | Alias kategori (prioritas 2) |
+| `categorySlug` | `string` | — | `@IsOptional() @IsString() @MaxLength(100)` | Alias slug kategori (prioritas 3) |
+| `shopId` | `string` | — | `@IsOptional() @IsString() @MaxLength(100)` | Filter etalase toko tertentu |
+| `search` | `string` | — | `@IsOptional() @IsString() @MaxLength(100)` | Pencarian `ILIKE` (`contains`, `insensitive`) pada `name` dan `description` |
+| `slug` | `string` | — | `@IsOptional() @IsString() @MaxLength(255)` | Filter kecocokan persis `slug` |
+| `productType` | `string` | — | `@IsOptional() @IsIn(['_deals', '_featured_products', '_trending_products', '_new_arrivals'])` | Koleksi virtual; tidak menimpa `sort` eksplisit |
+| `isActive` | `boolean` | — | `@IsBoolean()` (`'true'`/`'false'`, lainnya → `undefined`) | Hanya berlaku bagi **owner vendor**; publik & admin selalu dipaksa `isActive: true` |
+| `status` | `string` | — | `@IsOptional() @IsIn(['ALL', 'ACTIVE', 'INACTIVE'])` | Normalisasi uppercase; hanya berlaku bagi **owner vendor** |
+| `minPrice` | `number` | — | `@IsNumber() @Min(0) @Max(1000000000)` | Harga minimal (`price >= minPrice`; string kosong → `undefined`) |
+| `maxPrice` | `number` | — | `@IsNumber() @Min(0) @Max(1000000000)` | Harga maksimal (`price <= maxPrice`; string kosong → `undefined`) |
+| `sort` | `SortOption` | — | `@IsEnum(SortOption)` | Salah satu dari 12 nilai `SortOption` (termasuk `discount_asc`) |
+| `sortBy` | `string` | — | `@IsOptional() @IsIn(ALLOWED_CATALOG_SORT_BY)` | Kolom sort fleksibel (`price`, `stock`, `name`, `createdAt`/`created`, `sold`/`totalSold`, `rating`/`ratingScore`, `discount`/`discountPercent`). Mengesampingkan `sort` bila diisi |
+| `sortOrder` | `string` | `'asc'` | `@IsOptional() @IsIn(['asc', 'desc', 'ascend', 'descend'])` | Normalisasi lowercase; `'desc'`/`'descend'` → descending; lainnya ascending |
+| `minRating` | `number` | — | `@IsNumber() @Min(1) @Max(5)` | Filter `rating >= minRating` (string kosong → `undefined`) |
+| `hasDiscount` | `boolean` | — | `@IsBoolean()` (`'true'`/`'false'`, lainnya → `undefined`) | `true` → `discountPercent > 0`; `false` → `discountPercent <= 0` |
+| `inStock` | `boolean` | — | `@IsBoolean()` (`'true'`/`'false'`, lainnya → `undefined`) | `true` → `stock > 0` |
 
 ---
 
