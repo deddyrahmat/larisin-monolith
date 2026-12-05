@@ -9,6 +9,7 @@ source_of_truth:
   - src/modules/product-catalog/controller/product-catalog.controller.ts
   - src/modules/product-catalog/service/product-catalog.service.ts
   - src/modules/product-catalog/dto/product.dto.ts
+  - src/modules/product-catalog/domain/html-sanitizer.policy.ts
   - src/modules/product-catalog/presenter/product.presenter.ts
   - src/prisma/product-catalog/schema.prisma
   - src/core/security/api-rate-limit.guard.ts
@@ -20,7 +21,7 @@ source_of_truth:
 
 Alur ini mencakup seluruh jalur baca (*read path*) berfrekuensi tinggi pada `product-catalog-module`: listing katalog multifilter & koleksi virtual (`GET /api/v1/products`), pencarian teks cepat (`GET /api/v1/products/search`), halaman detail produk atau *Product Detail Page* / PDP (`by-slug/:slug`, `slug/:slug`, `:id`, `id/:id`), produk terkait (`:id/related`), serta **Vendor Sovereignty Mode** yang memisahkan visibilitas produk *draft*/arsip khusus pemilik toko dari katalog publik dan Panel Admin.
 
-- **Tujuan Bisnis**: Menyajikan pengalaman penemuan produk (*discovery*) berlatensi rendah untuk Storefront Web B2C dan Aplikasi Mobile melalui *in-memory caching* (`catalogCache`), pengurutan fleksibel (11 `SortOption` & 4 koleksi virtual), serta memberikan pandangan manajemen etalase lengkap (`statusCounts`) bagi pemilik toko di Seller Center dalam satu *round-trip* API.
+- **Tujuan Bisnis**: Menyajikan pengalaman penemuan produk (*discovery*) berlatensi rendah untuk Storefront Web B2C dan Aplikasi Mobile melalui *in-memory caching* (`catalogCache`), pengurutan fleksibel (12 `SortOption` & 4 koleksi virtual), serta memberikan pandangan manajemen etalase lengkap (`statusCounts`) bagi pemilik toko di Seller Center dalam satu *round-trip* API.
 - **Aktor Terlibat**:
   - **Guest / Customer (B2C Web & Mobile)**: Membaca produk berstatus `isActive = true` dan `deletedAt = null`.
   - **Vendor Owner / Staff (Seller Center)**: Mengakses etalase tokonya sendiri (`shopId` cocok dengan klaim JWT / `tenant_permissions`) sehingga dapat memfilter produk `ACTIVE`, `INACTIVE`, maupun `ALL` beserta ringkasan `meta.statusCounts`.
@@ -43,14 +44,14 @@ sequenceDiagram
     participant Guard as "ApiRateLimitGuard & OptionalJwtAuthGuard"
     participant Ctrl as "ProductCatalogController"
     participant Svc as "ProductCatalogService"
-    participant Cache as "In-Memory catalogCache (max 200)"
+    participant Cache as "In-Memory LRU/TTL catalogCache (max 200)"
     participant DB as "PostgreSQL (larisin_products)"
 
     rect rgb(235, 245, 255)
         note over Client,DB: "Alur 1: Listing Katalog & Vendor Sovereignty (GET /api/v1/products)"
         Client->>Guard: "GET /api/v1/products?shopId=...&category=...&sort=..."
         Guard->>Ctrl: "Lolos rate limit (240/60s); req.user diisi bila JWT valid"
-        Ctrl->>Ctrl: "Susun userContext (req.user + fallback X-Shop-Id/X-Tenant-Id)"
+        Ctrl->>Ctrl: "Susun userContext hanya dari klaim JWT terverifikasi"
         Ctrl->>Svc: "findAll(filters, userContext)"
         Svc->>Svc: "Evaluasi isOwnerVendor & susun cacheKey (cat:* vs vendor:*)"
         Svc->>Cache: "getCache(cacheKey)"
@@ -110,16 +111,16 @@ sequenceDiagram
 3. **Pemeriksaan *In-Memory Cache* (`catalogCache`)**:
    - Mode publik memakai prefix kunci `cat:...` dengan TTL **30 detik**.
    - Mode vendor pemilik memakai prefix kunci `vendor:...` dengan TTL **15 detik**.
-   - Kapasitas maksimum `Map` adalah **200 entri**; jika `size > 200`, seluruh isi cache dibersihkan (`catalogCache.clear()`) sebelum menyimpan entri baru.
+   - Kapasitas maksimum `LruTtlCache` adalah **200 entri**; entri kedaluwarsa atau paling lama diakses dieviksikan tanpa mengosongkan seluruh cache.
 4. **Penyaringan Status Aktif**:
    - Jika `isOwnerVendor === false`: `where.isActive = true` **selalu dipaksakan** bersama `deletedAt: null`.
    - Jika `isOwnerVendor === true`: mengikuti `filters.isActive` (`true`/`false`) atau `filters.status` (`ACTIVE`, `INACTIVE`, atau `ALL`/kosong untuk menampilkan keduanya).
 5. **Resolusi Kategori (`resolveCategoryIds`)**:
    - Menerima `categoryId`, `category`, atau `categorySlug`.
-   - Mencari kategori berdasarkan `id` atau `slug` beserta `children` langsung (1 tingkat) lalu memfilter `where.categoryId = { in: [cat.id, ...childrenIds] }`.
+   - Mencari kategori berdasarkan `id` atau `slug`, lalu memperluas filter secara rekursif hingga 3 tingkat sebelum membentuk `where.categoryId`.
 6. **Filter Tambahan & Pencarian**: Mendukung `shopId`, `slug`, `minPrice`/`maxPrice`, `minRating` (`rating >= minRating`), `inStock` (`stock > 0`), `hasDiscount` (`discountPercent > 0` atau `<= 0`), `productType === '_deals'` (`discountPercent > 0`), serta `search` (`contains` *case-insensitive* pada `name` dan `description`).
 7. **Pengurutan (Sort & Virtual Collections)**:
-   - Prioritas terendah ke tertinggi: default `createdAt: 'desc'` → `filters.sort` (11 nilai `SortOption`) → `filters.sortBy` + `filters.sortOrder` → **override tertinggi** oleh `filters.productType`.
+   - Prioritas tertinggi ke terendah: `filters.sortBy` + `filters.sortOrder` → `filters.sort` (12 nilai `SortOption`) → urutan alami `filters.productType` → default `createdAt: 'desc'`.
 8. **Eksekusi Query & Agregasi**:
    - **Mode Vendor**: Menjalankan 3 query paralel (`findMany`, `groupBy({ by: ['isActive'] })`, dan `count` produk promo) dalam satu `Promise.all` agar tidak membebani *connection pool* (`DB_POOL_MAX_PRODUCT_CATALOG=6`). Menghasilkan `meta.statusCounts: { all, active, inactive, promo }`.
    - **Mode Publik**: Menjalankan 2 query paralel (`findMany` dan `count`).
@@ -143,7 +144,7 @@ sequenceDiagram
 
 ## 4. Aturan Bisnis & Validasi
 
-### 4.1 Tabel 11 `SortOption` & Dynamic `sortBy`
+### 4.1 Tabel 12 `SortOption` & Dynamic `sortBy`
 
 | Nilai `sort` (`SortOption`) | Order SQL (Prisma) | Nilai `sortBy` Alternatif |
 |---|---|---|
@@ -158,6 +159,7 @@ sequenceDiagram
 | `popular` | `{ totalSold: 'desc' }` | `sold`, `totalSold` |
 | `rating` | `{ ratingScore: 'desc' }` | `rating`, `ratingScore` |
 | `discount_desc` | `{ discountPercent: 'desc' }` | *(tidak tersedia di `sortBy`)* |
+| `discount_asc` | `{ discountPercent: 'asc' }` | `discount`, `discountPercent` |
 
 ### 4.2 Koleksi Virtual (`productType`)
 
@@ -172,7 +174,7 @@ sequenceDiagram
 
 - `page`: bilangan bulat (`@IsInt`) `1..10000` (default `1`; string kosong `''` aman kembali ke `1`).
 - `limit`: bilangan bulat (`@IsInt`) `1..100` (default `20`; string kosong `''` aman kembali ke `20`).
-- `minPrice`, `maxPrice`: angka `0..1_000_000_000` (`minPrice <= maxPrice`; string kosong `''` → `undefined`, tidak terkoersi ke `0`).
+- `minPrice`, `maxPrice`: angka `0..MAX_CATALOG_PRICE` (default Rp 1.000.000.000; dapat diatur melalui `MAX_CATALOG_PRICE`, dengan batas absolut Rp 100.000.000.000; `minPrice <= maxPrice`; string kosong `''` → `undefined`).
 - `minRating`: angka `1..5` (string kosong `''` → `undefined`).
 - `sort`: salah satu dari 12 nilai enum `SortOption` (opsional tanpa paksaan default agar koleksi `productType` tetap memakai urutan alaminya).
 - `sortBy`, `sortOrder`, `status`: divalidasi terhadap *allowlist* (`ALLOWED_CATALOG_SORT_BY`, `ALLOWED_CATALOG_SORT_ORDERS`, `ALLOWED_CATALOG_STATUSES`) untuk mencegah *cache eviction DoS*.
@@ -196,7 +198,7 @@ sequenceDiagram
 ### 5.2 Concurrency & Cache Behavior
 
 - **Multi-Instance Cache Skew**: Karena `catalogCache` disimpan di memori proses Node.js (`Map`), pada deployment multi-replika, mutasi produk pada Pod A hanya mengosongkan RAM Pod A. Pod B tetap menyajikan data lama hingga TTL berakhir (maks 30 detik untuk publik, 15 detik untuk vendor).
-- **Cache Stampede & Full Clear**: Saat `catalogCache.size > 200`, `setCache()` memanggil `this.catalogCache.clear()`, mengosongkan seluruh kunci sekaligus sehingga request serentak berikutnya serentak menembus PostgreSQL.
+- **Bounded LRU Eviction**: `LruTtlCache` membuang entri kedaluwarsa atau satu entri least-recently-used ketika kapasitas 200 tercapai; cache tidak dihapus massal pada overflow. TTL lokal per proses tetap dapat menimbulkan cache skew antarreplika sampai TTL berakhir.
 
 ---
 
@@ -225,7 +227,7 @@ sequenceDiagram
 - **Audit & Domain Events**: Seluruh endpoint pada alur ini bersifat *read-only* sehingga tidak memancarkan *domain event* maupun entri `ShopAuditPublisher`.
 - **Query Performance Logging**: `ProductPrismaService` memasang `attachQueryPerformanceLogger(this, { moduleName: 'ProductCatalog' })` untuk mencatat query lambat (*slow queries*) di `larisin_products`.
 - **Sinyal Monitoring yang Disarankan**:
-  - Rasio *cache hit* vs *cache miss* dan frekuensi `catalogCache.clear()` akibat melebihi 200 kunci.
+  - Rasio *cache hit* vs *cache miss*, eviction LRU, dan entri kedaluwarsa pada batas 200 entri.
   - Latensi query `ILIKE` pada `GET /api/v1/products/search` saat jumlah baris `products` tumbuh (berpotensi *sequential scan* tanpa indeks trigram `pg_trgm` atau aktivasi FTS `search_vector`).
   - Deteksi anomali header `X-Shop-Id` dari akun ber-role `CUSTOMER` pada endpoint baca.
 

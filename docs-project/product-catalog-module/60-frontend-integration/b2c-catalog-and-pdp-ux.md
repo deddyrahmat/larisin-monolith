@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: how-to
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/controller/product-catalog.controller.ts
   - src/modules/product-catalog/controller/category.controller.ts
@@ -135,7 +135,7 @@ Ambil hierarki kategori menggunakan **`GET /api/v1/categories?tree=true`** (atau
 Kotak pencarian header memanggil **`GET /api/v1/products/search?q=<keyword>&limit=8`** dengan pola berikut:
 
 1. **Debounce 300ms**: Jangan memicu request pada setiap penekanan tombol.
-2. **Minimal 2 Karakter**: Hindari request kosong (backend menolak `?q=` kosong dengan `400 BAD_REQUEST`).
+2. **Minimal 2 Karakter Tersanitasi**: Terapkan `sanitizeSearchQuery()` sebelum mengecek ambang dua karakter dan sebelum request. Input simbol murni seperti `<>` menjadi query kosong sehingga dropdown tidak menampilkan hasil stale atau state kosong palsu.
 3. **Cancel In-Flight Request**: Gunakan `AbortController` atau `signal` bawaan TanStack Query agar hasil ketikan lama tidak menimpa ketikan terbaru.
 4. **Halaman Hasil Pencarian (`/shop?search=...`)**: Saat pengguna menekan Enter, arahkan ke `/shop?search=<encoded>` yang memanggil `GET /api/v1/products?search=<keyword>&page=1&limit=20`.
 
@@ -149,6 +149,8 @@ Kotak pencarian header memanggil **`GET /api/v1/products/search?q=<keyword>&limi
 ### 4.1 Fetching PDP (`/products/[slug]`)
 
 Halaman PDP mengambil detail produk melalui **`GET /api/v1/products/by-slug/:slug`** (produk nonaktif atau *soft-deleted* otomatis mengembalikan `404 PRODUCT_NOT_FOUND` untuk pembeli publik). Untuk rekomendasi di bagian bawah halaman, panggil **`GET /api/v1/products/:id/related?limit=8`**.
+
+Deskripsi HTML produk harus dirender melalui `sanitizeProductHtml()` di `apps/storefront/src/lib/sanitizeHtml.ts`. Tokenizer allowlist yang sama dipakai pada backend dan berjalan identik di Node.js SSR maupun browser; jangan memakai `DOMParser` atau memasukkan deskripsi mentah ke `dangerouslySetInnerHTML`.
 
 ### 4.2 Kalkulasi Harga, Diskon & Selektor Varian (`variantTypes` + `variants`)
 

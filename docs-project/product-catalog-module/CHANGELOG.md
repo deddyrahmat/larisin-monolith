@@ -16,6 +16,16 @@ Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `product-cat
 
 ---
 
+## [2026.2-Wave2.5] - 2026-12-05
+
+### Fixed & Hardened
+
+- **`AUDIT-01` (Isomorphic Rich-Text Sanitization)**: Memisahkan sanitasi HTML dari kebijakan query katalog dan mengganti regex denylist dengan tokenizer allowlist deterministik untuk menolak atribut non-allowlist, URI berbahaya, blok aktif, serta tag malformed pada backend.
+- **`AUDIT-02` (Runtime Price Ceiling)**: Menilai plafon harga dari konfigurasi aktif pada setiap validasi DTO dan membatasi `VariantDto.priceOffset` pada rentang yang aman.
+- **`AUDIT-07` (Documentation Drift)**: Memperbarui jumlah sort, detail cache LRU/TTL, plafon harga runtime, urutan filter, versi/review landing page, serta menghapus peringatan P0 historis yang sudah usang dari README katalog.
+- **`POLISH-01` (HTML5 Sanitizer Edge Cases)**: Menghapus isi raw-text meski tag memakai sintaks self-closing, memperlakukan `<embed>` sebagai void element, dan membersihkan nested dangerous tag asimetris secara fixed-point.
+- **Flow/API Documentation Sync**: Menyelaraskan referensi query katalog, paginasi kategori, harga varian, sanitizer HTML SSR/CSR, dan batas harga dengan implementasi aktif.
+
 ## [2026.2-Wave2] - 2026-12-05
 
 ### Fixed & Hardened (Wave 2 Re-Audit: `HARDEN-BE-01` s/d `HARDEN-BE-04`)

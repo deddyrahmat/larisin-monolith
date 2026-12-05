@@ -4,13 +4,14 @@ module: product-catalog-module
 doc_type: explanation
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/product-catalog.module.ts
   - src/modules/product-catalog/contract/product.contract.ts
   - src/modules/product-catalog/contract/product-contract.impl.ts
   - src/modules/product-catalog/presenter/product.presenter.ts
   - src/modules/product-catalog/repository/product-prisma.service.ts
+  - src/modules/product-catalog/domain/html-sanitizer.policy.ts
   - src/prisma/product-catalog/schema.prisma
   - scripts/seed/seed-product.ts
   - .env.example
@@ -18,8 +19,8 @@ source_of_truth:
 
 # Product Catalog Module, Merchandising, Variants & Banner Engine
 
-> **Versi Dokumen**: 2026.1-LTS | **Standar Industri**: E-Commerce Enterprise 2026 (Clean Architecture, Multi-Vendor Merchandising & High-Throughput Read Path)
-> **Subsystem**: `src/modules/product-catalog/` (17 file kode sumber, 5 controller classes, 31+ routes & aliases, 0 `@Cron`, 0 WebSocket)
+> **Versi Dokumen**: 2026.2-Wave2.5 | **Standar Industri**: E-Commerce Enterprise 2026 (Clean Architecture, Multi-Vendor Merchandising & High-Throughput Read Path)
+> **Subsystem**: `src/modules/product-catalog/` (18 file kode sumber, 5 controller classes, 31+ routes & aliases, 0 `@Cron`, 0 WebSocket)
 > **Base Rute**: `/api/v1/products*`, `/api/v1/categories*`, `/api/v1/banners*`, `/api/v1/promos*`, `/api/v1/admin/banners*`, `/api/v1/admin/products*`
 > **Port Server**: `PORT=8010` (`.env.example`, fallback `8000` di `src/main.ts`)
 > **Database**: PostgreSQL Dedicated DB `larisin_products` (`PRODUCT_DATABASE_URL`, Prisma Schema `src/prisma/product-catalog/schema.prisma`)
@@ -40,7 +41,7 @@ Mengikuti prinsip **Clean Architecture** dan **Separation of Concerns (SoC)**, m
 flowchart TD
     subgraph CatalogModule ["Product Catalog Module (Merchandising Bounded Context)"]
         PROD["Products, Variants & Soft Delete<br/>(ProductCatalogService + ProductPresenter)"]
-        DISC["Discovery, Search & Sovereignty<br/>(11 Sorts, ILIKE Search, catalogCache 30s/15s)"]
+        DISC["Discovery, Search & Sovereignty<br/>(12 Sorts, ILIKE Search, LRU/TTL catalogCache 30s/15s)"]
         CAT["3-Level Category Hierarchy<br/>(CategoriesController & CategoriesService)"]
         BAN["Banners, Promos & CTR<br/>(BannersController + cachedActiveBanners 60s)"]
         MEDIA["Decoupled Product & Banner Media<br/>(ProductMediaController + Banner Upload)"]
@@ -59,7 +60,7 @@ flowchart TD
 | Sub-Domain | Controller / Komponen Utama | Tanggung Jawab Inti |
 |---|---|---|
 | **Products, Variants & Audit** | `ProductCatalogController`, `AdminProductsController`, `ProductCatalogService`, `ProductPresenter` | CRUD produk multi-toko, validasi status toko via `VENDOR_CONTRACT`, varian dinamis JSON, soft delete (`deletedAt`), atribusi staf (8 kolom), dan `ShopAuditPublisher` |
-| **Discovery, Search & Sovereignty** | `ProductCatalogController`, `ProductCatalogService` | Listing publik (11 `SortOption`, koleksi virtual `_deals`/`_featured_products`/`_trending_products`/`_new_arrivals`), pencarian `ILIKE`, *Vendor Sovereignty* (`statusCounts`), dan `catalogCache` |
+| **Discovery, Search & Sovereignty** | `ProductCatalogController`, `ProductCatalogService` | Listing publik (12 `SortOption`, koleksi virtual `_deals`/`_featured_products`/`_trending_products`/`_new_arrivals`), pencarian `ILIKE`, *Vendor Sovereignty* (`statusCounts`), dan `catalogCache` |
 | **3-Level Category Hierarchy** | `CategoriesController`, `CategoriesService` | Pohon kategori hingga 3 tingkat (`/categories/tree`), daftar datar, dan CRUD kategori admin (`category:manage`) |
 | **Banners, Promos & CTR** | `BannersController`, `BannersService` | Serving banner aktif & terjadwal (cache 60s), pelacakan klik (`204`), CRUD admin + `next-sequence` + *Active Sequence Collision Guard*, serta blueprint `[Planned / RFC v1.0]` urutan `▲/▼` |
 | **Decoupled Media Pipeline** | `ProductMediaController`, `BannersController`, `FileUploaderService` | Unggah foto & video multipart produk (`products/:id/media/*`) serta unggah banner desktop/mobile (`admin/banners/media`) ke File Gateway (`PRODUCT_FILE_GATEWAY_TOKEN`) |
@@ -82,7 +83,7 @@ ORM: Prisma Client v7 (@prisma/adapter-pg, output: @prisma/client-product-catalo
 Relational Models: 5 Tables (Category, Product, ProductImage, ProductVariant, Banner), 1 Enum (BannerStatus)
 Migrations: Tidak ada folder migrations/ (menggunakan prisma db push)
 Seeding: scripts/seed/seed-product.ts (44 kategori, 5 hero banners, ~480 produk di 30 toko)
-Caching Engine: In-Memory ONLY (catalogCache Map max 200 [30s public / 15s vendor] + cachedActiveBanners [60s]); 0 Redis key langsung
+Caching Engine: In-Memory ONLY (bounded LruTtlCache max 200, per-entry TTL [30s public / 15s vendor] + cachedActiveBanners [60s]); 0 Redis key langsung
 Rate Limiting: Shared ApiRateLimitGuard (public_read 240/60s, mutation 90/60s; /promos/:id/click terkena transactional_write 30/60s)
 Scheduled Jobs (@Cron): 0 | WebSocket Gateways: 0
 Search Engine Aktual: Prisma contains (ILIKE) pada name & description (search_vector hanya placeholder skema)
@@ -119,8 +120,8 @@ curl -s "http://localhost:8010/api/v1/categories/tree" | head -c 300
 curl -s "http://localhost:8010/api/v1/banners" | head -c 300
 ```
 
-> [!WARNING] Implementation Note
-> Sebelum merilis ke lingkungan produksi, perhatikan **4 temuan P0** yang terdokumentasi jujur pada kode aktual: (1) seluruh 3 rute `ProductMediaController` tanpa `@UseGuards`, (2) **Vendor Banner Takeover** akibat `promotion:manage` di `tenant_permissions` lolos ke `/api/v1/admin/banners*`, (3) bypass *Vendor Sovereignty* melalui *header spoofing* `X-Shop-Id`, dan (4) *stock overselling race condition* + stok varian yang belum ikut dikurangi saat checkout. Seluruh 23 temuan (P0–P3) dirinci pada [Security Controls & Backlog](./40-security/security-controls.md).
+> [!NOTE] Security & Operations
+> Status kontrol keamanan dan keterbatasan yang masih terbuka dipelihara pada [Security Controls & Backlog](./40-security/security-controls.md). Periksa dokumen tersebut sebelum rilis; landing page ini tidak mempertahankan daftar temuan historis yang sudah berubah.
 
 ---
 
@@ -158,7 +159,7 @@ curl -s "http://localhost:8010/api/v1/banners" | head -c 300
 ### 20-business-flows — Alur Bisnis End-to-End (7 File)
 
 - [product-lifecycle-and-audit.md](./20-business-flows/product-lifecycle-and-audit.md) — Create, Update, Soft Delete, atribusi staf, dan `ShopAuditPublisher`.
-- [catalog-discovery-search-and-sovereignty.md](./20-business-flows/catalog-discovery-search-and-sovereignty.md) — Listing, 11 `SortOption`, `ILIKE` search, PDP, dan *Vendor Sovereignty*.
+- [catalog-discovery-search-and-sovereignty.md](./20-business-flows/catalog-discovery-search-and-sovereignty.md) — Listing, 12 `SortOption`, `ILIKE` search, PDP, dan *Vendor Sovereignty*.
 - [flash-sale-and-discounts.md](./20-business-flows/flash-sale-and-discounts.md) — *Mobile-Only Flash Sale*, logika `isFlashSale`, tier diskon, dan audit diskon admin.
 - [category-hierarchy-management.md](./20-business-flows/category-hierarchy-management.md) — Pohon kategori 3-level, CRUD admin, dan bahaya `onDelete: Cascade`.
 - [banner-management-and-ordering.md](./20-business-flows/banner-management-and-ordering.md) — Serving banner aktif/terjadwal, CTR, CRUD admin, dan `[Planned / RFC v1.0]` urutan `▲/▼`.
@@ -186,7 +187,7 @@ curl -s "http://localhost:8010/api/v1/banners" | head -c 300
 - [local-setup-and-configuration.md](./50-guides/local-setup-and-configuration.md) — Konfigurasi `.env`, Prisma push, `seed-product.ts`, dan smoke test lokal.
 - [protecting-a-catalog-endpoint.md](./50-guides/protecting-a-catalog-endpoint.md) — 5 resep TypeScript menutup celah P0/P1 pada media, sovereignty, banner, status DTO, dan URL.
 - [integrating-product-contract-and-events.md](./50-guides/integrating-product-contract-and-events.md) — Konsumsi `PRODUCT_CONTRACT`, reservasi stok atomik, fix audit payload, dan cache invalidation.
-- [testing.md](./50-guides/testing.md) — Status 0 test aktual, panduan `npx.cmd tsx --test` & `oxlint`, 2 template unit test, dan 16-case QA Matrix.
+- [testing.md](./50-guides/testing.md) — Suite 63+ unit test aktual (`node:test`), panduan `npx.cmd tsx --test` & `oxlint`, template unit test, dan 16-case QA Matrix.
 - [common-pitfalls.md](./50-guides/common-pitfalls.md) — 12 jebakan fatal Katalog, Stok & Banner (*Bad vs Good*).
 
 ### 60-frontend-integration — Integrasi Frontend Web, B2B & Mobile (5 File)

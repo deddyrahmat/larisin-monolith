@@ -6,7 +6,13 @@ import { validate } from 'class-validator';
 import { ProductCatalogService } from './product-catalog.service.js';
 import { ProductCatalogController } from '../controller/product-catalog.controller.js';
 import { AdminProductsController } from '../controller/admin-product.controller.js';
-import { FindProductsDto, SortOption } from '../dto/product.dto.js';
+import {
+  CreateProductDto,
+  FindProductsDto,
+  SortOption,
+  UpdateProductDto,
+  VariantDto,
+} from '../dto/product.dto.js';
 import {
   BadRequestAppException,
   NotFoundAppException,
@@ -376,6 +382,52 @@ void describe('ProductCatalogService & Controllers — Cross-Repo Filter Sync (S
     assert.equal(emptyDto.maxPrice, undefined);
     assert.equal(emptyDto.minRating, undefined);
     assert.equal(emptyDto.inStock, undefined);
+  });
+
+  void it('AUDIT-02: harga DTO membaca ceiling env saat validasi dan membatasi priceOffset varian', async () => {
+    const originalCeiling = process.env.MAX_CATALOG_PRICE;
+    process.env.MAX_CATALOG_PRICE = '50000000';
+    try {
+      const tooExpensiveFilter = await validate(
+        plainToInstance(FindProductsDto, {
+          minPrice: '60000000',
+          maxPrice: '60000000',
+        }),
+      );
+      assert.deepEqual(
+        tooExpensiveFilter.map((error) => error.property).sort(),
+        ['maxPrice', 'minPrice'],
+      );
+
+      const tooExpensiveVariant = await validate(
+        plainToInstance(VariantDto, { stock: 5, priceOffset: 60000000 }),
+      );
+      assert.ok(tooExpensiveVariant.some((error) => error.property === 'priceOffset'));
+      const tooCheapVariant = await validate(
+        plainToInstance(VariantDto, { stock: 5, priceOffset: -60000000 }),
+      );
+      assert.ok(tooCheapVariant.some((error) => error.property === 'priceOffset'));
+
+      const tooExpensiveProduct = await validate(
+        plainToInstance(CreateProductDto, {
+          name: 'Product',
+          slug: 'product',
+          description: 'Description',
+          price: 60000000,
+          categoryId: 'category_1',
+          shopId: 'shop_1',
+        }),
+      );
+      assert.ok(tooExpensiveProduct.some((error) => error.property === 'price'));
+
+      const tooExpensiveUpdate = await validate(
+        plainToInstance(UpdateProductDto, { price: 60000000 }),
+      );
+      assert.ok(tooExpensiveUpdate.some((error) => error.property === 'price'));
+    } finally {
+      if (originalCeiling === undefined) delete process.env.MAX_CATALOG_PRICE;
+      else process.env.MAX_CATALOG_PRICE = originalCeiling;
+    }
   });
 
   void it('HARDEN-BE-04: search() autocomplete tidak meng-include variants, hanya ambil 1 thumbnail utama, dan mengurutkan secara deterministik', async () => {

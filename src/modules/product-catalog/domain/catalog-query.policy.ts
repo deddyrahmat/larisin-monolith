@@ -39,27 +39,10 @@ export function resolveMaxCatalogPrice(
 
 export const MAX_CATALOG_PRICE = resolveMaxCatalogPrice();
 
-/**
- * Zero-dependency defense-in-depth sanitizer for rich-text product descriptions.
- * Strips executable/embedded tags, inline event handlers (`on*`), and dangerous URI schemes
- * while preserving safe TipTap formatting tags (`<p>`, `<strong>`, `<ul>`, `<li>`, etc.).
- */
-export function sanitizeProductDescriptionHtml(raw: string): string {
-  if (!raw) return '';
-  return raw
-    // Remove dangerous paired blocks and their content
-    .replace(/<(script|iframe|object|embed|style|svg|math|form|textarea|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    // Remove stray/self-closing dangerous tags
-    .replace(/<\/?(script|iframe|object|embed|style|svg|math|form|input|button|textarea|meta|link|base)\b[^>]*>/gi, '')
-    // Remove inline event handler attributes (e.g. onclick="...", onerror='...', onload=alert(1))
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    // Neutralize javascript:, vbscript:, and data:text/html URIs in href/src/xlink:href
-    .replace(
-      /(\b(?:href|src|xlink:href)\s*=\s*)(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*'|(?:javascript|vbscript|data\s*:\s*text\/html)[^\s>]*)/gi,
-      '$1"#blocked"',
-    )
-    .trim();
-}
+export {
+  ALLOWED_RICHTEXT_TAGS,
+  sanitizeProductDescriptionHtml,
+} from './html-sanitizer.policy.js';
 
 export const ALLOWED_CATALOG_SORT_BY = [
   'price',

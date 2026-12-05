@@ -324,5 +324,63 @@ void describe('Catalog Query Pure Domain Policy (SYNC-01 s/d SYNC-06)', () => {
       assert.equal(clean.includes('onerror'), false);
       assert.equal(clean.includes('javascript:'), false);
     });
+
+    void it('sanitizeProductDescriptionHtml menolak nested tag, slash attributes, encoded URI, dan SVG data URI', () => {
+      assert.equal(
+        sanitizeProductDescriptionHtml(
+          '<scr<script>ipt>alert(1)</scr</script>ipt><p>OK</p>',
+        ),
+        '<p>OK</p>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml(
+          '<img/onerror=alert(1)><a/onclick=alert(2) href="https://larisin.com">Link</a>',
+        ),
+        '<a href="https://larisin.com" rel="noopener noreferrer" target="_blank">Link</a>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml(
+          '<a href="&#106;avascript:alert(1)">Bad</a><a href="java&#x09;script:alert(2)">Bad2</a>',
+        ),
+        '<a>Bad</a><a>Bad2</a>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml(
+          '<a href="data:image/svg+xml,<svg onload=alert(1)>">SVG</a><img src=x onerror=alert(1)',
+        ),
+        '<a>SVG</a>',
+      );
+    });
+
+    void it('POLISH-01 menutup raw-text self-closing leak, asymmetric nested tag, void embed, dan attribute smuggling', () => {
+      assert.equal(
+        sanitizeProductDescriptionHtml('<script/>alert(1)</script><p>OK</p>'),
+        '<p>OK</p>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml('<style/>body{color:red}</style><p>OK</p>'),
+        '<p>OK</p>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml('<embed src="evil.swf"><p>OK</p>'),
+        '<p>OK</p>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml('<svg><svg/><rect/></svg><p>OK</p>'),
+        '<p>OK</p>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml(
+          '<sc<script>ript>alert(1)</scr</script>ipt><p>OK</p>',
+        ),
+        '<p>OK</p>',
+      );
+      assert.equal(
+        sanitizeProductDescriptionHtml(
+          '<a title="href=https://good.com" href="javascript:evil()">X</a>',
+        ),
+        '<a>X</a>',
+      );
+    });
   });
 });

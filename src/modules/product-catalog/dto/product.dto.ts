@@ -12,6 +12,8 @@ import {
   IsEnum,
   IsIn,
   IsBoolean,
+  registerDecorator,
+  type ValidationOptions,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -20,13 +22,42 @@ import {
   ALLOWED_CATALOG_STATUSES,
   ALLOWED_PRODUCT_TYPES,
   MAX_CATALOG_PAGE,
-  MAX_CATALOG_PRICE,
   MAX_CATALOG_SEARCH_LENGTH,
+  resolveMaxCatalogPrice,
   SortOption,
 } from '../domain/catalog-query.policy.js';
 import { IsSafeStorageUrl } from '../../../core/validators/safe-storage-url.validator.js';
 
 export { SortOption };
+
+function IsWithinCatalogPriceCeiling(
+  options: { allowNegative?: boolean } = {},
+  validationOptions?: ValidationOptions,
+) {
+  return (object: object, propertyName: string) => {
+    registerDecorator({
+      name: 'isWithinCatalogPriceCeiling',
+      target: object.constructor,
+      propertyName,
+      options: validationOptions,
+      validator: {
+        validate(value: unknown): boolean {
+          if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+          const ceiling = resolveMaxCatalogPrice();
+          return options.allowNegative
+            ? value >= -ceiling && value <= ceiling
+            : value <= ceiling;
+        },
+        defaultMessage(): string {
+          const ceiling = resolveMaxCatalogPrice();
+          return options.allowNegative
+            ? `${propertyName} must be between -${ceiling} and ${ceiling}`
+            : `${propertyName} must not exceed ${ceiling}`;
+        },
+      },
+    });
+  };
+}
 
 const toOptionalNumber = ({ value }: { value: unknown }): unknown => {
   if (value === undefined || value === null) return undefined;
@@ -81,7 +112,8 @@ export class VariantDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsWithinCatalogPriceCeiling({ allowNegative: true })
   priceOffset?: number;
 
   @Type(() => Number)
@@ -112,7 +144,7 @@ export class CreateProductDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(1000)
-  @Max(MAX_CATALOG_PRICE)
+  @IsWithinCatalogPriceCeiling()
   price?: number;
 
   @IsOptional()
@@ -198,7 +230,7 @@ export class UpdateProductDto {
   @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   slug?: string;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
-  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1000) @Max(MAX_CATALOG_PRICE) price?: number;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1000) @IsWithinCatalogPriceCeiling() price?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) stock?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100) discountPercent?: number;
   @IsOptional() @IsString() shopId?: string;
@@ -342,14 +374,14 @@ export class FindProductsDto {
   @Transform(toOptionalNumber)
   @IsNumber()
   @Min(0)
-  @Max(MAX_CATALOG_PRICE)
+  @IsWithinCatalogPriceCeiling()
   minPrice?: number;
 
   @IsOptional()
   @Transform(toOptionalNumber)
   @IsNumber()
   @Min(0)
-  @Max(MAX_CATALOG_PRICE)
+  @IsWithinCatalogPriceCeiling()
   maxPrice?: number;
 
   @IsOptional()

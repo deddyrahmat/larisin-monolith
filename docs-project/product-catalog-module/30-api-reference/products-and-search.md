@@ -9,6 +9,7 @@ source_of_truth:
   - src/modules/product-catalog/controller/product-catalog.controller.ts
   - src/modules/product-catalog/controller/admin-product.controller.ts
   - src/modules/product-catalog/dto/product.dto.ts
+  - src/modules/product-catalog/domain/html-sanitizer.policy.ts
   - src/modules/product-catalog/service/product-catalog.service.ts
   - src/modules/product-catalog/presenter/product.presenter.ts
 ---
@@ -29,7 +30,7 @@ Digunakan sebagai elemen array `variants` pada `CreateProductDto` dan `UpdatePro
 | `color` | `string` | Tidak | `@IsOptional() @IsString()` | Kompatibilitas warna pakaian |
 | `size` | `string` | Tidak | `@IsOptional() @IsString()` | Kompatibilitas ukuran pakaian |
 | `attributes` | `Record<string, any>` | Tidak | `@IsOptional()` | Atribut dinamis JSON, mis. `{ "RAM": "16GB", "Storage": "512GB" }` |
-| `priceOffset` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsNumber()` | Selisih harga dari harga dasar (default `0` saat disimpan) |
+| `priceOffset` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @IsWithinCatalogPriceCeiling({ allowNegative: true })` | Selisih harga dasar dengan batas `-MAX_CATALOG_PRICE..MAX_CATALOG_PRICE` (default plafon Rp 1 miliar; dibaca saat validasi) |
 | `stock` | `number` | Ya | `@Type(() => Number) @IsInt() @Min(0)` | Stok per varian (integer ≥ 0) |
 | `sku` | `string` | Tidak | `@IsOptional() @IsString()` | Kode SKU opsional |
 
@@ -40,7 +41,7 @@ Digunakan sebagai elemen array `variants` pada `CreateProductDto` dan `UpdatePro
 | `name` | `string` | Ya | `@IsString() @MaxLength(255)` | Nama produk |
 | `slug` | `string` | Ya | `@IsString() @MaxLength(255) @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)` | Slug URL unik (lowercase + hyphen) |
 | `description` | `string` | Ya | `@IsString() @MaxLength(5000)` | Deskripsi produk |
-| `price` | `number` | Kondisional | `@IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1000)` | Wajib ≥ 1000 jika tidak diturunkan dari `variants` |
+| `price` | `number` | Kondisional | `@IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1000) @IsWithinCatalogPriceCeiling()` | Wajib ≥ 1000 jika tidak diturunkan dari `variants`; plafon dinamis mengikuti `MAX_CATALOG_PRICE` |
 | `stock` | `number` | Kondisional | `@IsOptional() @Type(() => Number) @IsInt() @Min(0)` | Jika kosong dan `variants` ada, dijumlahkan otomatis dari total `variants[].stock` |
 | `discountPercent` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100)` | Persentase diskon (default `0`) |
 | `categoryId` | `string` | Ya | `@IsString()` | ID kategori (harus ada di tabel `categories`) |
@@ -102,8 +103,8 @@ Seluruh field bersifat `@IsOptional()`. Memiliki aturan validasi identik dengan 
 | `productType` | `string` | — | `@IsOptional() @IsIn(['_deals', '_featured_products', '_trending_products', '_new_arrivals'])` | Koleksi virtual; tidak menimpa `sort` eksplisit |
 | `isActive` | `boolean` | — | `@IsBoolean()` (`'true'`/`'false'`, lainnya → `undefined`) | Hanya berlaku bagi **owner vendor**; publik & admin selalu dipaksa `isActive: true` |
 | `status` | `string` | — | `@IsOptional() @IsIn(['ALL', 'ACTIVE', 'INACTIVE'])` | Normalisasi uppercase; hanya berlaku bagi **owner vendor** |
-| `minPrice` | `number` | — | `@IsNumber() @Min(0) @Max(1000000000)` | Harga minimal (`price >= minPrice`; string kosong → `undefined`) |
-| `maxPrice` | `number` | — | `@IsNumber() @Min(0) @Max(1000000000)` | Harga maksimal (`price <= maxPrice`; string kosong → `undefined`) |
+| `minPrice` | `number` | — | `@IsNumber() @Min(0) @IsWithinCatalogPriceCeiling()` | Harga minimal (`price >= minPrice`; string kosong → `undefined`; plafon mengikuti konfigurasi runtime) |
+| `maxPrice` | `number` | — | `@IsNumber() @Min(0) @IsWithinCatalogPriceCeiling()` | Harga maksimal (`price <= maxPrice`; string kosong → `undefined`; plafon mengikuti konfigurasi runtime) |
 | `sort` | `SortOption` | — | `@IsEnum(SortOption)` | Salah satu dari 12 nilai `SortOption` (termasuk `discount_asc`) |
 | `sortBy` | `string` | — | `@IsOptional() @IsIn(ALLOWED_CATALOG_SORT_BY)` | Kolom sort fleksibel (`price`, `stock`, `name`, `createdAt`/`created`, `sold`/`totalSold`, `rating`/`ratingScore`, `discount`/`discountPercent`). Mengesampingkan `sort` bila diisi |
 | `sortOrder` | `string` | `'asc'` | `@IsOptional() @IsIn(['asc', 'desc', 'ascend', 'descend'])` | Normalisasi lowercase; `'desc'`/`'descend'` → descending; lainnya ascending |

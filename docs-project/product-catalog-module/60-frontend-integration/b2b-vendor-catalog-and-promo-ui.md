@@ -55,7 +55,7 @@ sequenceDiagram
 
 ### 2.1 Aturan Form Produk & Varian Dinamis (`CreateProductDto` / `UpdateProductDto`)
 
-- **Validasi Dasar**: `price` antara `1000..MAX_CATALOG_PRICE` (default Rp 1.000.000.000, dapat dikonfigurasi dinamis via env `MAX_CATALOG_PRICE`), `stock ≥ 0`, `discountPercent` antara `0..100` (mutasi diskon dilindungi izin `promotion:manage` di UI `ProductFormPage.tsx` maupun backend), `slug` wajib sesuai regex `^[a-z0-9]+(?:-[a-z0-9]+)*$`, dan `description` disanitasi secara *zero-dependency* di backend (`sanitizeProductDescriptionHtml`) maupun frontend (`sanitizeRichTextHtml`).
+- **Validasi Dasar**: `price` antara `1000..MAX_CATALOG_PRICE` (default Rp 1.000.000.000, dapat dikonfigurasi dinamis via env `MAX_CATALOG_PRICE`), `priceOffset` varian dibatasi `±MAX_CATALOG_PRICE` hingga 2 angka desimal, `stock ≥ 0`, `discountPercent` antara `0..100` (mutasi diskon dilindungi izin `promotion:manage` di UI `ProductFormPage.tsx` maupun backend), `slug` wajib sesuai regex `^[a-z0-9]+(?:-[a-z0-9]+)*$`, dan `description` disanitasi dengan tokenizer allowlist *zero-dependency* di backend (`sanitizeProductDescriptionHtml`) serta shared frontend utility `@larisin-b2b/shared-utils` (`sanitizeRichTextHtml`), tanpa perbedaan DOMParser antara SSR dan browser.
 - **Varian Dinamis (`variantTypes` & `variants`)**:
   - Mendukung struktur fleksibel, misalnya `variantTypes: [{ name: "RAM", options: ["8GB", "16GB"] }, { name: "Warna", options: ["Hitam", "Silver"] }]`.
   - Setiap entri pada `variants[]` menyimpan `{ name, attributes, priceOffset, stock, sku }`.
