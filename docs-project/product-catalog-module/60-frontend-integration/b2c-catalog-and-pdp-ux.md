@@ -123,16 +123,13 @@ Ambil hierarki kategori menggunakan **`GET /api/v1/categories?tree=true`** (atau
 
 - Render **Level 1** (`parentId === null`) di panel kiri Mega Menu.
 - Saat hover/klik Level 1, render **Level 2** (`category.children`) dan **Level 3** (`child.children`) di panel kanan sebagai tautan `/shop?category=${slug}`.
-- Backend `ProductCatalogService.resolveCategoryIds()` otomatis memperluas kategori induk ke sub-kategori level anak saat memfilter `/shop?category=:slug`.
-
-> [!WARNING] Implementation Note
-> `ProductCatalogService.resolveCategoryIds()` di kode aktual hanya memperluas kategori **1 level ke bawah** (`children`, bukan cucu Level 3). Jika kategori memiliki struktur 3 level penuh, klik pada Level 1 belum otomatis menarik produk yang hanya terpasang pada cucu Level 3. Pastikan UI Mega Menu menyorot pemilihan sub-kategori daun (*leaf category*) atau koordinasikan perbaikan rekursif di backend.
+- Backend `ProductCatalogService.resolveCategoryIds()` (`SYNC-03 FIXED`) secara otomatis memperluas kategori induk hingga **3 level hierarki (`L1 → L2 → L3`)** secara selaras dengan `CategoriesService.getTree()`, sehingga memilih kategori induk Level 1 di Mega Menu turut menarik seluruh produk pada anak Level 2 maupun cucu Level 3.
 
 ---
 
 ## 3. Pencarian Autocomplete (Debounced 300ms)
 
-Kotak pencarian header memanggil **`GET /api/v1/products/search?q=<keyword>&limit=8`** dengan pola berikut:
+Kotak pencarian header memanggil **`GET /api/v1/products/search?q=<keyword>&limit=8`** (Web dapat menyesuaikan `limit` antara `5`–`8`, maks backend `50`) dengan pola berikut:
 
 1. **Debounce 300ms**: Jangan memicu request pada setiap penekanan tombol.
 2. **Minimal 2 Karakter Tersanitasi**: Terapkan `sanitizeSearchQuery()` sebelum mengecek ambang dua karakter dan sebelum request. Input simbol murni seperti `<>` menjadi query kosong sehingga dropdown tidak menampilkan hasil stale atau state kosong palsu.
@@ -140,7 +137,7 @@ Kotak pencarian header memanggil **`GET /api/v1/products/search?q=<keyword>&limi
 4. **Halaman Hasil Pencarian (`/shop?search=...`)**: Saat pengguna menekan Enter, arahkan ke `/shop?search=<encoded>` yang memanggil `GET /api/v1/products?search=<keyword>&page=1&limit=20`.
 
 > [!NOTE]
-> Pencarian saat ini menggunakan PostgreSQL `ILIKE` (*case-insensitive substring*) pada kolom `name` dan `description` (lihat [ADR-0003](../90-decisions/ADR-0003-ilike-search-and-tsvector-schema-placeholder.md)). Endpoint `/products/search` dibatasi maksimal `limit=50`.
+> Pencarian saat ini menggunakan PostgreSQL `ILIKE` (*case-insensitive substring*) pada kolom `name` dan `description` (lihat [ADR-0003](../90-decisions/ADR-0003-ilike-search-and-tsvector-schema-placeholder.md)). Mulai Wave 2 (`HARDEN-BE-04`), endpoint `/products/search` diurutkan deterministik (`totalSold DESC, ratingScore DESC, createdAt DESC`), hanya mengambil 1 gambar utama (`images: { take: 1, orderBy: { createdAt: 'asc' } }`), tidak melakukan over-fetch `variants` (`toPublicProduct()` tetap mengembalikan `variants: []`), membatasi `q <= 100` karakter, dan mengamankan `limit <= 50` via `parseSafePositiveInt()`.
 
 ---
 

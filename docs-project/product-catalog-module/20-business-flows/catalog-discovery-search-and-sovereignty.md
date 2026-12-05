@@ -60,7 +60,7 @@ sequenceDiagram
             Svc-->>Client: "200 OK (langsung dari RAM)"
         else "Cache Miss"
             opt "Ada filter category / categoryId / categorySlug"
-                Svc->>DB: "resolveCategoryIds() -> category + 1-level children"
+                Svc->>DB: "resolveCategoryIds() -> category + 3-level hierarchy (L1 -> L2 -> L3)"
                 DB-->>Svc: "categoryIds[]"
             end
             alt "isOwnerVendor === true (Vendor Sovereignty Mode)"
@@ -104,10 +104,10 @@ sequenceDiagram
 ### 3.1 Listing Katalog & Koleksi Virtual (`GET /api/v1/products`)
 
 1. **Resolusi Konteks Pengguna**: `OptionalJwtAuthGuard` mengekstrak `req.user` jika token valid (atau membiarkannya `undefined` untuk tamu). Controller membentuk `userContext` dengan menggabungkan `req.user`, `shopId`, dan `role`.
-2. **Evaluasi *Vendor Sovereignty Mode***:
-   `isOwnerVendor` bernilai `true` bila:
-   - `userContext.shopId` ada dan sama dengan `filters.shopId`, **atau**
-   - `filters.shopId` terdaftar sebagai kunci dalam `userContext.tenant_permissions`.
+2. **Evaluasi *Vendor Sovereignty Mode* (`isAuthorizedShopCatalogReader`)**:
+   `isOwnerVendor` bernilai `true` hanya apabila:
+   - `userContext.tenant_permissions` terisi **dan** `userContext.tenant_permissions[filters.shopId]` memuat minimal satu izin katalog (`CATALOG_READ_PERMISSIONS`: `product:read`, `product:create`, `product:update`, `product:delete`, `product:manage`, `promotion:manage`, `shop:manage`, `*`), **atau**
+   - `userContext.tenant_permissions` kosong/tidak ada **dan** klaim JWT `userContext.shopId === filters.shopId` (fallback legacy; header klien `X-Shop-Id`/`X-Tenant-Id` tidak pernah dipercaya).
 3. **Pemeriksaan *In-Memory Cache* (`catalogCache`)**:
    - Mode publik memakai prefix kunci `cat:...` dengan TTL **30 detik**.
    - Mode vendor pemilik memakai prefix kunci `vendor:...` dengan TTL **15 detik**.
@@ -158,8 +158,8 @@ sequenceDiagram
 | `stock_desc` | `{ stock: 'desc' }` | `stock` + `sortOrder=desc` |
 | `popular` | `{ totalSold: 'desc' }` | `sold`, `totalSold` |
 | `rating` | `{ ratingScore: 'desc' }` | `rating`, `ratingScore` |
-| `discount_desc` | `{ discountPercent: 'desc' }` | *(tidak tersedia di `sortBy`)* |
-| `discount_asc` | `{ discountPercent: 'asc' }` | `discount`, `discountPercent` |
+| `discount_desc` | `{ discountPercent: 'desc' }` | `discount`, `discountPercent` + `sortOrder=desc` |
+| `discount_asc` | `{ discountPercent: 'asc' }` | `discount`, `discountPercent` + `sortOrder=asc` |
 
 ### 4.2 Koleksi Virtual (`productType`)
 
@@ -213,8 +213,8 @@ sequenceDiagram
 > 4. **[FIXED — `SYNC-03`] `resolveCategoryIds()` 3 Tingkat**: Diperluas untuk mengumpulkan kategori Level 1 + Level 2 + Level 3 secara seragam dengan `CategoriesService.getTree()`.
 > 5. **[FIXED — `SYNC-01` & `SYNC-05`] `getRelated()` & Guard `limit`/`minPrice <= maxPrice`/`search`**: `getRelated()` kini memakai proyeksi ringan (`select: { categoryId, isActive, deletedAt }`) dan menolak produk draft dengan `404 PRODUCT_NOT_FOUND`. `parseSafePositiveInt()` melindungi `limit`/`page`, `minPrice > maxPrice` ditolak `400 VALIDATION_ERROR`, dan `search` dibatasi `<= 100` karakter.
 > 6. **[FIXED — `SYNC-04`] Prioritas 4 Tingkat `orderBy` & `SortOption.DISCOUNT_ASC`**: `FindProductsDto.sort` tidak lagi memaksakan default `latest`; urutan kini mengikuti `sortBy` → `sort` (termasuk `discount_asc` & `discount_desc`) → fallback alami `productType` → `createdAt desc`.
-> 7. **[FIXED — Wave 2 `HARDEN-BE-01` s/d `HARDEN-BE-04`] Hardening DTO, Cache Anti-Collision, Strict RBAC Fallback & Optimasi Autocomplete**:
->    - `FindProductsDto` menegakkan `@IsInt()` + `@Max(10_000)` pada `page`, `@Max(1_000_000_000)` pada `minPrice`/`maxPrice`, transform anti empty-string coercion (`?maxPrice=` → `undefined`), allowlist `sortBy`/`sortOrder`/`status`, dan konsistensi transform boolean `inStock`.
+> 7. **[FIXED — Wave 2 `HARDEN-BE-01` s/d `HARDEN-BE-04` & Wave 2.5 `AUDIT-02`] Hardening DTO, Cache Anti-Collision, Strict RBAC Fallback & Optimasi Autocomplete**:
+>    - `FindProductsDto` menegakkan `@IsInt()` + `@Max(10_000)` pada `page`, `@IsWithinCatalogPriceCeiling()` (`MAX_CATALOG_PRICE`, default Rp 1 miliar, batas absolut Rp 100 miliar) pada `minPrice`/`maxPrice`, transform anti empty-string coercion (`?maxPrice=` → `undefined`), allowlist `sortBy`/`sortOrder`/`status`, dan konsistensi transform boolean `inStock`.
 >    - `buildCatalogCacheKey()` beralih dari `.join('|')` ke `JSON.stringify([...])` dengan kanonikalisasi alias `sortBy`/`sortOrder`, dan `isAuthorizedShopCatalogReader()` membatasi fallback legacy `userContext.shopId` hanya bila `tenant_permissions` kosong.
 >    - `ProductCatalogService.search()` memangkas over-fetch `variants` dan seluruh foto menjadi `images: { take: 1, orderBy: { createdAt: 'asc' } }` + ranking deterministik (`totalSold DESC, ratingScore DESC, createdAt DESC`).
 

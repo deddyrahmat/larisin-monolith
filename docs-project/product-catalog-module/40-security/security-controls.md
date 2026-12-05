@@ -47,7 +47,7 @@ flowchart LR
 ### Layer 1: Transport, CORS & Input Validation (`src/main.ts`)
 
 - **CORS Allowlist**: Dikonfigurasi pada `src/main.ts` (baris 38–95) dengan `credentials: true` dan `allowedHeaders` mencakup `X-Shop-Id`, `X-Tenant-Id`, `Authorization`, `Idempotency-Key`, serta `exposedHeaders` mencakup `Retry-After`, `X-RateLimit-*`, `X-Trace-Id`.
-- **Global `ValidationPipe`**: Terpasang di `src/main.ts` (baris 97) dengan `{ whitelist: true, transform: true }`. Catatan: `forbidNonWhitelisted` tidak aktif dan tidak ada `exceptionFactory` kustom, sehingga DTO class mentah tetap aman dari field tambahan, **tetapi** parameter `@Body()` bertipe inline object (seperti `PATCH /products/:id/status`) melewati `whitelist` sepenuhnya!
+- **Global `ValidationPipe`**: Terpasang di `src/main.ts` (baris 97) dengan `{ whitelist: true, transform: true }`. Seluruh endpoint mutasi di `ProductCatalogModule` (termasuk `PATCH /products/:id/status` yang telah dimigrasi ke class DTO `UpdateProductStatusDto` pada **`P1-1 FIXED`**) kini melalui `whitelist` dan validasi `class-validator` secara penuh.
 - **Multipart Global Limit**: `@fastify/multipart` di `src/main.ts` (baris 26–30) menetapkan batas 50MB secara global untuk kebutuhan upload video/dokumen. Controller gambar **wajib** membatasi ulang per-endpoint via `FileUploaderService.uploadWithPolicy()`.
 
 ### Layer 2: Distributed Tiered Rate Limiting (`ApiRateLimitGuard`)
@@ -66,12 +66,12 @@ Terdaftar sebagai `APP_GUARD` di `src/app.module.ts` (baris 49) dan diimplementa
 ### Layer 3: Autentikasi, RBAC & Portal Segregation
 
 - **`JwtAuthGuard` & `OptionalJwtAuthGuard`**: Memverifikasi HS256 JWT Access Token (`JWT_SECRET`, `typ='access'`, `aud`).
-- **`PermissionsGuard`** (`src/core/guards/permissions.guard.ts`): Menegakkan Strict Portal Segregation (`isTenantSpecific && isPlatformAdminOrStaff → false`). Detail lengkap celah P0-2 (`promotion:manage` fallback) dan P0-4 (Shop A/B confusion) dibahas di [Permission Catalog](./permission-catalog.md).
+- **`PermissionsGuard`** (`src/core/guards/permissions.guard.ts`): Menegakkan Strict Portal Segregation dua arah — Direction 1 (`isTenantSpecific && isPlatformAdminOrStaff → false`) dan Direction 2 (`isGlobalOnly: true` → wajib Platform Admin/Staff, tidak pernah fallback ke `tenant_permissions`, **`P0-2 FIXED`**) serta verifikasi ketat `resolveVerifiedMutationShopId()` untuk multi-shop vendor (**`P0-4 FIXED`**). Lihat matriks lengkap di [Permission Catalog](./permission-catalog.md).
 
 ### Layer 4: Domain Integrity (`VENDOR_CONTRACT`, Vendor Sovereignty & `Decimal`)
 
 - **Verifikasi Status Toko (`VENDOR_CONTRACT.getShopById`)**: Saat `ProductCatalogService.create()` (baris 80–95), sistem memanggil `vendorContract.getShopById(vendorId)` secara sinkron dan hanya mengizinkan pembuatan produk bila `shop.status === 'ACTIVE_VERIFIED' || shop.status === 'ACTIVE_BASIC'`. Toko yang `PENDING`, `SUSPENDED`, atau `REJECTED` ditolak dengan `400 BAD_REQUEST`.
-- **Vendor Sovereignty**: Produk nonaktif (`isActive: false`) tidak ditampilkan di katalog publik maupun panel admin marketplace, dan mengembalikan `404 PRODUCT_NOT_FOUND` pada `findBySlug()` / `findOne()` kecuali pemanggil adalah `isOwnerVendor` (terkena celah P0-3 spoofing `X-Shop-Id`).
+- **Vendor Sovereignty (`P0-3 FIXED`)**: Produk nonaktif (`isActive: false`) tidak ditampilkan di katalog publik maupun panel admin marketplace, dan mengembalikan `404 PRODUCT_NOT_FOUND` pada `findBySlug()`, `findOne()`, serta `getRelated()` kecuali pemanggil lulus `isAuthorizedShopCatalogReader()` berbasis klaim JWT murni (`buildPublicReadUserContext()` — tanpa pernah membaca header klien `X-Shop-Id`/`X-Tenant-Id`).
 - **Presisi Harga (`Decimal`)**: Kolom `Product.price` dan `ProductVariant.priceOffset` disimpan sebagai `Decimal` PostgreSQL (`src/prisma/product-catalog/schema.prisma` baris 34, 112), sementara presentasi publik di `toPublicProduct()` (`src/modules/product-catalog/presenter/product.presenter.ts` baris 25–26) mengonversi ke `Number` Rupiah bulat (`Math.round(basePrice - (basePrice * discountPercent) / 100)`).
 
 ### Layer 5: File Gateway Token Isolation & Fallback Caveat
@@ -108,11 +108,11 @@ Seluruh 23 temuan berikut diprioritaskan berdasarkan dampak bisnis, eksploitabil
 | **P3-1** | **P3** | Open | Kolom `searchVector` (`tsvector`) belum dimanfaatkan | `product-catalog.service.ts`, `schema.prisma` | Optimasi pencarian full-text skala besar |
 | **P3-2** | **P3** | Open | Deduplikasi `banners/:id/click` & depresiasi alias legacy `api/*` | `banner.controller.ts`, `banner.service.ts` | Mencegah click inflation & merapikan routing legacy |
 | **P3-3** | **P3** | **FIXED** | `BannersController.uploadMedia()` masih memakai `uploadImageFromRequest()` legacy | `banner.controller.ts`, `media-upload.policy.ts` — Migrasi ke `uploadWithPolicy()` + `MediaUploadRateLimiter` | Magic-byte, dimensi anti-bomb, dan rate limit aktif untuk upload banner |
-| **P3-4** | **P3** | **FIXED** | 0% Automated Test Coverage di `src/modules/product-catalog/` | `catalog-query.policy.spec.ts`, `product-catalog-filter.spec.ts`, `product-security-backlog.spec.ts`, `banner-sequence.policy.spec.ts`, `permissions.guard.spec.ts` | 57+ automated unit tests aktif & hijau |
+| **P3-4** | **P3** | **FIXED** | 0% Automated Test Coverage di `src/modules/product-catalog/` | `catalog-query.policy.spec.ts` (24), `product-catalog-filter.spec.ts` (13), `product-security-backlog.spec.ts` (22), `banner-sequence.policy.spec.ts` (9), `media-upload-rate-limiter.service.spec.ts` (4) | **72 automated unit tests** aktif & hijau (`oxlint --type-aware` 0 errors, `typecheck` 0 errors) |
 | **P3-5** | **P3** | **PARTIAL** | `ProductImage.publicId` menyimpan URL mentah & `getRelated()` over-fetch | `product-catalog.service.ts` (`SYNC-01`) — `getRelated()` sudah memakai proyeksi ringan + blokir draft *(orphan MinIO cleanup via `fileId` tersisa)* | Mengurangi over-fetch dan mencegah kebocoran produk draft |
 
-> [!NOTE] Status: Planned / RFC v1.0
-> Remediasi temuan **P2-4** telah dirancang secara penuh dalam spesifikasi **`promo-banner-ordering-2026`** (lihat [ADR-0007](../90-decisions/ADR-0007-planned-banner-sequence-ordering-advisory-lock.md)): endpoint `PATCH /api/v1/admin/banners/:id/sequence` akan memperoleh `pg_advisory_xact_lock(735202601)` di dalam transaksi Prisma, memvalidasi rentang urutan, dan mengembalikan kode error spesifik `BANNER_NOT_FOUND`, `BANNER_SEQUENCE_OUT_OF_BOUNDS`, atau `BANNER_SEQUENCE_CONFLICT`.
+> [!NOTE] Status Implementasi `P2-4` (`promo-banner-ordering-2026` — FIXED)
+> Remediasi temuan **P2-4** telah diimplementasikan penuh dan diverifikasi oleh `banner-sequence.policy.spec.ts` (9 unit tests): endpoint `PATCH /api/v1/admin/banners/:id/sequence` memperoleh `pg_advisory_xact_lock(735202601)` di dalam transaksi Prisma, memvalidasi rentang urutan secara atomik, dan mengembalikan kode error terstandar `BANNER_NOT_FOUND`, `BANNER_SEQUENCE_OUT_OF_BOUNDS`, atau `BANNER_SEQUENCE_CONFLICT` (lihat catatan desain di [ADR-0007](../90-decisions/ADR-0007-planned-banner-sequence-ordering-advisory-lock.md)).
 
 ## Dokumen Terkait
 

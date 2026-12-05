@@ -16,6 +16,15 @@ Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `product-cat
 
 ---
 
+## [2026.2-Wave3-DocsSync] - 2026-12-05
+
+### Changed (Full Documentation-to-Code Reconciliation)
+
+- **API Reference (`30-api-reference/products-and-search.md`)**: Menghapus seluruh blok `[!WARNING]` usang yang sudah diperbaiki (`P0-3`, `P0-4`, `P1-1`, `P1-5`, `P2-5`, `P2-6`, `SYNC-01`..`SYNC-06`, `HARDEN-BE-04`), memperbarui jumlah endpoint `AdminProductsController` menjadi **3 endpoint** (`discounts`, `PATCH /:id/status`, `DELETE /:id` dengan `isGlobalOnly: true`), menyelaraskan contoh respons `GET /admin/products/discounts` ke envelope standar `{ data: MappedProduct[], meta }`, dan memverifikasi `weight ?? 300`.
+- **Business Flows & Caching (`20-business-flows/catalog-discovery-search-and-sovereignty.md`, `10-data-model/caching-and-redis-keys.md`)**: Menyelaraskan sequence diagram ke ekspansi kategori 3 level (`L1 → L2 → L3`), aturan strict `isAuthorizedShopCatalogReader()`, baris `sortBy` untuk `discount_desc`, plafon harga runtime `@IsWithinCatalogPriceCeiling()`, kunci cache delimiter-safe `JSON.stringify([...])`, serta invalidasi event `vendor.shop.updated` (`P2-7`).
+- **Frontend & Mobile Integration (`60-frontend-integration/mobile-catalog-and-flash-sale.md`, `b2c-catalog-and-pdp-ux.md`)**: Menyelaraskan panduan integrasi `mobile-larisin-code` pasca produksi Wave 3/3.5 (modul `src/features/search`, `<SideDrawer />`, `http` + `AbortSignal`, `FlashList` v2 adaptive grid, `MAX_CATALOG_PAGE = 10_000`, `trackBannerClick` PATCH `/banners/:id/click`) serta menghapus peringatan 1-level kategori lama di dokumen B2C.
+- **Security & Testing (`40-security/security-controls.md`, `50-guides/testing.md`)**: Menghapus klaim lama `0 berkas *.spec.ts` dan `FAIL (Open)` pada matriks QA `CAT-01`..`CAT-16`, menyelaraskan ke kondisi terverifikasi **16 / 16 PASS** & **72 / 72 automated unit tests PASS** (`product-catalog` 68 + `media-upload-rate-limiter` 4), `typecheck` 0 error, `oxlint --type-aware` 0 error, serta status `FIXED` untuk `P2-4`.
+
 ## [2026.2-Wave2.5] - 2026-12-05
 
 ### Fixed & Hardened

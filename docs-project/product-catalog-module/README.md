@@ -19,8 +19,8 @@ source_of_truth:
 
 # Product Catalog Module, Merchandising, Variants & Banner Engine
 
-> **Versi Dokumen**: 2026.2-Wave2.5 | **Standar Industri**: E-Commerce Enterprise 2026 (Clean Architecture, Multi-Vendor Merchandising & High-Throughput Read Path)
-> **Subsystem**: `src/modules/product-catalog/` (18 file kode sumber, 5 controller classes, 31+ routes & aliases, 0 `@Cron`, 0 WebSocket)
+> **Versi Dokumen**: 2026.2-Wave3-DocsSync | **Standar Industri**: E-Commerce Enterprise 2026 (Clean Architecture, Multi-Vendor Merchandising & High-Throughput Read Path)
+> **Subsystem**: `src/modules/product-catalog/` (5 controller classes, 33+ routes & aliases, 72 automated unit tests, 0 `@Cron`, 0 WebSocket)
 > **Base Rute**: `/api/v1/products*`, `/api/v1/categories*`, `/api/v1/banners*`, `/api/v1/promos*`, `/api/v1/admin/banners*`, `/api/v1/admin/products*`
 > **Port Server**: `PORT=8010` (`.env.example`, fallback `8000` di `src/main.ts`)
 > **Database**: PostgreSQL Dedicated DB `larisin_products` (`PRODUCT_DATABASE_URL`, Prisma Schema `src/prisma/product-catalog/schema.prisma`)
@@ -45,26 +45,26 @@ flowchart TD
         CAT["3-Level Category Hierarchy<br/>(CategoriesController & CategoriesService)"]
         BAN["Banners, Promos & CTR<br/>(BannersController + cachedActiveBanners 60s)"]
         MEDIA["Decoupled Product & Banner Media<br/>(ProductMediaController + Banner Upload)"]
-        SYNC["Async Inventory & Rating Sync<br/>(ProductEventListener — 4 Events)"]
+        SYNC["Async Inventory, ShopName & Cache Sync<br/>(ProductEventListener — 8 Events)"]
     end
 
     CLIENT["B2C Storefront / Mobile RN /<br/>Vendor Seller Center / Admin Panel"] -->|"HTTPS /api/v1/*"| CatalogModule
     ORDER["Order & Wishlist Modules"] -->|"PRODUCT_CONTRACT (8 Methods)"| CatalogModule
     CatalogModule -->|"VENDOR_CONTRACT & ShopAuditPublisher"| VENDOR["Vendor Module"]
-    UPSTREAM["Order & Review Modules"] -->|"Events: review.rating.updated,<br/>parent_order.created, suborder.*"| SYNC
-    CatalogModule -.->|"Orphan Events: product.*, category.*"| EE["EventEmitter2"]
+    UPSTREAM["Order, Review & Vendor Modules"] -->|"Events: review.rating.updated,<br/>parent_order.created, suborder.*, vendor.shop.updated"| SYNC
+    CatalogModule -.->|"Orphan Events: product.*"| EE["EventEmitter2"]
     MEDIA -->|"PRODUCT_FILE_GATEWAY_TOKEN"| FG["File Gateway :8001<br/>(MinIO / WebP / Video Multipart)"]
     CatalogModule -->|"Prisma 7 (@prisma/adapter-pg)"| PG[("PostgreSQL 16<br/>DB: larisin_products<br/>Pool: min 1 / max 6")]
 ```
 
 | Sub-Domain | Controller / Komponen Utama | Tanggung Jawab Inti |
 |---|---|---|
-| **Products, Variants & Audit** | `ProductCatalogController`, `AdminProductsController`, `ProductCatalogService`, `ProductPresenter` | CRUD produk multi-toko, validasi status toko via `VENDOR_CONTRACT`, varian dinamis JSON, soft delete (`deletedAt`), atribusi staf (8 kolom), dan `ShopAuditPublisher` |
-| **Discovery, Search & Sovereignty** | `ProductCatalogController`, `ProductCatalogService` | Listing publik (12 `SortOption`, koleksi virtual `_deals`/`_featured_products`/`_trending_products`/`_new_arrivals`), pencarian `ILIKE`, *Vendor Sovereignty* (`statusCounts`), dan `catalogCache` |
-| **3-Level Category Hierarchy** | `CategoriesController`, `CategoriesService` | Pohon kategori hingga 3 tingkat (`/categories/tree`), daftar datar, dan CRUD kategori admin (`category:manage`) |
-| **Banners, Promos & CTR** | `BannersController`, `BannersService` | Serving banner aktif & terjadwal (cache 60s), pelacakan klik (`204`), CRUD admin + `next-sequence` + *Active Sequence Collision Guard*, serta blueprint `[Planned / RFC v1.0]` urutan `▲/▼` |
-| **Decoupled Media Pipeline** | `ProductMediaController`, `BannersController`, `FileUploaderService` | Unggah foto & video multipart produk (`products/:id/media/*`) serta unggah banner desktop/mobile (`admin/banners/media`) ke File Gateway (`PRODUCT_FILE_GATEWAY_TOKEN`) |
-| **Contract & Event Sync** | `ProductContractImpl`, `ProductEventListener` | Melayani 8 method `PRODUCT_CONTRACT` bagi `OrderModule`/`WishlistModule` serta menyinkronkan rating, `totalSold`, dan `stock` dari 4 event `EventEmitter2` |
+| **Products, Variants & Audit** | `ProductCatalogController`, `AdminProductsController`, `ProductCatalogService`, `ProductPresenter` | CRUD produk multi-toko, validasi status toko via `VENDOR_CONTRACT`, varian dinamis JSON (diff/upsert non-destruktif `P1-5`), moderasi produk admin (`isGlobalOnly: true`), soft delete (`deletedAt`), atribusi staf (8 kolom), dan `ShopAuditPublisher` |
+| **Discovery, Search & Sovereignty** | `ProductCatalogController`, `ProductCatalogService` | Listing publik (12 `SortOption`, koleksi virtual `_deals`/`_featured_products`/`_trending_products`/`_new_arrivals`, ekspansi kategori 3 level), pencarian `ILIKE`, *Vendor Sovereignty* berbasis JWT murni (`statusCounts`), dan `LruTtlCache` (`catalogCache`) |
+| **3-Level Category Hierarchy** | `CategoriesController`, `CategoriesService` | Pohon kategori hingga 3 tingkat (`/categories/tree`), daftar datar, dan CRUD kategori admin (`category:manage`, `isGlobalOnly: true`, `onDelete: Restrict`) |
+| **Banners, Promos & CTR** | `BannersController`, `BannersService` | Serving banner aktif & terjadwal (cache 60s), pelacakan klik (`204`), CRUD admin + `next-sequence` + *Active Sequence Collision Guard*, serta reorder atomik `PATCH /admin/banners/:id/sequence` berbasis `pg_advisory_xact_lock(735202601)` (`P2-4 FIXED`) |
+| **Decoupled Media Pipeline** | `ProductMediaController`, `BannersController`, `FileUploaderService` | Unggah foto & video multipart produk (`products/:id/media/*`) serta unggah banner desktop/mobile (`admin/banners/media`) ke File Gateway (`PRODUCT_FILE_GATEWAY_TOKEN`) dengan `MediaUploadRateLimiter` |
+| **Contract & Event Sync** | `ProductContractImpl`, `ProductEventListener` | Melayani 8 method `PRODUCT_CONTRACT` (termasuk `reserveStockAtomic`/`releaseStockAtomic` `P0-5`) bagi `OrderModule`/`WishlistModule` serta menyinkronkan rating, `totalSold`, `stock`, `shopName`, & invalidasi `catalogCache` dari 8 event `EventEmitter2` |
 
 ---
 
@@ -90,7 +90,7 @@ Search Engine Aktual: Prisma contains (ILIKE) pada name & description (search_ve
 Inter-Module Communication:
   - Exported Sync: PRODUCT_CONTRACT (8 methods -> dipanggil OrderModule & WishlistModule) + pure helper isProductPurchasable()
   - Consumed Sync: VENDOR_CONTRACT (getShopById), ShopAuditPublisher, FileGatewayModule ('PRODUCT_FILE_GATEWAY_TOKEN')
-  - Async Events: 6 Emitted Orphan (product.*, category.*), 4 Listened (review.rating.updated, suborder.completed, parent_order.created, suborder.cancelled)
+  - Async Events: 3 Emitted Orphan (product.created/updated/deleted), 3 Internal Cache Events (category.created/updated/deleted), 5 External Listened (review.rating.updated, suborder.completed, parent_order.created, suborder.cancelled, vendor.shop.updated)
 Standard Response: ResponseInterceptor & GlobalExceptionFilter
 ```
 

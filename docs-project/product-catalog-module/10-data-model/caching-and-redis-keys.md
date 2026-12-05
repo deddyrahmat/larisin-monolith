@@ -4,9 +4,11 @@ module: product-catalog-module
 doc_type: reference
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/service/product-catalog.service.ts
+  - src/modules/product-catalog/domain/catalog-query.policy.ts
+  - src/modules/product-catalog/domain/lru-ttl-cache.ts
   - src/modules/product-catalog/service/banner.service.ts
   - src/modules/product-catalog/service/product-event.listener.ts
   - src/core/security/api-rate-limit.guard.ts
@@ -26,13 +28,13 @@ Dokumen ini meluruskan mitos caching Redis di dokumentasi lama dan memaparkan ar
 
 | Cache Store | Lokasi | Kapasitas & Eviction | TTL Aktual | Konstruksi Key & Invalidasi |
 |---|---|---|---|---|
-| **`catalogCache`** | `ProductCatalogService` (`LruTtlCache` di `domain/lru-ttl-cache.ts`) | Maks. **200 entri** (eviksi LRU 1 entri tertua / expired tanpa `.clear()` massal) | **30 detik** (publik) / **15 detik** (owner vendor) | Dibangun via `buildCatalogCacheKey()` (13 field filter lengkap untuk `cat:*` & `vendor:*`). Di-invalidasi saat mutasi produk (`create`/`update`/`remove`) serta event `review.rating.updated`, `suborder.completed`, `parent_order.created`, `suborder.cancelled`, `category.created/updated/deleted`. |
-| **`cachedActiveBanners`** | `BannersService` (single slot object) | 1 slot (khusus query default banner aktif + terjadwal) | **60 detik** | Hanya dipakai bila tidak ada filter `search`/`status`/`page`/`limit`. Di-clear saat banner `create()`, `update()`, `remove()`. |
+| **`catalogCache`** | `ProductCatalogService` (`LruTtlCache` di `domain/lru-ttl-cache.ts`) | Maks. **200 entri** (eviksi LRU 1 entri tertua / expired tanpa `.clear()` massal) | **30 detik** (publik) / **15 detik** (owner vendor) | Dibangun via `buildCatalogCacheKey()` memakai `JSON.stringify([...])` (delimiter-safe, 13 field filter lengkap + kanonikalisasi alias `sortBy`/`sortOrder` untuk `cat:*` & `vendor:*`). Di-invalidasi saat mutasi produk (`create`/`update`/`remove`/moderasi admin) serta event `review.rating.updated`, `suborder.completed`, `parent_order.created`, `suborder.cancelled`, `category.created/updated/deleted`, dan `vendor.shop.updated`. |
+| **`cachedActiveBanners`** | `BannersService` (single slot object) | 1 slot (khusus query default banner aktif + terjadwal) | **60 detik** | Hanya dipakai bila tidak ada filter `search`/`status`/`page`/`limit`. Di-clear saat banner `create()`, `update()`, `remove()`, `reorderSequence()`. |
 | **PDP & Search & Categories** | `findBySlug`, `findOne`, `search`, `CategoriesService` | **Tidak di-cache** | — | Langsung menembak PostgreSQL `larisin_products` (`DB_POOL_MAX_PRODUCT_CATALOG=6`). |
 
-> [!NOTE] Status Pembaruan (2026-12-05 — `SYNC-02`)
-> 1. **Cache Key Collision & Stampede Teratasi**: `buildCatalogCacheKey()` kini menyertakan seluruh 13 field filter pada mode publik maupun vendor (`minRating`, `slug`, `minPrice`, `maxPrice`, `inStock`, `hasDiscount`, `productType`, dll.), serta mengganti `.clear()` massal menjadi eviksi LRU (`LruTtlCache`).
-> 2. **Event-Driven Cache Invalidation Aktif**: `ProductEventListener` kini menginjeksi `ProductCatalogService` dan memanggil `invalidateCatalogCache()` secara otomatis saat rating, penjualan, stok, maupun kategori (`category.created/updated/deleted`) berubah.
+> [!NOTE] Status Pembaruan (2026-12-05 — `SYNC-02`, `HARDEN-BE-03` & `P2-7`)
+> 1. **Delimiter-Safe Cache Key & Anti-Stampede**: `buildCatalogCacheKey()` menyerialisasi seluruh 13 field filter menggunakan `JSON.stringify([...])` (kebal karakter `|` di kata kunci pencarian), mengkanonikalisasi alias `sortBy`/`sortOrder`, dan menggunakan eviksi LRU (`LruTtlCache`) tanpa `.clear()` massal.
+> 2. **Event-Driven Cache Invalidation Aktif**: `ProductEventListener` menginjeksi `ProductCatalogService` dan memanggil `invalidateCatalogCache()` secara otomatis saat rating, penjualan, stok, kategori (`category.created/updated/deleted`), maupun profil nama toko (`vendor.shop.updated` — `P2-7`) berubah.
 > 3. **Isolasi Multi-Replika**: Karena cache masih bersifat *process-local*, pada deployment >1 replika Node.js gunakan migrasi Redis pada Bagian 4 di bawah ini.
 
 ---

@@ -4,10 +4,15 @@ module: product-catalog-module
 doc_type: how-to
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - package.json
   - src/core/security/api-rate-limit.guard.spec.ts
+  - src/core/infrastructure/file-gateway/media-upload-rate-limiter.service.spec.ts
+  - src/modules/product-catalog/domain/banner-sequence.policy.spec.ts
+  - src/modules/product-catalog/domain/catalog-query.policy.spec.ts
+  - src/modules/product-catalog/service/product-catalog-filter.spec.ts
+  - src/modules/product-catalog/service/product-security-backlog.spec.ts
   - src/modules/product-catalog/presenter/product.presenter.ts
   - src/modules/product-catalog/service/product-catalog.service.ts
   - src/modules/product-catalog/service/banner.service.ts
@@ -19,12 +24,17 @@ source_of_truth:
 
 # Testing Guide & QA Security Acceptance Matrix
 
-Dokumen ini menyajikan status pengujian otomatis `ProductCatalogModule` secara transparan, perintah eksekusi test runner & linter pada Bash maupun Windows PowerShell, **2 template Unit Test siap jalan (Arrange-Act-Assert)** menggunakan `node:test`, serta **16-Case QA & Security Acceptance Matrix (`CAT-01` s.d. `CAT-16`)**.
+Dokumen ini menyajikan status pengujian otomatis `ProductCatalogModule` yang terverifikasi kode, perintah eksekusi test runner & linter pada Bash maupun Windows PowerShell, **2 template Unit Test referensi (Arrange-Act-Assert)** menggunakan `node:test`, serta **16-Case QA & Security Acceptance Matrix (`CAT-01` s.d. `CAT-16`)**.
 
 ## Status Pengujian Aktual
 
-> [!WARNING] Implementation Note
-> Per `2026-11-24`, terdapat **0 berkas `*.spec.ts`** di dalam `src/modules/product-catalog/` (**0% automated test coverage** — tercatat sebagai temuan **P3-4**). Proyek `larisin-monolith` tidak memakai Jest; seluruh unit test di modul lain (contoh: `src/core/security/api-rate-limit.guard.spec.ts`) menggunakan **Node.js built-in test runner (`node:test` + `node:assert/strict`)** yang dijalankan melalui `tsx --test`.
+> [!NOTE] Status Terverifikasi (2026-12-05 — `P3-4 FIXED`)
+> `larisin-monolith` menggunakan **Node.js built-in test runner (`node:test` + `node:assert/strict`)** yang dijalankan melalui `tsx --test` (bukan Jest). Per `2026-12-05`, terdapat **4 berkas `*.spec.ts` aktif di `src/modules/product-catalog/` (68 unit tests)** ditambah **1 berkas terkait upload media (`media-upload-rate-limiter.service.spec.ts`, 4 unit tests)** — total **72 / 72 tests PASS**, bersama **`pnpm run typecheck` (0 error)** dan **`pnpm run lint` (`oxlint --type-aware`, 0 error pada 285 file)**:
+> - `src/modules/product-catalog/domain/catalog-query.policy.spec.ts` — **24 tests** (cache key anti-collision, strict RBAC sovereignty, price ceiling, sort priority, safe int parser, & HTML sanitizer)
+> - `src/modules/product-catalog/service/product-security-backlog.spec.ts` — **22 tests** (P0-1..P0-5, P1-1..P1-6, P2-1..P2-7 regression coverage)
+> - `src/modules/product-catalog/service/product-catalog-filter.spec.ts` — **13 tests** (multi-filter `FindProductsDto`, 3-level category expansion, autocomplete optimization, & `getRelated` draft guard)
+> - `src/modules/product-catalog/domain/banner-sequence.policy.spec.ts` — **9 tests** (atomic banner sequence reorder & boundary validation `P2-4`)
+> - `src/core/infrastructure/file-gateway/media-upload-rate-limiter.service.spec.ts` — **4 tests** (Redis/fallback rate limiter upload media)
 
 ## Perintah Menjalankan Test, Typecheck & Lint
 
@@ -288,27 +298,27 @@ void describe('ProductCatalogService - Vendor Sovereignty & Cache Isolation', ()
 
 Gunakan matriks ini sebagai gerbang validasi (*release sign-off*) setiap kali mengubah kode `ProductCatalogModule`.
 
-| Case ID | Kategori | Skenario Uji | Expected Result (Standar Target) | Status Kode Aktual |
+| Case ID | Kategori | Skenario Uji | Expected Result (Standar Target) | Status Kode Aktual (2026-12-05) |
 | --- | --- | --- | --- | --- |
-| **CAT-01** | Discovery | `GET /api/v1/products?category=elektronik-gadget` (parent slug) | Mengembalikan produk dari parent + seluruh 5 subkategori anak | **PASS** |
+| **CAT-01** | Discovery | `GET /api/v1/products?category=elektronik-gadget` (parent slug) | Mengembalikan produk dari parent + hierarki anak 3 level (`L1 → L2 → L3`) | **PASS (`SYNC-03`)** |
 | **CAT-02** | Pricing | Produk `price=1000000`, `discountPercent=20`, `totalSold=150` | `finalPrice=800000`, `badges=['Best Seller','Sale']`, `isFlashSale=true` | **PASS** |
 | **CAT-03** | Sovereignty | Publik/Admin mengakses `GET /api/v1/products/by-slug/:slug` untuk produk `isActive=false` | `404 PRODUCT_NOT_FOUND` | **PASS** |
-| **CAT-04** | **Security (P0-3)** | Akun `CUSTOMER` mengirim `GET /api/v1/products?shopId=shp_vendor_001` + header palsu `X-Shop-Id: shp_vendor_001` | Hanya melihat produk `ACTIVE`; `meta.statusCounts` tidak muncul | **FAIL (P0-3 Open)** |
-| **CAT-05** | **Security (P0-1)** | Request anonim (tanpa JWT) ke `POST /api/v1/products/prd_1/media/image` | Ditolak `401 UNAUTHORIZED` | **FAIL (P0-1 Open)** |
-| **CAT-06** | **Security (P0-2)** | Akun `Vendor Owner` (punya tenant `promotion:manage`) memanggil `POST /api/v1/admin/banners` atau `DELETE /api/v1/admin/banners/:id` | Ditolak `403 INSUFFICIENT_PERMISSION` | **FAIL (P0-2 Open)** |
+| **CAT-04** | **Security (P0-3)** | Akun `CUSTOMER` mengirim `GET /api/v1/products?shopId=shp_vendor_001` + header palsu `X-Shop-Id: shp_vendor_001` | Hanya melihat produk `ACTIVE`; `meta.statusCounts` tidak muncul | **PASS (`P0-3 / SYNC-01 FIXED`)** |
+| **CAT-05** | **Security (P0-1)** | Request anonim (tanpa JWT) ke `POST /api/v1/products/prd_1/media/image` | Ditolak `401 UNAUTHORIZED` | **PASS (`P0-1 FIXED`)** |
+| **CAT-06** | **Security (P0-2)** | Akun `Vendor Owner` (punya tenant `promotion:manage`) memanggil `POST /api/v1/admin/banners` atau `DELETE /api/v1/admin/banners/:id` | Ditolak `403 INSUFFICIENT_PERMISSION` | **PASS (`P0-2 FIXED`)** |
 | **CAT-07** | Portal Segregation | Akun `SUPER_ADMIN` memanggil `POST /api/v1/products` atau `PATCH /api/v1/products/:id` | Ditolak `403 INSUFFICIENT_PERMISSION` oleh `PermissionsGuard` | **PASS** |
-| **CAT-08** | **Security (P0-4)** | Staf Toko A mengirim `PATCH /api/v1/products/:idTokoB` dengan manipulasi `req.query.shopId` / tanpa header `X-Shop-Id` | Ditolak `403 FORBIDDEN` / `INSUFFICIENT_PERMISSION` | **FAIL (P0-4 Open)** |
-| **CAT-09** | **Security (P1-1)** | Vendor mengirim `{ "isActive": false, "price": 1000, "discountPercent": 99 }` ke `PATCH /api/v1/products/:id/status` | Field `price` & `discountPercent` di-strip; hanya `isActive` yang berubah | **FAIL (P1-1 Open)** |
-| **CAT-10** | Validation (P1-2) | Admin mengirim `POST /api/v1/admin/banners` dengan field opsional `description` | Tersimpan sukses atau ditolak `400` (bukan `500` Prisma crash) | **FAIL (P1-2 Open)** |
-| **CAT-11** | **Security (P1-3)** | Vendor/Admin mengirim `clickUrl: "javascript:alert(1)"` atau `images: ["https://evil.test/x.png"]` | Ditolak `400` oleh `@IsSafeStorageUrl()` / URL validator | **FAIL (P1-3 Open)** |
-| **CAT-12** | Inventory (P0-5) | 2 checkout konkuren membeli 3 unit masing-masing pada produk berstok 4 | 1 sukses (stok akhir 1), 1 ditolak `409 CONFLICT` — stok tidak pernah negatif & varian ikut berkurang | **FAIL (P0-5 Open)** |
-| **CAT-13** | Integrity (P1-4) | Admin memanggil `DELETE /api/v1/categories/:id` untuk kategori yang masih memiliki produk | Ditolak `400/409` (tidak melakukan cascade hard-delete produk) | **FAIL (P1-4 Open)** |
-| **CAT-14** | Update (P1-5) | Vendor memanggil `PATCH /api/v1/products/:id` untuk mengubah `categoryId` dan mengedit stok varian | `categoryId` berubah dan `ProductVariant.id` yang tidak dihapus tetap stabil | **FAIL (P1-5 Open)** |
-| **CAT-15** | Cache (P2-2) | Panggil `GET /api/v1/products?minRating=4` lalu `GET /api/v1/products?minRating=5` dalam 5 detik | Hasil kedua berbeda (tidak terkena cache hit dari `minRating=4`) | **FAIL (P2-2 Open)** |
-| **CAT-16** | Banner RFC | Reorder atomik `PATCH /api/v1/admin/banners/:id/sequence` dengan 2 request admin konkuren | Serialized via `pg_advisory_xact_lock(735202601)`; out-of-bounds → `BANNER_SEQUENCE_OUT_OF_BOUNDS` | **Planned (RFC v1.0)** |
+| **CAT-08** | **Security (P0-4)** | Staf Toko A mengirim `PATCH /api/v1/products/:idTokoB` dengan manipulasi `req.query.shopId` / tanpa header `X-Shop-Id` | Ditolak `403 FORBIDDEN` / `INSUFFICIENT_PERMISSION` | **PASS (`P0-4 FIXED`)** |
+| **CAT-09** | **Security (P1-1)** | Vendor mengirim `{ "isActive": false, "price": 1000, "discountPercent": 99 }` ke `PATCH /api/v1/products/:id/status` | Field `price` & `discountPercent` di-strip; hanya `isActive` yang berubah | **PASS (`P1-1 FIXED`)** |
+| **CAT-10** | Validation (P1-2) | Admin mengirim `POST /api/v1/admin/banners` dengan field opsional `description` | Field tak dikenal di-strip oleh `ValidationPipe` dan tersimpan sukses (bukan `500` Prisma crash) | **PASS (`P1-2 FIXED`)** |
+| **CAT-11** | **Security (P1-3)** | Vendor/Admin mengirim `clickUrl: "javascript:alert(1)"` atau `images: ["https://evil.test/x.png"]` | Ditolak `400` oleh `@IsSafeStorageUrl()` / URL validator | **PASS (`P1-3 FIXED`)** |
+| **CAT-12** | Inventory (P0-5) | 2 checkout konkuren membeli 3 unit masing-masing pada produk berstok 4 | 1 sukses (stok akhir 1), 1 ditolak `409 CONFLICT` — stok tidak pernah negatif & varian ikut berkurang | **PASS (`P0-5 FIXED`)** |
+| **CAT-13** | Integrity (P1-4) | Admin memanggil `DELETE /api/v1/categories/:id` untuk kategori yang masih memiliki produk | Ditolak `400/409` (tidak melakukan cascade hard-delete produk) | **PASS (`P1-4 FIXED`)** |
+| **CAT-14** | Update (P1-5) | Vendor memanggil `PATCH /api/v1/products/:id` untuk mengubah `categoryId` dan mengedit stok varian | `categoryId` berubah dan `ProductVariant.id` yang tidak dihapus tetap stabil | **PASS (`P1-5 FIXED`)** |
+| **CAT-15** | Cache (P2-2) | Panggil `GET /api/v1/products?minRating=4` lalu `GET /api/v1/products?minRating=5` dalam 5 detik | Hasil kedua berbeda (tidak terkena cache hit dari `minRating=4`) | **PASS (`P2-2 / SYNC-02 FIXED`)** |
+| **CAT-16** | Banner Reorder (`P2-4`) | Reorder atomik `PATCH /api/v1/admin/banners/:id/sequence` dengan 2 request admin konkuren | Serialized via `pg_advisory_xact_lock(735202601)`; out-of-bounds → `BANNER_SEQUENCE_OUT_OF_BOUNDS` | **PASS (`P2-4 FIXED`)** |
 
-> [!NOTE] Status: Planned / RFC v1.0
-> Skenario **CAT-16** mengacu pada spesifikasi `promo-banner-ordering-2026` (`PATCH /api/v1/admin/banners/:id/sequence`, `pg_advisory_xact_lock(735202601)`, kode error `BANNER_NOT_FOUND`, `BANNER_SEQUENCE_OUT_OF_BOUNDS`, `BANNER_SEQUENCE_CONFLICT`, serta integrasi UI `<BannerSequenceCell />` + `useReorderBannerSequence`). Skenario ini aktif begitu RFC v1.0 diimplementasikan.
+> [!NOTE] Status Verifikasi Matriks (`CAT-01` s.d. `CAT-16`)
+> Seluruh 16 skenario di atas (**16 / 16 PASS**) telah terverifikasi pada implementasi aktual dan dilindungi regresi otomatis melalui 4 berkas unit test `src/modules/product-catalog/**/*.spec.ts` (68 tests) + `media-upload-rate-limiter.service.spec.ts` (4 tests). Untuk skenario **CAT-13** (`onDelete: Restrict`), pastikan migrasi Prisma (`prisma db push` / `migrate deploy`) telah dijalankan pada database target.
 
 ## Dokumen Terkait
 

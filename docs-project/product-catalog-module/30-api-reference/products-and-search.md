@@ -16,7 +16,7 @@ source_of_truth:
 
 # Products & Search API Reference
 
-Dokumen ini merinci seluruh **11 endpoint** pada `ProductCatalogController` (`/api/v1/products`) dan **1 endpoint** pada `AdminProductsController` (`/api/v1/admin/products`). Semua endpoint mengembalikan respons terbungkus `ResponseInterceptor` kecuali disebutkan lain.
+Dokumen ini merinci seluruh **11 endpoint** pada `ProductCatalogController` (`/api/v1/products`) dan **3 endpoint** pada `AdminProductsController` (`/api/v1/admin/products`). Semua endpoint mengembalikan respons terbungkus `ResponseInterceptor` kecuali disebutkan lain.
 
 ## Skema DTO dan Enum
 
@@ -46,7 +46,7 @@ Digunakan sebagai elemen array `variants` pada `CreateProductDto` dan `UpdatePro
 | `discountPercent` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100)` | Persentase diskon (default `0`) |
 | `categoryId` | `string` | Ya | `@IsString()` | ID kategori (harus ada di tabel `categories`) |
 | `shopId` | `string` | Ya | `@IsString()` | ID toko pemilik; harus sama dengan resolved `vendorId` |
-| `weight` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsInt() @Min(0)` | Berat dalam gram (`weight \|\| 300`) |
+| `weight` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsInt() @Min(0)` | Berat dalam gram (`weight ?? 300`, sehingga `weight: 0` dipertahankan) |
 | `length` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsInt() @Min(0)` | Panjang dalam cm |
 | `width` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsInt() @Min(0)` | Lebar dalam cm |
 | `height` | `number` | Tidak | `@IsOptional() @Type(() => Number) @IsInt() @Min(0)` | Tinggi dalam cm |
@@ -63,13 +63,13 @@ Seluruh field bersifat `@IsOptional()`. Memiliki aturan validasi identik dengan 
 | Field | Tipe | Catatan Perilaku di `ProductCatalogService.update()` |
 | --- | --- | --- |
 | `name`, `slug`, `description`, `price`, `stock`, `discountPercent` | Primitif | Diperbarui jika terdefinisi. Perubahan `discountPercent` mencatat kolom `promoUpdatedByUserId`, `promoUpdatedByName`, `promoUpdatedAt` |
-| `weight`, `length`, `width`, `height` | `number` | Diperbarui langsung (termasuk `0` karena dikirim langsung ke Prisma tanpa `\|\| 300`) |
+| `weight`, `length`, `width`, `height` | `number` | Diperbarui langsung (termasuk `0`) |
 | `isActive`, `status` | `boolean` / `string` | `isActive` didahulukan; jika `undefined` dan `status` diisi, `status.toUpperCase() === 'ACTIVE'` |
 | `variantTypes` | `Array<{ name: string; options: string[] }>` | Mengganti seluruh JSON `variantTypes` |
-| `images` | `string[]` | **Replace-all**: `deleteMany: {}` lalu `create` ulang seluruh `ProductImage` |
-| `variants` | `VariantDto[]` | **Replace-all**: `deleteMany: {}` lalu `create` ulang seluruh `ProductVariant` |
-| `shopId` | `string` | Hanya dipakai untuk resolusi `vendorId` di controller, tidak mengubah kolom `product.shopId` |
-| `categoryId` | `string` | **Divalidasi di DTO tetapi DIABAIKAN oleh service** (lihat Implementation Note di bawah) |
+| `images` | `string[]` | **Replace-all**: `deleteMany: {}` lalu `create` ulang seluruh `ProductImage` (divalidasi `@IsSafeStorageUrl({ each: true })`) |
+| `variants` | `VariantDto[]` | **Diff/Upsert Non-Destruktif (`P1-5`)**: Dihitung via `computeVariantUpdatePlan()` sehingga `ProductVariant.id` (CUID) yang sudah ada tetap dipertahankan (aman terhadap referensi keranjang/order) |
+| `shopId` | `string` | Hanya dipakai untuk verifikasi `vendorId` di controller (`resolveVerifiedMutationShopId`), tidak mengubah kolom `product.shopId` |
+| `categoryId` | `string` | **Divalidasi & disimpan (`P1-5`)**: Memverifikasi keberadaan kategori di tabel `categories` (`404 CATEGORY_NOT_FOUND` jika tidak ada) lalu memperbarui kolom `categoryId` |
 
 ### `SortOption` Enum (12 Nilai)
 
@@ -121,12 +121,14 @@ Seluruh field bersifat `@IsOptional()`. Memiliki aturan validasi identik dengan 
 Membuat produk baru beserta gambar dan varian untuk toko milik vendor.
 
 - **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'product:create', isTenantSpecific: true })`
-- **Resolusi `vendorId`**: `actor.shopId || createProductDto.shopId || headers['x-shop-id'] || headers['x-tenant-id'] || query.shopId || actor.userId`
+- **Resolusi `vendorId` (`P0-4`)**: Diverifikasi ketat oleh `resolveVerifiedMutationShopId(actor, createProductDto.shopId || headers['x-shop-id'], 'product:create')` terhadap klaim JWT `actor.tenantPermissions` (tanpa fallback `x-tenant-id`, `query.shopId`, maupun `actor.userId`).
 - **Validasi Bisnis**:
   1. `createProductDto.shopId === vendorId` (jika tidak → `403 FORBIDDEN`).
   2. `VENDOR_CONTRACT.getShopById(vendorId)` harus ada (`404 SHOP_NOT_FOUND`) dan berstatus `ACTIVE_VERIFIED` atau `ACTIVE_BASIC` (`400 BAD_REQUEST`).
   3. `categoryId` harus ada (`404 CATEGORY_NOT_FOUND`).
   4. `finalPrice >= 1000` dan `finalStock >= 0` (`400 BAD_REQUEST`).
+  5. Jika `discountPercent > 0`, mewajibkan izin eksplisit `promotion:manage` (atau `shop:manage`) pada toko terkait (`403 INSUFFICIENT_PERMISSION`).
+  6. Deskripsi HTML disanitasi via `sanitizeProductDescriptionHtml()` (allowlist tokenizer) sebelum disimpan; duplikasi `slug` (Prisma `P2002`) diubah menjadi `409 CONFLICT` (`ConflictAppException`).
 - **Side Effects**: Memancarkan `product.created` `[Orphan — Belum Ada Listener]`, membersihkan `catalogCache`, dan mengirim event `ShopAuditPublisher` (`PRODUCT_CREATED`, serta `PROMO_DISCOUNT_SET` bila `discountPercent > 0`).
 
 ```bash
@@ -200,9 +202,9 @@ curl -X POST "http://localhost:8010/api/v1/products" \
 }
 ```
 
-> [!WARNING] Implementation Note
-> - **Bug `weight || 300`**: Pada `src/modules/product-catalog/service/product-catalog.service.ts` baris 154, nilai `weight: 0` (misal produk digital/voucher yang lolos validasi `@Min(0)`) secara diam-diam diubah menjadi **`300` gram** karena operator logical OR (`||`) memperlakukan `0` sebagai falsy.
-> - **Duplicate Slug**: Jika `slug` sudah dipakai produk lain, Prisma melempar error `P2002` yang tidak ditangkap service sehingga menghasilkan **HTTP `500 Internal Server Error`** alih-alih `409 Conflict`.
+> [!NOTE] Perilaku Aktif (`P2-6` & Nullish Coalescing)
+> - **Presisi `weight ?? 300`**: Nilai `weight: 0` (misal produk digital/voucher) kini dipertahankan sebagai `0` gram; default `300` gram hanya dipakai bila `weight` tidak dikirim (`null`/`undefined`).
+> - **Duplicate Slug (`P2-6 FIXED`)**: Prisma error `P2002` pada `slug` kini ditangkap dan dikembalikan sebagai **HTTP `409 Conflict`** (`ErrorCode.CONFLICT`) dengan detail `{ slug }`.
 
 ---
 
@@ -211,10 +213,11 @@ curl -X POST "http://localhost:8010/api/v1/products" \
 Mengambil daftar produk dengan paginasi, filter multi-kriteria, sorting, in-memory cache (`30s` publik, `15s` vendor), dan aturan **Vendor Sovereignty**.
 
 - **Auth**: `OptionalJwtAuthGuard`
-- **Aturan Vendor Sovereignty**:
-  - `isOwnerVendor` bernilai `true` hanya apabila `(userContext.shopId === filters.shopId)` **atau** `(filters.shopId in userContext.tenant_permissions)`.
+- **Aturan Vendor Sovereignty (`SYNC-01` & `HARDEN-BE-03`)**:
+  - `ProductCatalogController.buildPublicReadUserContext()` hanya membaca klaim JWT terverifikasi (`tenant_permissions`, `shopId`, `role`) dan **tidak pernah** membaca header `X-Shop-Id` atau `X-Tenant-Id`.
+  - `isAuthorizedShopCatalogReader()` (`domain/catalog-query.policy.ts`) mengecek izin katalog (`CATALOG_READ_PERMISSIONS`: `product:read`, `product:create`, `product:update`, `product:delete`, `product:manage`, `promotion:manage`, `shop:manage`, `*`) di dalam `tenant_permissions[shopId]` apabila peta `tenant_permissions` terisi; fallback legacy `userContext.shopId === filters.shopId` hanya aktif ketika `tenant_permissions` kosong/tidak ada.
   - Jika `isOwnerVendor === true`: mendukung filter `isActive` / `status` (`ACTIVE`, `INACTIVE`, `ALL`) dan menyertakan `meta.statusCounts = { all, active, inactive, promo }`.
-  - Jika `isOwnerVendor === false` (termasuk guest, customer, atau **Platform Admin**): selalu dipaksa `where.isActive = true`.
+  - Jika `isOwnerVendor === false` (termasuk guest, customer, staf tanpa izin katalog, atau **Platform Admin**): selalu dipaksa `where.isActive = true`.
 
 ```bash
 curl -X GET "http://localhost:8010/api/v1/products?categorySlug=elektronik&minPrice=500000&sort=popular&page=1&limit=12"
@@ -259,13 +262,10 @@ curl -X GET "http://localhost:8010/api/v1/products?categorySlug=elektronik&minPr
 }
 ```
 
-> [!WARNING] Implementation Note
-> 1. **Spoofing `X-Shop-Id` / `X-Tenant-Id` pada Read Endpoint**: Pada `ProductCatalogController` (`findAll`, `findBySlug`, `findBySlugAlt`, `findById`, `findByIdLegacy`), `shopId` di-resolve sebagai `req.user?.shopId || (req.user && (req.headers?.['x-shop-id'] || req.headers?.['x-tenant-id']))`. Akibatnya, **pengguna terautentikasi mana pun** (bahkan akun Customer tanpa `req.user.shopId`) yang mengirim header `X-Shop-Id: <targetShopId>` bersama `?shopId=<targetShopId>` akan memicu `userShopId === filters.shopId` → `isOwnerVendor = true`, sehingga dapat membaca produk `INACTIVE` (draft/arsip) milik toko lain dan `meta.statusCounts` toko tersebut! Lihat mitigasi di [Security Controls](../40-security/security-controls.md).
-> 2. **Cache Key Collision pada `catalogCache`**: Pada `product-catalog.service.ts` baris 290–292:
->    - Cache key publik (`cat:...`) **tidak menyertakan `minRating` dan `slug`**. Request `?minRating=5` dapat mengembalikan hasil cache dari request tanpa `minRating`.
->    - Cache key vendor (`vendor:...`) **tidak menyertakan `hasDiscount`, `productType`, `minPrice`, `maxPrice`, `inStock`, `minRating`, maupun `slug`**.
->    - Selain itu, `effectiveSortKey` memakai `filters.sort || ...`; karena `FindProductsDto.sort` memiliki default `SortOption.LATEST`, saat client mengirim `?sortBy=price&sortOrder=asc` (tanpa menghapus `sort`), `effectiveSortKey` tetap bernilai `'latest'`, menyebabkan tabrakan cache dengan sort default!
-> 3. **Preset `productType` Mengesampingkan `sort` / `sortBy`**: Nilai `_deals`, `_new_arrivals`, `_featured_products`, dan `_trending_products` menimpa `orderBy` secara mutlak (baris 425–430).
+> [!NOTE] Status Hardening Aktif (`SYNC-01`..`SYNC-06` & Wave 2 `HARDEN-BE-01`..`04`)
+> 1. **Anti-Spoofing `X-Shop-Id` (`P0-3 FIXED`)**: Seluruh 5 endpoint baca katalog hanya memakai klaim JWT terverifikasi melalui `buildPublicReadUserContext()`, dan `isAuthorizedShopCatalogReader()` menegakkan least-privilege RBAC.
+> 2. **Cache Key Anti-Collision & Bounded LRU (`SYNC-02` + `HARDEN-BE-03 FIXED`)**: `buildCatalogCacheKey()` menyerialisasi seluruh 13 field filter (termasuk `minRating`, `slug`, `minPrice`, `maxPrice`, `inStock`, `hasDiscount`, `productType`, dan kanonikalisasi alias `sortBy`/`sortOrder`) memakai `JSON.stringify([...])` di atas `LruTtlCache` maks 200 entri.
+> 3. **Prioritas Urutan 4 Tingkat (`SYNC-04 FIXED`)**: Urutan `orderBy` ditentukan secara deterministik: `sortBy + sortOrder` → `sort` (12 nilai `SortOption`) → urutan alami `productType` → default `createdAt: 'desc'`. Koleksi `productType` tidak lagi menimpa pilihan `sort` eksplisit dari pengguna.
 
 ---
 
@@ -275,17 +275,17 @@ Pencarian cepat (autocomplete / instant search) untuk produk aktif.
 
 - **Auth**: Publik (tanpa guard)
 - **Query Parameters**:
-  - `q` (`string`, **wajib**): Jika kosong → `400 BAD_REQUEST` (`Parameter q diperlukan`).
-  - `limit` (`string`, opsional, default `'10'`): Dibatasi maksimal `50` via `Math.min(+limit, 50)`.
+  - `q` (`string`, **wajib**): Dibatasi maksimal `100` karakter (`MAX_CATALOG_SEARCH_LENGTH`); jika kosong atau melebihi batas → `400 VALIDATION_ERROR`.
+  - `limit` (`string`, opsional, default `'10'`): Diamankan melalui `parseSafePositiveInt(limit, 10, 50)` (nilai tidak valid / negatif / `NaN` jatuh aman ke default `10`, maksimum `50`).
 
 ```bash
-curl -X GET "http://localhost:8010/api/v1/products/search?q=headphone&limit=5"
+curl -X GET "http://localhost:8010/api/v1/products/search?q=headphone&limit=8"
 ```
 
-**Response (`200 OK`):** `data` berisi array `MappedProduct[]` (tanpa metadata paginasi).
+**Response (`200 OK`):** `data` berisi array `MappedProduct[]` (tanpa metadata paginasi), terurut deterministik (`[{ totalSold: 'desc' }, { ratingScore: 'desc' }, { createdAt: 'desc' }]`), dengan query hemat bandwidth (`images: { take: 1, orderBy: { createdAt: 'asc' } }`, `category` ringkas, dan tanpa over-fetch `variants` — `toPublicProduct()` tetap mengembalikan `variants: []`).
 
-> [!WARNING] Implementation Note
-> Parameter `limit` dikonversi langsung dengan `Math.min(+limit, 50)` tanpa validasi `Number.isFinite` atau batas bawah (`> 0`). Jika client mengirim `?limit=abc`, `+limit` menghasilkan `NaN` yang diteruskan ke Prisma `take: NaN` dan memicu **HTTP `500 Internal Server Error`**. Jika mengirim `?limit=-5`, Prisma juga melempar validation error (`500`). Selain itu, query saat ini menggunakan Prisma `contains` (`ILIKE`) dan **belum memanfaatkan** kolom `search_vector` (`tsvector`) di PostgreSQL.
+> [!NOTE] Implementation Note
+> Guard `parseSafePositiveInt()` dan optimasi proyeksi autocomplete (`HARDEN-BE-04`) sudah aktif, sehingga parameter `?limit=abc` atau negatif tidak pernah memicu HTTP `500`. Namun, query pencarian saat ini tetap menggunakan Prisma `contains` (`ILIKE`) dan **belum memanfaatkan** kolom `search_vector` (`tsvector`) di PostgreSQL (lihat [ADR-0003](../90-decisions/ADR-0003-ilike-search-and-tsvector-schema-placeholder.md)).
 
 ---
 
@@ -325,15 +325,15 @@ curl -X GET "http://localhost:8010/api/v1/products/clxprod0001"
 Mengambil daftar produk aktif lain dalam kategori yang sama (`categoryId = product.categoryId`, `id != productId`, `isActive: true`, `deletedAt: null`).
 
 - **Auth**: Publik (tanpa guard)
-- **Query Parameters**: `limit` (opsional, default `'8'`, maks `20` via `Math.min(+limit, 20)`).
+- **Query Parameters**: `limit` (opsional, default `'8'`, maks `20` via `parseSafePositiveInt(limit, 8, 20)`).
 
 ```bash
 curl -X GET "http://localhost:8010/api/v1/products/clxprod0001/related?limit=8"
 ```
 
-> [!WARNING] Implementation Note
-> 1. Sama seperti `/products/search`, `Math.min(+limit, 20)` rentan terhadap `limit=abc` (`NaN`) atau nilai negatif → **HTTP `500`**.
-> 2. `getRelated()` memanggil `this.findOne(productId, { internal: true })`, sehingga masih akan mengembalikan produk terkait meskipun produk sumber berstatus `isActive: false` (selama belum soft-deleted).
+> [!NOTE] Perilaku Aktif (`SYNC-01` & `SYNC-05 FIXED`)
+> 1. Parameter `limit` diamankan oleh `parseSafePositiveInt(limit, 8, 20)` sehingga input `NaN`/negatif tidak pernah memicu HTTP `500`.
+> 2. `getRelated()` memakai proyeksi ringan (`select: { categoryId, isActive, deletedAt }`) dan menolak produk sumber yang `isActive: false` atau *soft-deleted* dengan `404 PRODUCT_NOT_FOUND` (mencegah enumerasi produk draft).
 
 ---
 
@@ -342,7 +342,7 @@ curl -X GET "http://localhost:8010/api/v1/products/clxprod0001/related?limit=8"
 Endpoint shortcut untuk mengubah status aktif/nonaktif produk dari daftar produk Seller Centre.
 
 - **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'product:update', isTenantSpecific: true })`
-- **Request Body**: `{ "isActive"?: boolean, "status"?: "ACTIVE" | "INACTIVE", "shopId"?: string }`
+- **Request Body (`UpdateProductStatusDto`)**: `{ "isActive"?: boolean, "status"?: "ACTIVE" | "INACTIVE", "shopId"?: string }`
 
 ```bash
 curl -X PATCH "http://localhost:8010/api/v1/products/clxprod0001/status" \
@@ -352,17 +352,17 @@ curl -X PATCH "http://localhost:8010/api/v1/products/clxprod0001/status" \
   -d '{ "isActive": false }'
 ```
 
-> [!WARNING] Implementation Note
-> **ValidationPipe Bypass pada `PATCH /:id/status`**: Controller mendeklarasikan `@Body() body: { isActive?: boolean; status?: string; shopId?: string }` sebagai inline TypeScript type literal (bukan class DTO dengan decorator `class-validator`), lalu melakukan cast `body as UpdateProductDto` dan meneruskannya ke `productsService.update()`. Karena TypeScript menghapus interface/type literal saat runtime, `ValidationPipe({ whitelist: true })` **tidak memvalidasi maupun men-strip field tambahan**. Klien dapat menyisipkan field `price`, `stock`, `discountPercent`, dll. pada endpoint ini tanpa terkena validasi DTO (`@Min(1000)`, `@Max(100)`).
+> [!NOTE] Perilaku Aktif (`P1-1 FIXED`)
+> Endpoint ini kini memvalidasi payload melalui class DTO eksplisit `UpdateProductStatusDto` dan hanya meneruskan `{ isActive, status }` ke `productsService.update()`, sehingga field sensitif seperti `price`, `stock`, atau `discountPercent` selalu di-strip oleh `ValidationPipe({ whitelist: true })`.
 
 ---
 
 ### `PATCH /api/v1/products/:id`
 
-Memperbarui data produk, harga, stok, diskon, gambar (replace-all), atau varian (replace-all).
+Memperbarui data produk, kategori (`categoryId`), harga, stok, diskon, gambar (replace-all ber-`@IsSafeStorageUrl`), atau varian (diff/upsert non-destruktif yang mempertahankan `ProductVariant.id`).
 
 - **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'product:update', isTenantSpecific: true })`
-- **Otorisasi Service**: Hanya pemilik toko (`product.shopId === vendorId`) atau role platform admin (`['SUPER_ADMIN', 'ADMIN', 'Super Admin']` — catatan: pada level controller, `PermissionsGuard` memblokir Platform Admin/Staff pada route `isTenantSpecific: true`).
+- **Otorisasi Service**: Hanya pemilik toko sah (`product.shopId === vendorId` yang diverifikasi lewat `resolveVerifiedMutationShopId`). Moderasi oleh Platform Admin dilakukan terpisah melalui `AdminProductsController` (`PATCH /api/v1/admin/products/:id/status` & `DELETE /api/v1/admin/products/:id` — `P2-5 FIXED`). Perubahan `discountPercent` mewajibkan izin `promotion:manage`.
 - **Side Effects**: Memancarkan `product.updated` `[Orphan — Belum Ada Listener]`, mengosongkan `catalogCache`, serta memancarkan `ShopAuditPublisher` (`PRODUCT_UPDATED` jika ada diff pada `name`/`price`/`stock`/`isActive`/`description`, dan `PROMO_DISCOUNT_UPDATED` / `PROMO_DISCOUNT_REMOVED` jika `discountPercent` berubah).
 
 ```bash
@@ -377,8 +377,8 @@ curl -X PATCH "http://localhost:8010/api/v1/products/clxprod0001" \
   }'
 ```
 
-> [!WARNING] Implementation Note
-> **`update()` Mengabaikan `categoryId`**: Meskipun `UpdateProductDto` menerima field `categoryId?: string` (`src/modules/product-catalog/dto/product.dto.ts` baris 154), `ProductCatalogService.update()` (`product-catalog.service.ts` baris 698–748) **tidak menyertakan `categoryId`** di dalam objek `data` Prisma `product.update()`. Mengubah kategori produk lewat `PATCH /api/v1/products/:id` akan sukses `200 OK` tetapi kolom `categoryId` di database **tidak pernah berubah**.
+> [!NOTE] Perilaku Aktif (`P1-5 FIXED`)
+> `ProductCatalogService.update()` kini memvalidasi dan menyimpan perubahan `categoryId` (`404 CATEGORY_NOT_FOUND` jika tidak ada) serta memperbarui varian secara non-destruktif via `computeVariantUpdatePlan()` agar CUID `ProductVariant.id` yang tidak dihapus tetap utuh.
 
 ---
 
@@ -423,11 +423,11 @@ curl -X DELETE "http://localhost:8010/api/v1/products/clxprod0001" \
 
 Mengambil daftar seluruh produk aktif yang sedang memiliki diskon (`discountPercent > 0`), diurutkan dari diskon terbesar, untuk dasbor pemantauan promo Admin Platform.
 
-- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'product:read_all' })`
+- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'product:read_all', isGlobalOnly: true })`
 - **Query Parameters**:
-  - `page` (`string`, default `'1'`)
-  - `limit` (`string`, default `'20'`)
-  - `search` (`string`, opsional): Mencari `ILIKE` pada `product.name` atau `variants[].sku`.
+  - `page` (`string`, default `'1'`, `1..10000` via `parseSafePositiveInt`)
+  - `limit` (`string`, default `'20'`, `1..100` via `parseSafePositiveInt`)
+  - `search` (`string`, opsional, maks 100 karakter): Mencari `ILIKE` pada `product.name` atau `variants[].sku`.
 
 ```bash
 curl -X GET "http://localhost:8010/api/v1/admin/products/discounts?page=1&limit=20&search=headphone" \
@@ -441,27 +441,30 @@ curl -X GET "http://localhost:8010/api/v1/admin/products/discounts?page=1&limit=
   "success": true,
   "statusCode": 200,
   "message": "Success",
-  "data": {
-    "items": [
-      {
-        "id": "clxprod0001",
-        "name": "Headphone Wireless Pro X",
-        "price": "1250000",
-        "discountPercent": 20,
-        "isActive": true,
-        "deletedAt": null,
-        "images": [],
-        "variants": []
-      }
-    ],
+  "data": [
+    {
+      "id": "clxprod0001",
+      "name": "Headphone Wireless Pro X",
+      "slug": "headphone-wireless-pro-x",
+      "basePrice": 1250000,
+      "finalPrice": 1000000,
+      "discountPercent": 20,
+      "discountPercentage": 20,
+      "status": "ACTIVE",
+      "isActive": true,
+      "isFlashSale": true,
+      "images": [],
+      "variants": [],
+      "category": { "id": "cat_audio_01", "name": "Audio", "slug": "audio" }
+    }
+  ],
+  "error": null,
+  "meta": {
     "total": 1,
     "page": 1,
     "limit": 20,
-    "totalPages": 1
-  },
-  "error": null,
-  "meta": {
-    "timestamp": "2026-11-24T12:00:00.000Z",
+    "totalPages": 1,
+    "timestamp": "2026-12-05T12:00:00.000Z",
     "path": "/api/v1/admin/products/discounts?page=1&limit=20&search=headphone",
     "requestId": "req-disc-01",
     "durationMs": 17
@@ -471,9 +474,16 @@ curl -X GET "http://localhost:8010/api/v1/admin/products/discounts?page=1&limit=
 
 > [!NOTE] Status Pembaruan (2026-12-05 — `SYNC-06`)
 > Endpoint `/api/v1/admin/products/discounts` kini telah distandardisasi penuh sesuai kontrak `ResponseInterceptor` & `MappedProduct`:
-> 1. **Filter Soft-Delete & Relasi Kategori**: Menyertakan `deletedAt: null` dan `include: { images: true, variants: true, category: true }`.
+> 1. **Filter Soft-Delete & Relasi Kategori**: Menyertakan `deletedAt: null` dan `include: { images: { orderBy: { createdAt: 'asc' } }, variants: true, category: true }`.
 > 2. **Standardized Envelope & Presenter**: Setiap item dipetakan via `toPublicProduct(item, { isFlashSale: true })` dan dikembalikan sebagai `{ data: MappedProduct[], meta: { total, page, limit, totalPages } }` sehingga kompatibel langsung dengan `extractList()` di `remote-admin`.
 > 3. **Safe Pagination & Search Guard**: `page` (`1..10000`), `limit` (`1..100`, default `20`) diamankan oleh `parseSafePositiveInt()`, dan `search` dibatasi maks 100 karakter (`400 VALIDATION_ERROR`).
+
+### `PATCH /api/v1/admin/products/:id/status` & `DELETE /api/v1/admin/products/:id` (`P2-5`)
+
+Endpoint moderasi kepatuhan khusus Platform Admin untuk mengaktifkan/menonaktifkan produk (`PATCH /:id/status` dengan `UpdateProductStatusDto`) atau melakukan *takedown* (*soft-delete*, `DELETE /:id` dengan opsional `AdminModerateProductDto { reason }`) tanpa melanggar *Strict Portal Segregation*.
+
+- **Auth & Permission**: `JwtAuthGuard`, `PermissionsGuard`, `@RequirePermissions({ action: 'product:manage_all', isGlobalOnly: true })`
+- **Side Effects**: Menginvalidasi `catalogCache` dan mencatat jejak moderasi di audit log toko.
 
 ## Dokumen Terkait
 
