@@ -121,9 +121,8 @@ Halaman `/promotions` (`VendorPromotionsPage.tsx`) terdiri atas 3 tab dengan per
 | **Tab 2: Voucher Subsidi Platform** | `GET /api/v1/vouchers?page=1&limit=10&search=&type=&sortBy=&sortOrder=` | Paginasi server, debounce 300ms cari kode voucher, filter tipe (`ALL`, `PERCENTAGE`, `FIXED_AMOUNT`), sort potongan/min. belanja/kuota/masa berlaku |
 | **Tab 3: Banner & Kampanye Marketplace** | `GET /api/v1/banners?page=1&limit=10&search=&status=&sortBy=&sortOrder=` | DataTable interaktif (bukan teks statis): preview thumbnail desktop/mobile, judul kampanye, target tautan, urutan tampilan (`sequence`), periode tayang, status (`ACTIVE`/`SCHEDULED`), search judul, & sort server |
 
-> [!WARNING] Implementation Note
-> **Caveat Sorting Diskon Tab 1 (`SortOption` Backend)**:
-> Pada `src/modules/product-catalog/dto/product.dto.ts`, enum `SortOption` **hanya memiliki `DISCOUNT_DESC = 'discount_desc'`** dan **tidak memiliki `discount_asc`**! Jika `remote-vendor` mengirim `sort=discount_asc`, `ValidationPipe` akan menolak request dengan `400 VALIDATION_ERROR`. Di Tab 1, batasi arah sorting kolom Diskon hanya ke `discount_desc` (atau gunakan fallback `sortBy` yang didukung backend seperti `price`, `stock`, `name`, `createdAt`, `totalSold`, `ratingScore`) hingga `discount_asc` ditambahkan ke enum backend.
+> [!NOTE] Status Pembaruan (2026-12-05 — `SYNC-04`)
+> Enum `SortOption` di backend kini mendukung **`discount_desc`** maupun **`discount_asc`** (serta `sortBy=discount|discountPercent`), sehingga seluruh opsi urutan di `VendorPromotionsPage.tsx` dan `ProductsPage.tsx` berjalan tanpa error validasi. Tombol mutasi diskon di Tab 1 juga telah dilindungi RBAC `promotion:manage`.
 
 > [!NOTE]
 > Sesuai prinsip *Separation of Concerns*, vendor cukup mengatur `discountPercent` pada produknya (Tab 1) tanpa perlu meminta tautan manual ke Admin. Produk berdiskon (`discountPercent > 0`) otomatis memenuhi syarat halaman `/promo` Web dan kurasi Flash Sale Mobile.

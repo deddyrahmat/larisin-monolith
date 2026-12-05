@@ -10,11 +10,21 @@ import {
   ValidateNested,
   Max,
   IsEnum,
+  IsIn,
   IsBoolean,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { SortOption } from '../domain/catalog-query.policy.js';
+import { IsSafeStorageUrl } from '../../../core/validators/safe-storage-url.validator.js';
+
+export { SortOption };
 
 export class VariantDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  id?: string;
+
   @IsOptional()
   @IsString()
   name?: string;
@@ -137,6 +147,7 @@ export class CreateProductDto {
   )
   @IsArray()
   @IsString({ each: true })
+  @IsSafeStorageUrl({ each: true })
   images?: string[];
 }
 
@@ -206,21 +217,39 @@ export class UpdateProductDto {
   )
   @IsArray()
   @IsString({ each: true })
+  @IsSafeStorageUrl({ each: true })
   images?: string[];
 }
 
-export enum SortOption {
-  LATEST = 'latest',
-  OLDEST = 'oldest',
-  PRICE_ASC = 'price_asc',
-  PRICE_DESC = 'price_desc',
-  NAME_ASC = 'name_asc',
-  NAME_DESC = 'name_desc',
-  STOCK_ASC = 'stock_asc',
-  STOCK_DESC = 'stock_desc',
-  POPULAR = 'popular',
-  RATING = 'rating',
-  DISCOUNT_DESC = 'discount_desc',
+export class UpdateProductStatusDto {
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'true' || value === true) return true;
+    if (value === 'false' || value === false) return false;
+    return value;
+  })
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsIn(['ACTIVE', 'INACTIVE'])
+  status?: 'ACTIVE' | 'INACTIVE';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  shopId?: string;
+}
+
+export class AdminModerateProductDto {
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
 
 export class FindProductsDto {
@@ -241,9 +270,22 @@ export class FindProductsDto {
   @IsOptional() @IsString() category?: string;
   @IsOptional() @IsString() categorySlug?: string;
   @IsOptional() @IsString() shopId?: string;
-  @IsOptional() @IsString() search?: string;
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
   @IsOptional() @IsString() slug?: string;
-  @IsOptional() @IsString() productType?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  })
+  @IsIn(['_deals', '_featured_products', '_trending_products', '_new_arrivals'])
+  productType?: string;
 
   @IsOptional()
   @Transform(({ value }) => {
@@ -260,7 +302,7 @@ export class FindProductsDto {
 
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) minPrice?: number;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) maxPrice?: number;
-  @IsOptional() @IsEnum(SortOption) sort?: SortOption = SortOption.LATEST;
+  @IsOptional() @IsEnum(SortOption) sort?: SortOption;
   @IsOptional() @IsString() sortBy?: string;
   @IsOptional() @IsString() sortOrder?: string;
   @IsOptional()

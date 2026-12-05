@@ -1,17 +1,70 @@
-import { Injectable } from '@nestjs/common';
-import { IProductContract } from './product.contract.js';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import type {
+  IProductContract,
+  StockReservationFailure,
+  StockReservationItem,
+  StockReservationResult,
+} from './product.contract.js';
 import { ProductPrismaService } from '../repository/product-prisma.service.js';
 import { toPublicProduct } from '../presenter/product.presenter.js';
+import { ProductCatalogService } from '../service/product-catalog.service.js';
+
+class StockReservationRollbackError extends Error {
+  constructor(public readonly failure: StockReservationFailure) {
+    super(`Stock reservation rollback for product=${failure.productId}`);
+  }
+}
+
+/**
+ * Aggregates duplicate product/variant rows and sorts deterministically by
+ * `(productId, variantId)` to prevent PostgreSQL deadlocks under concurrent checkouts.
+ */
+function normalizeAndSortStockItems(
+  items: readonly StockReservationItem[],
+): StockReservationItem[] {
+  const aggregated = new Map<string, StockReservationItem>();
+
+  for (const item of items) {
+    if (!item?.productId || !Number.isFinite(item.quantity) || item.quantity <= 0) {
+      continue;
+    }
+    const qty = Math.floor(item.quantity);
+    const variantKey = item.variantId?.trim() || '';
+    const compositeKey = `${item.productId}::${variantKey}`;
+    const existing = aggregated.get(compositeKey);
+    if (existing) {
+      existing.quantity += qty;
+    } else {
+      aggregated.set(compositeKey, {
+        productId: item.productId,
+        ...(variantKey ? { variantId: variantKey } : {}),
+        quantity: qty,
+      });
+    }
+  }
+
+  return Array.from(aggregated.values()).sort((a, b) => {
+    const byProd = a.productId.localeCompare(b.productId);
+    if (byProd !== 0) return byProd;
+    return (a.variantId || '').localeCompare(b.variantId || '');
+  });
+}
 
 @Injectable()
 export class ProductContractImpl implements IProductContract {
-  constructor(private readonly prisma: ProductPrismaService) {}
+  private readonly logger = new Logger(ProductContractImpl.name);
 
-  async getProductById(productId: string): Promise<any | null> {
+  constructor(
+    private readonly prisma: ProductPrismaService,
+    @Optional() private readonly productCatalogService?: ProductCatalogService,
+  ) {}
+
+  async getProductById(productId: string): Promise<any> {
     return this.prisma.product.findUnique({
       where: { id: productId },
       include: {
         images: true,
+        variants: true,
         category: {
           include: { parent: true },
         },
@@ -24,6 +77,7 @@ export class ProductContractImpl implements IProductContract {
       where: { id: { in: productIds } },
       include: {
         images: true,
+        variants: true,
         category: {
           include: { parent: true },
         },
@@ -44,31 +98,175 @@ export class ProductContractImpl implements IProductContract {
   async checkStockAvailability(
     productId: string,
     quantity: number,
+    variantId?: string,
   ): Promise<boolean> {
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      return false;
+    }
     const product = await this.prisma.product.findUnique({
       where: { id: productId },
+      select: {
+        stock: true,
+        isActive: true,
+        deletedAt: true,
+        ...(variantId
+          ? {
+              variants: {
+                where: { id: variantId },
+                select: { id: true, stock: true },
+              },
+            }
+          : {}),
+      },
     });
-    return product ? product.stock >= quantity : false;
+
+    if (!product || !product.isActive || product.deletedAt || product.stock < quantity) {
+      return false;
+    }
+
+    if (variantId) {
+      const matchedVariant = Array.isArray((product as any).variants)
+        ? (product as any).variants[0]
+        : undefined;
+      return Boolean(matchedVariant && matchedVariant.stock >= quantity);
+    }
+
+    return true;
+  }
+
+  async reserveStockAtomic(
+    items: StockReservationItem[],
+    reason = 'checkout',
+  ): Promise<StockReservationResult> {
+    const normalized = normalizeAndSortStockItems(items);
+    if (normalized.length === 0) {
+      return { reserved: true };
+    }
+
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        for (const item of normalized) {
+          if (item.variantId) {
+            const variantUpdated = await tx.productVariant.updateMany({
+              where: {
+                id: item.variantId,
+                productId: item.productId,
+                stock: { gte: item.quantity },
+                product: { isActive: true, deletedAt: null },
+              },
+              data: { stock: { decrement: item.quantity } },
+            });
+
+            if (variantUpdated.count === 0) {
+              throw new StockReservationRollbackError({
+                productId: item.productId,
+                variantId: item.variantId,
+                requestedQuantity: item.quantity,
+                reason: 'VARIANT_INSUFFICIENT_STOCK',
+              });
+            }
+          }
+
+          const productUpdated = await tx.product.updateMany({
+            where: {
+              id: item.productId,
+              isActive: true,
+              deletedAt: null,
+              stock: { gte: item.quantity },
+            },
+            data: { stock: { decrement: item.quantity } },
+          });
+
+          if (productUpdated.count === 0) {
+            const existsActive = await tx.product.findFirst({
+              where: { id: item.productId, isActive: true, deletedAt: null },
+              select: { id: true },
+            });
+            throw new StockReservationRollbackError({
+              productId: item.productId,
+              variantId: item.variantId,
+              requestedQuantity: item.quantity,
+              reason: existsActive ? 'INSUFFICIENT_STOCK' : 'PRODUCT_UNAVAILABLE',
+            });
+          }
+        }
+      });
+
+      this.productCatalogService?.invalidateCatalogCache();
+      this.logger.log(
+        `[STOCK_RESERVED] reason=${reason} items=${normalized.length}`,
+      );
+      return { reserved: true };
+    } catch (error) {
+      if (error instanceof StockReservationRollbackError) {
+        this.logger.warn(
+          `[STOCK_RESERVATION_REJECTED] reason=${reason} product=${error.failure.productId} variant=${error.failure.variantId || '-'} code=${error.failure.reason}`,
+        );
+        return {
+          reserved: false,
+          failedItem: error.failure,
+        };
+      }
+      throw error;
+    }
+  }
+
+  async releaseStockAtomic(
+    items: StockReservationItem[],
+    reason = 'release',
+  ): Promise<void> {
+    const normalized = normalizeAndSortStockItems(items);
+    if (normalized.length === 0) {
+      return;
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const item of normalized) {
+        await tx.product.updateMany({
+          where: { id: item.productId },
+          data: { stock: { increment: item.quantity } },
+        });
+
+        if (item.variantId) {
+          await tx.productVariant.updateMany({
+            where: { id: item.variantId, productId: item.productId },
+            data: { stock: { increment: item.quantity } },
+          });
+        }
+      }
+    });
+
+    this.productCatalogService?.invalidateCatalogCache();
+    this.logger.log(`[STOCK_RELEASED] reason=${reason} items=${normalized.length}`);
   }
 
   async updateProductStock(
     productId: string,
     quantityDelta: number,
-    reason: string,
+    _reason: string,
   ): Promise<void> {
-    await this.prisma.product.update({
-      where: { id: productId },
-      data: {
-        stock: {
-          increment: quantityDelta,
+    if (quantityDelta < 0) {
+      const absQty = Math.abs(quantityDelta);
+      await this.prisma.product.updateMany({
+        where: { id: productId, stock: { gte: absQty } },
+        data: { stock: { decrement: absQty } },
+      });
+    } else if (quantityDelta > 0) {
+      await this.prisma.product.update({
+        where: { id: productId },
+        data: {
+          stock: {
+            increment: quantityDelta,
+          },
         },
-      },
-    });
+      });
+    }
+    this.productCatalogService?.invalidateCatalogCache();
   }
 
   async countProductsByVendor(vendorId: string): Promise<number> {
     return this.prisma.product.count({
-      where: { shopId: vendorId },
+      where: { shopId: vendorId, deletedAt: null },
     });
   }
 
@@ -82,16 +280,21 @@ export class ProductContractImpl implements IProductContract {
     };
 
     if (categoryId) {
-      const categories = await this.prisma.category.findMany({
-        where: {
-          OR: [{ id: categoryId }, { parentId: categoryId }],
-        },
+      const level2 = await this.prisma.category.findMany({
+        where: { parentId: categoryId },
         select: { id: true },
       });
-      const categoryIds = categories.map((c) => c.id);
-      if (!categoryIds.includes(categoryId)) {
-        categoryIds.push(categoryId);
-      }
+      const level2Ids = level2.map((c) => c.id);
+      const level3 =
+        level2Ids.length > 0
+          ? await this.prisma.category.findMany({
+              where: { parentId: { in: level2Ids } },
+              select: { id: true },
+            })
+          : [];
+      const categoryIds = Array.from(
+        new Set([categoryId, ...level2Ids, ...level3.map((c) => c.id)]),
+      );
       where.categoryId = { in: categoryIds };
     }
 

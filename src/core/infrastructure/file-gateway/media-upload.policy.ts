@@ -15,13 +15,17 @@ export interface MediaUploadPolicy {
   readonly maxDimensionPx?: number;
   readonly isSensitivePii?: boolean;
   readonly blockPlatformStaff?: boolean;
-  readonly tokenEnvKey: 'USER_FILE_GATEWAY_TOKEN' | 'VENDOR_FILE_GATEWAY_TOKEN';
+  readonly tokenEnvKey:
+    | 'USER_FILE_GATEWAY_TOKEN'
+    | 'VENDOR_FILE_GATEWAY_TOKEN'
+    | 'PRODUCT_FILE_GATEWAY_TOKEN';
   readonly resolveFolder: (userId: string) => string;
 }
 
 const MB = 1024 * 1024;
 const DEFAULT_MAX_DIMENSION = 4096;
 const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+const CATALOG_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'] as const;
 const KYC_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] as const;
 
 export const MEDIA_UPLOAD_POLICIES: Record<MediaUploadContext, MediaUploadPolicy> = {
@@ -114,6 +118,33 @@ export const VENDOR_SHOP_MEDIA_POLICIES: Record<
     maxFileSizeBytes: 5 * MB,
     maxDimensionPx: DEFAULT_MAX_DIMENSION,
     tokenEnvKey: 'VENDOR_FILE_GATEWAY_TOKEN',
+  },
+};
+
+export const PRODUCT_CATALOG_MEDIA_POLICIES: Record<
+  'productImage' | 'bannerDesktop' | 'bannerMobile',
+  Omit<MediaUploadPolicy, 'resolveFolder'>
+> = {
+  productImage: {
+    context: 'product-catalog-image',
+    allowedMimeTypes: CATALOG_IMAGE_MIME_TYPES,
+    maxFileSizeBytes: 5 * MB,
+    maxDimensionPx: DEFAULT_MAX_DIMENSION,
+    tokenEnvKey: 'PRODUCT_FILE_GATEWAY_TOKEN',
+  },
+  bannerDesktop: {
+    context: 'promo-banner-desktop',
+    allowedMimeTypes: CATALOG_IMAGE_MIME_TYPES,
+    maxFileSizeBytes: 5 * MB,
+    maxDimensionPx: DEFAULT_MAX_DIMENSION,
+    tokenEnvKey: 'PRODUCT_FILE_GATEWAY_TOKEN',
+  },
+  bannerMobile: {
+    context: 'promo-banner-mobile',
+    allowedMimeTypes: CATALOG_IMAGE_MIME_TYPES,
+    maxFileSizeBytes: 5 * MB,
+    maxDimensionPx: DEFAULT_MAX_DIMENSION,
+    tokenEnvKey: 'PRODUCT_FILE_GATEWAY_TOKEN',
   },
 };
 

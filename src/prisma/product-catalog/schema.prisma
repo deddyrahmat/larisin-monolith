@@ -65,7 +65,7 @@ model Product {
   // tsvector untuk FTS (diisi otomatis via DB trigger)
   searchVector    Unsupported("tsvector")? @map("search_vector")
 
-  category        Category       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  category        Category       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   images          ProductImage[]
   variants        ProductVariant[]
   variantTypes    Json?          // Definisi dinamis tipe varian (misal: [{ name: "RAM", options: ["16GB", "32GB"] }])

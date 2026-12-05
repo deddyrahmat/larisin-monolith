@@ -21,7 +21,7 @@ export class CategoriesController {
 
   @Post()
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'category:manage' })
+  @RequirePermissions({ action: 'category:manage', isGlobalOnly: true })
   async create(@Body() createCategoryDto: CreateCategoryDto) {
     return this.categoriesService.create(createCategoryDto);
   }
@@ -44,7 +44,7 @@ export class CategoriesController {
 
   @Patch(':id')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'category:manage' })
+  @RequirePermissions({ action: 'category:manage', isGlobalOnly: true })
   async update(
     @Param('id') id: string,
     @Body() updateCategoryDto: UpdateCategoryDto,
@@ -54,7 +54,7 @@ export class CategoriesController {
 
   @Delete(':id')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'category:manage' })
+  @RequirePermissions({ action: 'category:manage', isGlobalOnly: true })
   async remove(@Param('id') id: string) {
     return this.categoriesService.remove(id);
   }

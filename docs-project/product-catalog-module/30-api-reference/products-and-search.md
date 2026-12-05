@@ -70,11 +70,11 @@ Seluruh field bersifat `@IsOptional()`. Memiliki aturan validasi identik dengan 
 | `shopId` | `string` | Hanya dipakai untuk resolusi `vendorId` di controller, tidak mengubah kolom `product.shopId` |
 | `categoryId` | `string` | **Divalidasi di DTO tetapi DIABAIKAN oleh service** (lihat Implementation Note di bawah) |
 
-### `SortOption` Enum (11 Nilai)
+### `SortOption` Enum (12 Nilai)
 
 | Nilai Enum | Order Prisma (`orderBy`) | Keterangan |
 | --- | --- | --- |
-| `latest` | `{ createdAt: 'desc' }` | Default listing |
+| `latest` | `{ createdAt: 'desc' }` | Produk terbaru (default global bila `sort`, `sortBy`, dan `productType` kosong) |
 | `oldest` | `{ createdAt: 'asc' }` | Produk paling lama |
 | `price_asc` | `{ price: 'asc' }` | Harga termurah |
 | `price_desc` | `{ price: 'desc' }` | Harga termahal |
@@ -85,6 +85,7 @@ Seluruh field bersifat `@IsOptional()`. Memiliki aturan validasi identik dengan 
 | `popular` | `{ totalSold: 'desc' }` | Terlaris berdasarkan `totalSold` |
 | `rating` | `{ ratingScore: 'desc' }` | Rating terbaik berdasarkan Bayesian `ratingScore` |
 | `discount_desc` | `{ discountPercent: 'desc' }` | Diskon terbesar (mengaktifkan `isFlashSale: true` bila `discountPercent > 0`) |
+| `discount_asc` | `{ discountPercent: 'asc' }` | Diskon terendah (digunakan di Seller Centre, Admin, & Storefront) |
 
 ### `FindProductsDto` (Query Parameters `GET /api/v1/products`)
 
@@ -467,12 +468,11 @@ curl -X GET "http://localhost:8010/api/v1/admin/products/discounts?page=1&limit=
 }
 ```
 
-> [!WARNING] Implementation Note
-> Endpoint `/api/v1/admin/products/discounts` (`product-catalog.service.ts` baris 866–907) memiliki 4 anomali kontrak yang perlu diwaspadai klien:
-> 1. **Tidak memfilter `deletedAt: null`**: `where` hanya berisi `{ discountPercent: { gt: 0 }, isActive: true }`. Meskipun `remove()` men-set `isActive: false`, inkonsistensi data lama yang `isActive: true` + `deletedAt != null` tetap bisa muncul.
-> 2. **Bentuk respons non-standar (`data.items` + raw Prisma model)**: Tidak mengembalikan `{ data, meta }` dan **tidak melewati** `toPublicProduct()`. Akibatnya, `ResponseInterceptor` membungkus `{ items, total, page, limit, totalPages }` ke dalam `data`, dan field `basePrice`, `finalPrice`, `imageUrl`, `badges`, maupun `category` tidak tersedia.
-> 3. **Paginasi tidak di-clamp (`+page`, `+limit`)**: Nilai `limit=100000` tidak dibatasi; nilai non-numerik (`limit=abc`) atau `page=0` menyebabkan `skip`/`take` negatif atau `NaN` → **HTTP `500`**.
-> 4. **Akses lintas-role**: Pastikan peran yang memanggil benar-benar memiliki izin global `product:read_all`.
+> [!NOTE] Status Pembaruan (2026-12-05 — `SYNC-06`)
+> Endpoint `/api/v1/admin/products/discounts` kini telah distandardisasi penuh sesuai kontrak `ResponseInterceptor` & `MappedProduct`:
+> 1. **Filter Soft-Delete & Relasi Kategori**: Menyertakan `deletedAt: null` dan `include: { images: true, variants: true, category: true }`.
+> 2. **Standardized Envelope & Presenter**: Setiap item dipetakan via `toPublicProduct(item, { isFlashSale: true })` dan dikembalikan sebagai `{ data: MappedProduct[], meta: { total, page, limit, totalPages } }` sehingga kompatibel langsung dengan `extractList()` di `remote-admin`.
+> 3. **Safe Pagination & Search Guard**: `page` (`1..10000`), `limit` (`1..100`, default `20`) diamankan oleh `parseSafePositiveInt()`, dan `search` dibatasi maks 100 karakter (`400 VALIDATION_ERROR`).
 
 ## Dokumen Terkait
 

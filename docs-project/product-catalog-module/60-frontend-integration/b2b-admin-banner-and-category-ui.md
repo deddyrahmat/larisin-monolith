@@ -42,11 +42,8 @@ Portal admin mengonsumsi endpoint pada `CategoriesController`:
 
 Halaman kurasi promo admin memanggil **`GET /api/v1/admin/products/discounts?page=1&limit=20&search=`** (membutuhkan permission **`product:read_all`**).
 
-> [!WARNING] Implementation Note
-> Dua *quirk* aktual pada `ProductCatalogService.getDiscountedProducts()` (`src/modules/product-catalog/service/product-catalog.service.ts` baris 866–907) wajib ditangani secara defensif di `remote-admin`:
->
-> 1. **Bentuk Payload Mentah (`items`, bukan `data` array langsung)**: Method mengembalikan `{ items, total, page, limit, totalPages }` yang dibungkus oleh `ResponseInterceptor` menjadi `{ success: true, data: { items: [...], total, page, limit, totalPages }, meta: { timestamp, path, requestId, durationMs } }`. Selain itu, item di dalam `items` **belum melalui `toPublicProduct()`** (masih raw Prisma `Product` dengan `images` & `variants`, tanpa `finalPrice` atau `imageUrl`). Hitung `finalPrice` di normalizer frontend!
-> 2. **Tanpa Filter `deletedAt: null`**: Query `where` hanya menyaring `{ discountPercent: { gt: 0 }, isActive: true }` tanpa `deletedAt: null`. Walaupun soft-delete normal juga mengatur `isActive: false`, frontend tetap disarankan menyaring `!item.deletedAt` secara defensif.
+> [!NOTE] Status Pembaruan (2026-12-05 — `SYNC-06`)
+> `ProductCatalogService.getDiscountedProducts()` telah distandardisasi penuh: menyaring `deletedAt: null`, menyertakan relasi `category`, memetakan item lewat `toPublicProduct()`, serta mengembalikan envelope standar `{ data: MappedProduct[], meta: { total, page, limit, totalPages } }` sehingga `DiscountsOverviewPage.tsx` dan `extractList()` langsung menampilkan data riil secara utuh.
 
 ---
 

@@ -60,12 +60,14 @@ FILE_GATEWAY_BASE_URL="http://127.0.0.1:8001/api/v1"
 PRODUCT_FILE_GATEWAY_TOKEN="replace-with-valid-product-gateway-token"
 ```
 
-> [!WARNING] Implementation Note
-> Perhatikan perilaku fallback di `src/core/infrastructure/file-gateway/file-gateway.module.ts` (baris 22–25): jika `PRODUCT_FILE_GATEWAY_TOKEN` tidak diset, `FileGatewayModule.register('PRODUCT_FILE_GATEWAY_TOKEN')` diam-diam akan mencoba `CHAT_FILE_GATEWAY_TOKEN`. Selalu isi `PRODUCT_FILE_GATEWAY_TOKEN` secara eksplisit dengan token khusus modul katalog agar isolasi token tetap terjaga.
+> [!NOTE] Isolasi Token File Gateway (`P1-6`)
+> `FileGatewayModule.register('PRODUCT_FILE_GATEWAY_TOKEN')` menerapkan *strict least-privilege token isolation* tanpa fallback lintas-modul dan akan melakukan *fail-fast* saat boot apabila `PRODUCT_FILE_GATEWAY_TOKEN` kosong. Pastikan variabel ini selalu terisi pada `.env` maupun environment staging/produksi.
 
 ## Langkah 2: Generate Prisma Client & Sinkronisasi Schema
 
-`ProductCatalogModule` menggunakan Prisma 7 dengan driver adapter `@prisma/adapter-pg` dan output client terpisah di `node_modules/@prisma/client-product-catalog`.
+`ProductCatalogModule` menggunakan **Prisma 7** dengan driver adapter `@prisma/adapter-pg`, output client terpisah di `node_modules/@prisma/client-product-catalog`, dan auto-resolver dinamis di `prisma.config.ts` (`src/core/database/prisma-config.resolver.ts`).
+
+`prisma.config.ts` secara otomatis membaca argumen `--schema=src/prisma/<modul>/schema.prisma` dan mengambil URL database yang sesuai dari `process.env` terlebih dahulu (standar production 12-Factor) lalu fallback ke `.env` lokal — sehingga Anda **tidak perlu lagi menyetel `PRISMA_DB_URL` secara manual** (tetap didukung sebagai override eksplisit bila diperlukan).
 
 ### Bash (Linux / macOS / Git Bash)
 
@@ -73,12 +75,13 @@ PRODUCT_FILE_GATEWAY_TOKEN="replace-with-valid-product-gateway-token"
 # 1. Generate seluruh Prisma Client (termasuk @prisma/client-product-catalog)
 pnpm run prisma:generate
 
-# 2. Push schema (direkomendasikan: dorong seluruh 9 schema monolith dari .env)
-node scripts/push-schemas.mjs
+# 2. Push schema khusus product-catalog (otomatis membaca PRODUCT_DATABASE_URL)
+pnpm exec prisma db push --schema=src/prisma/product-catalog/schema.prisma
 
-# Atau khusus schema product-catalog saja (prisma.config.ts membaca PRISMA_DB_URL):
-PRISMA_DB_URL="postgresql://postgres:postgres@localhost:5433/larisin_products?schema=public" \
-  pnpm exec prisma db push --schema=src/prisma/product-catalog/schema.prisma
+# Atau dorong seluruh skema monolith di local dev (auto-discover semua modul di src/prisma/):
+node scripts/push-schemas.mjs
+# Filter 1 modul via helper:
+node scripts/push-schemas.mjs --only=product-catalog
 ```
 
 ### Windows PowerShell
@@ -87,12 +90,11 @@ PRISMA_DB_URL="postgresql://postgres:postgres@localhost:5433/larisin_products?sc
 # 1. Generate seluruh Prisma Client
 pnpm run prisma:generate
 
-# 2. Push schema (seluruh 9 schema monolith dari .env)
-node scripts/push-schemas.mjs
+# 2. Push schema khusus product-catalog (otomatis membaca PRODUCT_DATABASE_URL)
+npx.cmd prisma db push --schema=src/prisma/product-catalog/schema.prisma
 
-# Atau khusus schema product-catalog saja:
-$env:PRISMA_DB_URL="postgresql://postgres:postgres@localhost:5433/larisin_products?schema=public"
-pnpm exec prisma db push --schema=src/prisma/product-catalog/schema.prisma
+# Atau dorong seluruh skema monolith di local dev:
+node scripts/push-schemas.mjs
 ```
 
 ## Langkah 3: Menjalankan Seed Katalog (`scripts/seed/seed-product.ts`)

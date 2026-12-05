@@ -181,7 +181,7 @@ export class BannersService {
         where: { id },
         data: { clickCount: { increment: 1 } },
       });
-    } catch (error) {
+    } catch {
       // Ignore error if banner not found
     }
   }
@@ -240,9 +240,20 @@ export class BannersService {
         }
       }
 
-      createBannerDto.sequence = sequence;
+      // P1-2: Explicit column allow-list mapping (never spread raw DTO into Prisma)
+      const createData: Prisma.BannerCreateInput = {
+        title: createBannerDto.title,
+        imageUrl: createBannerDto.imageUrl,
+        mobileImageUrl: createBannerDto.mobileImageUrl,
+        clickUrl: createBannerDto.clickUrl,
+        status: targetStatus,
+        sequence,
+        ...(createBannerDto.startDate ? { startDate: new Date(createBannerDto.startDate) } : {}),
+        ...(createBannerDto.endDate ? { endDate: new Date(createBannerDto.endDate) } : {}),
+      };
+
       return tx.banner.create({
-        data: createBannerDto,
+        data: createData,
       });
     });
 
@@ -377,13 +388,27 @@ export class BannersService {
         }
       }
 
-      if (updateBannerDto.sequence !== undefined) {
-        updateBannerDto.sequence = targetSequence;
-      }
+      // P1-2: Explicit column allow-list mapping (never spread raw DTO into Prisma)
+      const updateData: Prisma.BannerUpdateInput = {
+        ...(updateBannerDto.title !== undefined && { title: updateBannerDto.title }),
+        ...(updateBannerDto.imageUrl !== undefined && { imageUrl: updateBannerDto.imageUrl }),
+        ...(updateBannerDto.mobileImageUrl !== undefined && {
+          mobileImageUrl: updateBannerDto.mobileImageUrl,
+        }),
+        ...(updateBannerDto.clickUrl !== undefined && { clickUrl: updateBannerDto.clickUrl }),
+        ...(updateBannerDto.status !== undefined && { status: updateBannerDto.status }),
+        ...(updateBannerDto.sequence !== undefined && { sequence: targetSequence }),
+        ...(updateBannerDto.startDate !== undefined && {
+          startDate: updateBannerDto.startDate ? new Date(updateBannerDto.startDate) : null,
+        }),
+        ...(updateBannerDto.endDate !== undefined && {
+          endDate: updateBannerDto.endDate ? new Date(updateBannerDto.endDate) : null,
+        }),
+      };
 
       return tx.banner.update({
         where: { id },
-        data: updateBannerDto,
+        data: updateData,
       });
     });
 

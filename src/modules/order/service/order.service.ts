@@ -129,44 +129,70 @@ export class OrderService {
     const taxAmount = subtotal * 0.1;
     const totalAmount = subtotal + shippingCost + taxAmount;
 
-    // Buat order (legacy Order model)
-    const order = await this.prisma.order.create({
-      data: {
-        userId,
-        customerName: userData.name,
-        customerEmail: userData.email,
-        shippingAddressId: addressData.id,
-        shippingAddressStreet: addressData.street,
-        shippingAddressCity: addressData.city,
-        shippingAddressProvince: addressData.province,
-        shippingAddressPostalCode: addressData.postalCode,
-        shippingAddressPhone: addressData.phoneNumber,
-        shippingCost,
-        shippingCourier: createOrderDto.shippingCourier,
-        shippingEstimate,
-        subtotal,
-        taxAmount,
-        totalAmount,
-        status: 'PENDING',
-        paymentStatus: 'UNPAID',
-      },
-    });
-
-    // Buat order items
-    const orderItems = await Promise.all(
-      products.map((product) =>
-        this.prisma.orderItem.create({
-          data: {
-            orderId: order.id,
-            productId: product.id,
-            productName: product.name,
-            price: product.price,
-            quantity: product.cartQuantity,
-            subtotal: product.price * product.cartQuantity,
-          },
-        }),
-      ),
+    // P0-5: Synchronous atomic stock reservation (anti-TOCTOU / anti-overselling)
+    const reservationItems = products.map((product) => ({
+      productId: product.id,
+      quantity: product.cartQuantity,
+    }));
+    const reservation = await this.productContract.reserveStockAtomic(
+      reservationItems,
+      'checkout_legacy_order',
     );
+    if (!reservation.reserved) {
+      throw new ConflictAppException(
+        'Stok produk tidak mencukupi atau produk sedang tidak tersedia.',
+        ErrorCode.UNPROCESSABLE_ENTITY,
+        reservation.failedItem,
+      );
+    }
+
+    // Buat order (legacy Order model) dengan kompensasi rollback stok bila gagal
+    let order: any;
+    let orderItems: any[];
+    try {
+      order = await this.prisma.order.create({
+        data: {
+          userId,
+          customerName: userData.name,
+          customerEmail: userData.email,
+          shippingAddressId: addressData.id,
+          shippingAddressStreet: addressData.street,
+          shippingAddressCity: addressData.city,
+          shippingAddressProvince: addressData.province,
+          shippingAddressPostalCode: addressData.postalCode,
+          shippingAddressPhone: addressData.phoneNumber,
+          shippingCost,
+          shippingCourier: createOrderDto.shippingCourier,
+          shippingEstimate,
+          subtotal,
+          taxAmount,
+          totalAmount,
+          status: 'PENDING',
+          paymentStatus: 'UNPAID',
+        },
+      });
+
+      // Buat order items
+      orderItems = await Promise.all(
+        products.map((product) =>
+          this.prisma.orderItem.create({
+            data: {
+              orderId: order.id,
+              productId: product.id,
+              productName: product.name,
+              price: product.price,
+              quantity: product.cartQuantity,
+              subtotal: product.price * product.cartQuantity,
+            },
+          }),
+        ),
+      );
+    } catch (orderErr) {
+      await this.productContract
+        .releaseStockAtomic(reservationItems, 'checkout_legacy_order_rollback')
+        .catch(() => undefined);
+      throw orderErr;
+    }
 
     // Kosongkan keranjang setelah order berhasil dibuat
     await this.cartService.clearCart(userId);

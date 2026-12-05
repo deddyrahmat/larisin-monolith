@@ -25,7 +25,12 @@ import {
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard.js';
 import { PermissionsGuard } from '../../../core/guards/permissions.guard.js';
 import { RequirePermissions } from '../../../core/guards/require-permissions.decorator.js';
+import { CurrentActor } from '../../../core/decorators/current-actor.decorator.js';
+import type { ActorContext } from '../../../core/decorators/current-actor.decorator.js';
 import { FileUploaderService } from '../../../core/infrastructure/file-gateway/file-uploader.service.js';
+import { MediaUploadRateLimiter } from '../../../core/infrastructure/file-gateway/media-upload-rate-limiter.service.js';
+import { PRODUCT_CATALOG_MEDIA_POLICIES } from '../../../core/infrastructure/file-gateway/media-upload.policy.js';
+import { parseSafePositiveInt } from '../domain/catalog-query.policy.js';
 
 @Controller()
 export class BannersController {
@@ -34,6 +39,7 @@ export class BannersController {
   constructor(
     private readonly bannersService: BannersService,
     private readonly uploaderService: FileUploaderService,
+    private readonly uploadRateLimiter: MediaUploadRateLimiter,
   ) {}
 
   // --- Public Endpoints (Standard 2026: /api/v1/banners) ---
@@ -63,19 +69,27 @@ export class BannersController {
    */
   @Post(['admin/banners/media', 'api/admin/banners/media'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:manage' })
+  @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async uploadMedia(
     @Req() req: any,
+    @CurrentActor() actor: ActorContext,
     @Query('target') target?: string,
   ) {
+    await this.uploadRateLimiter.enforce(actor.userId);
     const normalizedTarget = target === 'mobile' ? 'mobile' : 'desktop';
     const folder = `banners/${normalizedTarget}`;
-    const result = await this.uploaderService.uploadImageFromRequest(req, folder, {
-      allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
-      maxFileSizeBytes: 5 * 1024 * 1024,
-    });
+    const policy =
+      normalizedTarget === 'mobile'
+        ? PRODUCT_CATALOG_MEDIA_POLICIES.bannerMobile
+        : PRODUCT_CATALOG_MEDIA_POLICIES.bannerDesktop;
+
+    const result = await this.uploaderService.uploadWithPolicy(
+      req,
+      folder,
+      policy,
+    );
     return {
-      ...result.data,
+      ...result,
       target: normalizedTarget,
       recommendedAspectRatio: normalizedTarget === 'mobile' ? '2:1' : '16:6',
     };
@@ -87,7 +101,7 @@ export class BannersController {
    */
   @Post(['admin/banners', 'api/admin/banners'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:manage' })
+  @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async create(
     @Body() createBannerDto: CreateBannerDto,
   ) {
@@ -100,28 +114,28 @@ export class BannersController {
 
   @Get(['admin/banners/next-sequence', 'api/admin/banners/next-sequence'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:read' })
+  @RequirePermissions({ action: 'promotion:read', isGlobalOnly: true })
   async getNextSequence() {
     return this.bannersService.getNextSequence();
   }
 
   @Get(['admin/banners', 'api/admin/banners'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:read' })
+  @RequirePermissions({ action: 'promotion:read', isGlobalOnly: true })
   async findAll(
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('status') status?: string,
     @Query('search') search?: string,
   ) {
-    const pageNumber = page ? parseInt(page, 10) : 1;
-    const limitNumber = limit ? parseInt(limit, 10) : 10;
+    const pageNumber = parseSafePositiveInt(page, 1, 10_000);
+    const limitNumber = parseSafePositiveInt(limit, 10, 100);
     return this.bannersService.findAll(pageNumber, limitNumber, status, search);
   }
 
   @Put(['admin/banners/:id', 'api/admin/banners/:id'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:manage' })
+  @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async updatePut(
     @Param('id') id: string,
     @Body() updateBannerDto: UpdateBannerDto,
@@ -135,7 +149,7 @@ export class BannersController {
 
   @Patch(['admin/banners/:id/sequence', 'api/admin/banners/:id/sequence'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:manage' })
+  @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async reorderSequence(
     @Param('id') id: string,
     @Body() reorderDto: ReorderBannerSequenceDto,
@@ -146,7 +160,7 @@ export class BannersController {
 
   @Patch(['admin/banners/:id', 'api/admin/banners/:id'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:manage' })
+  @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async update(
     @Param('id') id: string,
     @Body() updateBannerDto: UpdateBannerDto,
@@ -160,7 +174,7 @@ export class BannersController {
 
   @Delete(['admin/banners/:id', 'api/admin/banners/:id'])
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions({ action: 'promotion:manage' })
+  @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async remove(@Param('id') id: string) {
     return this.bannersService.remove(id);
   }

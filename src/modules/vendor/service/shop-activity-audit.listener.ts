@@ -20,12 +20,17 @@ export class ShopActivityAuditListener {
         targetType,
         targetId,
         targetLabel,
+        targetName,
         changes,
+        diff,
       } = payload;
 
       if (!shopId) {
         return;
       }
+
+      const resolvedTargetLabel = targetLabel || targetName || null;
+      const resolvedChanges = changes ?? diff ?? undefined;
 
       await this.prisma.shopActivityLog.create({
         data: {
@@ -38,8 +43,8 @@ export class ShopActivityAuditListener {
           action,
           targetType: targetType || null,
           targetId: targetId || null,
-          targetLabel: targetLabel || null,
-          changes: changes ? (changes as any) : undefined,
+          targetLabel: resolvedTargetLabel,
+          changes: resolvedChanges ? (resolvedChanges as any) : undefined,
           ipAddress: actor.ipAddress || null,
           userAgent: actor.userAgent || null,
           traceId: actor.traceId || null,

@@ -4,29 +4,40 @@ import {
   IsEnum,
   IsInt,
   IsDateString,
+  Matches,
+  MaxLength,
+  Min,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { BannerStatus } from '@prisma/client-product-catalog';
+import { IsSafeStorageUrl } from '../../../core/validators/safe-storage-url.validator.js';
+import { SAFE_BANNER_CLICK_URL_REGEX } from '../domain/catalog-query.policy.js';
 
 export class CreateBannerDto {
   @IsString()
+  @MaxLength(200)
   title!: string;
 
-  @IsOptional()
   @IsString()
-  description?: string;
-
-  @IsString()
+  @IsSafeStorageUrl()
   imageUrl!: string;
 
   @IsOptional()
   @IsString()
+  @IsSafeStorageUrl()
   mobileImageUrl?: string;
 
   @IsString()
+  @MaxLength(500)
+  @Matches(SAFE_BANNER_CLICK_URL_REGEX, {
+    message: 'URL tujuan harus berupa path internal (/...) atau URL https:// yang valid',
+  })
   clickUrl!: string;
 
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
+  @Min(0)
   sequence?: number;
 
   @IsOptional()

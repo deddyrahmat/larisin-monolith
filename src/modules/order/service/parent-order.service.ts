@@ -15,7 +15,12 @@ import { OrderPrismaService } from '../repository/order-prisma.service.js';
 import { VENDOR_CONTRACT } from '../../vendor/contract/vendor.contract.js';
 import type { IVendorContract } from '../../vendor/contract/vendor.contract.js';
 import { PRODUCT_CONTRACT } from '../../product-catalog/contract/product.contract.js';
-import type { IProductContract } from '../../product-catalog/contract/product.contract.js';
+import type {
+  IProductContract,
+  StockReservationItem,
+} from '../../product-catalog/contract/product.contract.js';
+import { ConflictAppException } from '../../../core/exceptions/app.exception.js';
+import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { USER_CONTRACT } from '../../user/contract/user.contract.js';
 import type { IUserContract } from '../../user/contract/user.contract.js';
 import { PAYMENT_CONTRACT } from '../../payment/contract/payment.contract.js';
@@ -698,88 +703,133 @@ export class ParentOrderService {
       calculatedTotalAmount.minus(discountAmount),
     );
 
+    // P0-5: Synchronous atomic stock reservation BEFORE persisting orders (anti-overselling / anti-TOCTOU)
+    const stockReservationItems: StockReservationItem[] = (
+      createParentOrderDto.items || []
+    ).map((item) => ({
+      productId: item.productId,
+      ...(item.variantId ? { variantId: item.variantId } : {}),
+      quantity: item.quantity,
+    }));
+
+    const reservation = await this.productContract.reserveStockAtomic(
+      stockReservationItems,
+      'checkout_parent_order',
+    );
+    if (!reservation.reserved) {
+      const failedProd = reservation.failedItem
+        ? productMap.get(reservation.failedItem.productId)
+        : undefined;
+      const productLabel = failedProd?.name
+        ? `"${failedProd.name}"`
+        : 'yang dipilih';
+      const userMessage =
+        reservation.failedItem?.reason === 'PRODUCT_UNAVAILABLE'
+          ? `Produk ${productLabel} sudah tidak tersedia atau dinonaktifkan.`
+          : `Stok produk ${productLabel} tidak mencukupi untuk jumlah pesanan Anda.`;
+      throw new ConflictAppException(
+        userMessage,
+        ErrorCode.UNPROCESSABLE_ENTITY,
+        reservation.failedItem,
+      );
+    }
+
     // Eksekusi atomik database transaction untuk ParentOrder, SubOrders, Items, dan Voucher
-    const parentOrder = await this.prisma.$transaction(async (tx) => {
-      if (userVoucherToMark) {
-        // [Zero-Trust Security] Anti-Double-Spending: pastikan voucher belum pernah digunakan
-        const updatedVoucher = await tx.userVoucher.updateMany({
-          where: { id: userVoucherToMark, isUsed: false },
-          data: { isUsed: true },
-        });
-        if (updatedVoucher.count === 0) {
-          throw new BadRequestException(
-            'Voucher ini sudah digunakan atau tidak valid pada transaksi lain.',
-          );
+    // Saga Compensating Rollback: kembalikan stok jika transaksi order gagal
+    let parentOrder: Awaited<ReturnType<OrderPrismaService['parentOrder']['create']>>;
+    try {
+      parentOrder = await this.prisma.$transaction(async (tx) => {
+        if (userVoucherToMark) {
+          // [Zero-Trust Security] Anti-Double-Spending: pastikan voucher belum pernah digunakan
+          const updatedVoucher = await tx.userVoucher.updateMany({
+            where: { id: userVoucherToMark, isUsed: false },
+            data: { isUsed: true },
+          });
+          if (updatedVoucher.count === 0) {
+            throw new BadRequestException(
+              'Voucher ini sudah digunakan atau tidak valid pada transaksi lain.',
+            );
+          }
         }
-      }
 
-      const createdParent = await tx.parentOrder.create({
-        data: {
-          userId: createParentOrderDto.userId || 'anonymous',
-          customerName: createParentOrderDto.customerName,
-          customerEmail: createParentOrderDto.customerEmail,
-          shippingAddressId: createParentOrderDto.shippingAddressId,
-          shippingAddressStreet: createParentOrderDto.shippingAddressStreet,
-          shippingAddressCity: createParentOrderDto.shippingAddressCity,
-          shippingAddressProvince: createParentOrderDto.shippingAddressProvince,
-          shippingAddressPostalCode:
-            createParentOrderDto.shippingAddressPostalCode,
-          shippingAddressPhone: createParentOrderDto.shippingAddressPhone,
-          subtotal,
-          totalShippingCost,
-          totalAdminFee,
-          discountAmount,
-          voucherId,
-          totalAmount,
-          status: 'PENDING',
-          paymentStatus: 'UNPAID',
-        },
-      });
-
-      for (const [shopId, items] of itemsByShop.entries()) {
-        const shopTotal = shopTotals.get(shopId)!;
-        const shippingSelection = selectedShippingList.find(
-          (s) => s.shopId === shopId,
-        );
-
-        await tx.subOrder.create({
+        const createdParent = await tx.parentOrder.create({
           data: {
-            parentOrderId: createdParent.id,
-            shopId,
-            userId: createParentOrderDto.userId!,
-            subtotal: shopTotal.subtotal,
-            shippingCost: shopTotal.shippingCost,
-            adminFeePercent: dynamicAdminFeePercent,
-            adminFeeAmount: shopTotal.adminFee,
-            totalAmount: shopTotal.subtotal.plus(shopTotal.shippingCost),
-            courierName: shippingSelection?.courierName,
-            shippingEstimate: shippingSelection?.estimate,
+            userId: createParentOrderDto.userId || 'anonymous',
+            customerName: createParentOrderDto.customerName,
+            customerEmail: createParentOrderDto.customerEmail,
+            shippingAddressId: createParentOrderDto.shippingAddressId,
+            shippingAddressStreet: createParentOrderDto.shippingAddressStreet,
+            shippingAddressCity: createParentOrderDto.shippingAddressCity,
+            shippingAddressProvince: createParentOrderDto.shippingAddressProvince,
+            shippingAddressPostalCode:
+              createParentOrderDto.shippingAddressPostalCode,
+            shippingAddressPhone: createParentOrderDto.shippingAddressPhone,
+            subtotal,
+            totalShippingCost,
+            totalAdminFee,
+            discountAmount,
+            voucherId,
+            totalAmount,
             status: 'PENDING',
             paymentStatus: 'UNPAID',
-            items: {
-              create: items.map((item) => ({
-                productId: item.productId,
-                productName: item.productName,
-                productImage:
-                  (item as any).productImage || (item as any).imageUrl || null,
-                price: new Decimal(item.price),
-                quantity: item.quantity,
-                subtotal: new Decimal(item.price).times(item.quantity),
-              })),
-            },
           },
         });
-      }
 
-      return createdParent;
-    });
+        for (const [shopId, items] of itemsByShop.entries()) {
+          const shopTotal = shopTotals.get(shopId)!;
+          const shippingSelection = selectedShippingList.find(
+            (s) => s.shopId === shopId,
+          );
 
-    // 1. Publish event Kafka 'parent_order.created' untuk notifikasi Buyer
+          await tx.subOrder.create({
+            data: {
+              parentOrderId: createdParent.id,
+              shopId,
+              userId: createParentOrderDto.userId!,
+              subtotal: shopTotal.subtotal,
+              shippingCost: shopTotal.shippingCost,
+              adminFeePercent: dynamicAdminFeePercent,
+              adminFeeAmount: shopTotal.adminFee,
+              totalAmount: shopTotal.subtotal.plus(shopTotal.shippingCost),
+              courierName: shippingSelection?.courierName,
+              shippingEstimate: shippingSelection?.estimate,
+              status: 'PENDING',
+              paymentStatus: 'UNPAID',
+              items: {
+                create: items.map((item) => ({
+                  productId: item.productId,
+                  productName: item.productName,
+                  productImage:
+                    (item as any).productImage || (item as any).imageUrl || null,
+                  price: new Decimal(item.price),
+                  quantity: item.quantity,
+                  subtotal: new Decimal(item.price).times(item.quantity),
+                })),
+              },
+            },
+          });
+        }
+
+        return createdParent;
+      });
+    } catch (txError) {
+      await this.productContract
+        .releaseStockAtomic(stockReservationItems, 'checkout_parent_order_rollback')
+        .catch((releaseErr) => {
+          this.logger.error(
+            `[STOCK_ROLLBACK_FAILED] Failed to release reserved stock after order transaction error: ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`,
+          );
+        });
+      throw txError;
+    }
+
+    // 1. Publish event 'parent_order.created' untuk notifikasi Buyer (stockReserved: true mencegah double-decrement)
     try {
       const fullOrder = await this.getParentOrderById(parentOrder.id);
 
       this.eventEmitter.emit('parent_order.created', {
         parentOrderId: parentOrder.id,
+        stockReserved: true,
         userId: parentOrder.userId,
         customerName: createParentOrderDto.customerName,
         customerEmail: createParentOrderDto.customerEmail,

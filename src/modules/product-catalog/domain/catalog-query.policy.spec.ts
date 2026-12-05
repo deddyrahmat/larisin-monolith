@@ -1,0 +1,255 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { LruTtlCache } from './lru-ttl-cache.js';
+import {
+  SortOption,
+  buildCatalogCacheKey,
+  isAuthorizedShopCatalogReader,
+  isInvalidPriceRange,
+  parseSafePositiveInt,
+  resolveCatalogOrderBy,
+  resolveVendorTotalStrategy,
+} from './catalog-query.policy.js';
+
+void describe('Catalog Query Pure Domain Policy (SYNC-01 s/d SYNC-06)', () => {
+  void describe('SYNC-01 (CAT-04): isAuthorizedShopCatalogReader', () => {
+    void it('menolak guest / userContext kosong', () => {
+      assert.equal(isAuthorizedShopCatalogReader(undefined, 'shp_1'), false);
+      assert.equal(isAuthorizedShopCatalogReader({ id: 'u1' }, undefined), false);
+    });
+
+    void it('menolak CUSTOMER tanpa tenant_permissions walaupun targetShopId dikirim', () => {
+      assert.equal(
+        isAuthorizedShopCatalogReader(
+          { id: 'u_cust', role: 'CUSTOMER', tenant_permissions: {} },
+          'shp_target',
+        ),
+        false,
+      );
+    });
+
+    void it('menolak Platform Admin (Strict Portal Segregation: tenant_permissions kosong)', () => {
+      assert.equal(
+        isAuthorizedShopCatalogReader(
+          { id: 'u_admin', primaryRole: 'SUPER_ADMIN', tenant_permissions: {} },
+          'shp_target',
+        ),
+        false,
+      );
+    });
+
+    void it('menolak staf Keuangan Toko yang tidak memiliki izin katalog (Least Privilege)', () => {
+      assert.equal(
+        isAuthorizedShopCatalogReader(
+          {
+            id: 'u_finance',
+            primaryRole: 'VENDOR_STAFF',
+            tenant_permissions: {
+              shp_1: ['wallet:read', 'withdrawal:create', 'finance:read'],
+            },
+          },
+          'shp_1',
+        ),
+        false,
+      );
+    });
+
+    void it('mengizinkan Vendor Owner / Admin Toko / Gudang / CS dengan izin katalog untuk tokonya sendiri', () => {
+      const roles = [
+        ['product:read', 'product:create', 'product:update', 'product:delete', 'promotion:manage'],
+        ['product:read', 'product:update'],
+        ['product:read'],
+        ['shop:manage'],
+      ];
+
+      for (const perms of roles) {
+        assert.equal(
+          isAuthorizedShopCatalogReader(
+            {
+              id: 'u_vendor',
+              primaryRole: 'VENDOR_STAFF',
+              tenant_permissions: { shp_1: perms },
+            },
+            'shp_1',
+          ),
+          true,
+        );
+      }
+    });
+
+    void it('menolak vendor mengakses draft toko lain (isolasi lintas tenant)', () => {
+      assert.equal(
+        isAuthorizedShopCatalogReader(
+          {
+            id: 'u_vendor_a',
+            primaryRole: 'VENDOR_OWNER',
+            tenant_permissions: { shp_a: ['product:read', 'shop:manage'] },
+          },
+          'shp_b',
+        ),
+        false,
+      );
+    });
+  });
+
+  void describe('SYNC-02 (CAT-15): buildCatalogCacheKey & LruTtlCache', () => {
+    void it('menghasilkan cache key publik berbeda untuk minRating & slug', () => {
+      const base = buildCatalogCacheKey({ page: 1, limit: 20 }, false);
+      const rating4 = buildCatalogCacheKey({ page: 1, limit: 20, minRating: 4 }, false);
+      const rating5 = buildCatalogCacheKey({ page: 1, limit: 20, minRating: 5 }, false);
+      const withSlug = buildCatalogCacheKey({ page: 1, limit: 20, slug: 'laptop-x' }, false);
+
+      assert.notEqual(base, rating4);
+      assert.notEqual(rating4, rating5);
+      assert.notEqual(base, withSlug);
+    });
+
+    void it('menghasilkan cache key vendor berbeda untuk hasDiscount, minPrice, maxPrice, inStock, minRating, productType', () => {
+      const base = buildCatalogCacheKey({ shopId: 'shp_1', page: 1, limit: 10 }, true, 'shp_1');
+      const discountTrue = buildCatalogCacheKey(
+        { shopId: 'shp_1', page: 1, limit: 10, hasDiscount: true },
+        true,
+        'shp_1',
+      );
+      const discountFalse = buildCatalogCacheKey(
+        { shopId: 'shp_1', page: 1, limit: 10, hasDiscount: false },
+        true,
+        'shp_1',
+      );
+      const withPrice = buildCatalogCacheKey(
+        { shopId: 'shp_1', page: 1, limit: 10, minPrice: 100000, maxPrice: 500000 },
+        true,
+        'shp_1',
+      );
+      const withInStock = buildCatalogCacheKey(
+        { shopId: 'shp_1', page: 1, limit: 10, inStock: true },
+        true,
+        'shp_1',
+      );
+
+      assert.notEqual(base, discountTrue);
+      assert.notEqual(discountTrue, discountFalse);
+      assert.notEqual(base, withPrice);
+      assert.notEqual(base, withInStock);
+    });
+
+    void it('membedakan sortBy=price dari default sort (tidak tertimpa default latest)', () => {
+      const defaultKey = buildCatalogCacheKey({ page: 1, limit: 20 }, false);
+      const sortByPrice = buildCatalogCacheKey(
+        { page: 1, limit: 20, sortBy: 'price', sortOrder: 'asc' },
+        false,
+      );
+      assert.notEqual(defaultKey, sortByPrice);
+    });
+
+    void it('LruTtlCache hanya mengeviksi 1 entri tertua saat melebihi kapasitas (zero cache stampede)', () => {
+      let now = 1_000_000;
+      const cache = new LruTtlCache<string>(3, () => now);
+
+      cache.set('k1', 'v1', 30);
+      cache.set('k2', 'v2', 30);
+      cache.set('k3', 'v3', 30);
+      // Sentuh k1 agar menjadi most-recently-used; k2 sekarang paling lama
+      assert.equal(cache.get('k1'), 'v1');
+
+      cache.set('k4', 'v4', 30);
+
+      assert.equal(cache.size, 3);
+      assert.equal(cache.get('k2'), null); // evicted
+      assert.equal(cache.get('k1'), 'v1'); // retained
+      assert.equal(cache.get('k3'), 'v3'); // retained
+      assert.equal(cache.get('k4'), 'v4'); // newly added
+
+      // TTL expiration check
+      now += 31_000;
+      assert.equal(cache.get('k4'), null);
+    });
+  });
+
+  void describe('SYNC-04: resolveCatalogOrderBy (Prioritas 4 Tingkat)', () => {
+    void it('menggunakan urutan alami productType saat sort & sortBy tidak diisi', () => {
+      assert.deepEqual(resolveCatalogOrderBy({ productType: '_deals' }), {
+        discountPercent: 'desc',
+      });
+      assert.deepEqual(resolveCatalogOrderBy({ productType: '_featured_products' }), {
+        totalSold: 'desc',
+      });
+      assert.deepEqual(resolveCatalogOrderBy({ productType: '_trending_products' }), [
+        { ratingScore: 'desc' },
+        { totalSold: 'desc' },
+        { createdAt: 'desc' },
+      ]);
+      assert.deepEqual(resolveCatalogOrderBy({ productType: '_new_arrivals' }), {
+        createdAt: 'desc',
+      });
+    });
+
+    void it('memenangkan sort eksplisit di atas productType', () => {
+      assert.deepEqual(
+        resolveCatalogOrderBy({ productType: '_deals', sort: SortOption.PRICE_ASC }),
+        { price: 'asc' },
+      );
+      assert.deepEqual(
+        resolveCatalogOrderBy({ productType: '_deals', sort: SortOption.DISCOUNT_ASC }),
+        { discountPercent: 'asc' },
+      );
+    });
+
+    void it('memenangkan sortBy eksplisit di atas sort dan mendukung discountPercent', () => {
+      assert.deepEqual(
+        resolveCatalogOrderBy({
+          productType: '_deals',
+          sort: SortOption.PRICE_ASC,
+          sortBy: 'discountPercent',
+          sortOrder: 'desc',
+        }),
+        { discountPercent: 'desc' },
+      );
+    });
+
+    void it('fallback ke createdAt desc bila semua kosong', () => {
+      assert.deepEqual(resolveCatalogOrderBy({}), { createdAt: 'desc' });
+    });
+  });
+
+  void describe('SYNC-05: Validation Guards', () => {
+    void it('mendeteksi rentang harga minPrice > maxPrice', () => {
+      assert.equal(isInvalidPriceRange(500_000, 100_000), true);
+      assert.equal(isInvalidPriceRange(100_000, 100_000), false);
+      assert.equal(isInvalidPriceRange(100_000, 500_000), false);
+      assert.equal(isInvalidPriceRange(undefined, 500_000), false);
+    });
+
+    void it('parseSafePositiveInt melindungi NaN, negatif, nol, desimal, dan over-max', () => {
+      assert.equal(parseSafePositiveInt('abc', 10, 50), 10);
+      assert.equal(parseSafePositiveInt('-5', 10, 50), 10);
+      assert.equal(parseSafePositiveInt('0', 10, 50), 10);
+      assert.equal(parseSafePositiveInt('999', 10, 50), 50);
+      assert.equal(parseSafePositiveInt('12.9', 10, 50), 12);
+      assert.equal(parseSafePositiveInt(undefined, 8, 20), 8);
+    });
+  });
+
+  void describe('SYNC-06: resolveVendorTotalStrategy', () => {
+    void it('memakai EXACT_COUNT untuk hasDiscount=false dan kombinasi status + hasDiscount', () => {
+      assert.equal(resolveVendorTotalStrategy({ hasDiscount: false }), 'EXACT_COUNT');
+      assert.equal(
+        resolveVendorTotalStrategy({ status: 'ACTIVE', hasDiscount: true }),
+        'EXACT_COUNT',
+      );
+      assert.equal(
+        resolveVendorTotalStrategy({ isActive: true, productType: '_deals' }),
+        'EXACT_COUNT',
+      );
+      assert.equal(resolveVendorTotalStrategy({ minPrice: 50_000 }), 'EXACT_COUNT');
+    });
+
+    void it('menggunakan agregasi cepat untuk tab tunggal (ALL / ACTIVE / INACTIVE / PROMO)', () => {
+      assert.equal(resolveVendorTotalStrategy({}), 'STATUS_ALL');
+      assert.equal(resolveVendorTotalStrategy({ status: 'ACTIVE' }), 'STATUS_ACTIVE');
+      assert.equal(resolveVendorTotalStrategy({ status: 'INACTIVE' }), 'STATUS_INACTIVE');
+      assert.equal(resolveVendorTotalStrategy({ hasDiscount: true }), 'STATUS_PROMO');
+      assert.equal(resolveVendorTotalStrategy({ productType: '_deals' }), 'STATUS_PROMO');
+    });
+  });
+});

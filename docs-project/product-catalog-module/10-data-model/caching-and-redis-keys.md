@@ -26,16 +26,14 @@ Dokumen ini meluruskan mitos caching Redis di dokumentasi lama dan memaparkan ar
 
 | Cache Store | Lokasi | Kapasitas & Eviction | TTL Aktual | Konstruksi Key & Invalidasi |
 |---|---|---|---|---|
-| **`catalogCache`** | `ProductCatalogService` (`Map<string, { data, expiresAt }>`) | Maks. **200 entri** (saat penuh memanggil `.clear()` menghapus seluruh cache sekaligus) | **30 detik** (publik) / **15 detik** (owner vendor) | **Public**: `cat:${page}:${limit}:${effectiveSortKey}:${productType}:${category}:${search}:${shopId}:${inStock}:${minPrice}:${maxPrice}:${hasDiscount}`<br/>**Vendor**: `vendor:${shopId}:${page}:${limit}:${effectiveSortKey}:${status}:${isActive}:${category}:${search}`<br/>Di-clear saat `create()`, `update()`, `remove()`. |
+| **`catalogCache`** | `ProductCatalogService` (`LruTtlCache` di `domain/lru-ttl-cache.ts`) | Maks. **200 entri** (eviksi LRU 1 entri tertua / expired tanpa `.clear()` massal) | **30 detik** (publik) / **15 detik** (owner vendor) | Dibangun via `buildCatalogCacheKey()` (13 field filter lengkap untuk `cat:*` & `vendor:*`). Di-invalidasi saat mutasi produk (`create`/`update`/`remove`) serta event `review.rating.updated`, `suborder.completed`, `parent_order.created`, `suborder.cancelled`, `category.created/updated/deleted`. |
 | **`cachedActiveBanners`** | `BannersService` (single slot object) | 1 slot (khusus query default banner aktif + terjadwal) | **60 detik** | Hanya dipakai bila tidak ada filter `search`/`status`/`page`/`limit`. Di-clear saat banner `create()`, `update()`, `remove()`. |
 | **PDP & Search & Categories** | `findBySlug`, `findOne`, `search`, `CategoriesService` | **Tidak di-cache** | — | Langsung menembak PostgreSQL `larisin_products` (`DB_POOL_MAX_PRODUCT_CATALOG=6`). |
 
-> [!WARNING] Implementation Note
-> 1. **Bug Cache Key Collision (P2)**:
->    - Key publik `catalogCache` **tidak menyertakan `minRating` dan `slug`**! Akibatnya, `GET /products?minRating=4` dapat mengembalikan hasil cache milik `GET /products` tanpa filter rating selama 30 detik.
->    - Key owner vendor **tidak menyertakan `minPrice`, `maxPrice`, `inStock`, `minRating`, `hasDiscount`, `slug`, dan `productType`**!
-> 2. **Cache Staleness dari Event & Kategori**: Baik `ProductEventListener` (saat `stock`, `totalSold`, atau `rating` berubah) maupun `CategoriesService` (saat kategori diubah/dihapus) **tidak memanggil `invalidateCatalogCache()`**, sehingga halaman daftar produk dapat menampilkan data basi hingga 30 detik.
-> 3. **Isolasi Multi-Replika**: Karena cache bersifat *process-local*, pada deployment >1 replika Node.js invalidasi di Replika A tidak menghapus cache di Replika B hingga TTL habis.
+> [!NOTE] Status Pembaruan (2026-12-05 — `SYNC-02`)
+> 1. **Cache Key Collision & Stampede Teratasi**: `buildCatalogCacheKey()` kini menyertakan seluruh 13 field filter pada mode publik maupun vendor (`minRating`, `slug`, `minPrice`, `maxPrice`, `inStock`, `hasDiscount`, `productType`, dll.), serta mengganti `.clear()` massal menjadi eviksi LRU (`LruTtlCache`).
+> 2. **Event-Driven Cache Invalidation Aktif**: `ProductEventListener` kini menginjeksi `ProductCatalogService` dan memanggil `invalidateCatalogCache()` secara otomatis saat rating, penjualan, stok, maupun kategori (`category.created/updated/deleted`) berubah.
+> 3. **Isolasi Multi-Replika**: Karena cache masih bersifat *process-local*, pada deployment >1 replika Node.js gunakan migrasi Redis pada Bagian 4 di bawah ini.
 
 ---
 

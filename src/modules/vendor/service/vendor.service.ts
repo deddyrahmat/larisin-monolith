@@ -507,12 +507,23 @@ export class VendorService implements OnModuleInit {
           actor,
           category: 'SHOP',
           action: 'SHOP_INFO_UPDATED',
+          targetType: 'SHOP',
           targetId: shopId,
-          targetName: updatedShop.name,
+          targetLabel: updatedShop.name,
           summary: `Memperbarui profil toko "${updatedShop.name}"`,
-          diff,
+          changes: diff,
         });
       }
+    }
+
+    // P2-7: Propagate updated shopName to ProductCatalogModule denormalized `products.shopName`
+    if (updatedShop.name && updatedShop.name !== shop.name) {
+      this.eventEmitter.emit('vendor.shop.updated', {
+        shopId,
+        shopName: updatedShop.name,
+        previousShopName: shop.name,
+        timestamp: new Date().toISOString(),
+      });
     }
 
     return updatedShop;

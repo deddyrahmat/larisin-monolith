@@ -16,6 +16,7 @@ import { VENDOR_CONTRACT } from '../../vendor/contract/vendor.contract.js';
 import type { IVendorContract } from '../../vendor/contract/vendor.contract.js';
 import {
   BadRequestAppException,
+  ConflictAppException,
   ForbiddenAppException,
   NotFoundAppException,
 } from '../../../core/exceptions/app.exception.js';
@@ -23,32 +24,50 @@ import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { toPublicProduct } from '../presenter/product.presenter.js';
 import type { ActorContext } from '../../../core/decorators/current-actor.decorator.js';
 import { ShopAuditPublisher } from '../../../core/audit/shop-audit.publisher.js';
+import { LruTtlCache } from '../domain/lru-ttl-cache.js';
+import {
+  CATALOG_CACHE_MAX_ENTRIES,
+  buildCatalogCacheKey,
+  computeVariantUpdatePlan,
+  isAuthorizedShopCatalogReader,
+  isInvalidPriceRange,
+  resolveCatalogOrderBy,
+  resolveVendorTotalStrategy,
+  type PublicReadUserContext,
+} from '../domain/catalog-query.policy.js';
+
+export interface CatalogListResponse {
+  data: any[];
+  meta: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+    statusCounts?: {
+      all: number;
+      active: number;
+      inactive: number;
+      promo: number;
+    };
+  };
+}
 
 @Injectable()
 export class ProductCatalogService {
   private readonly logger = new Logger(ProductCatalogService.name);
 
-  // In-Memory Catalog Cache (30s TTL, max 200 keys) for high-frequency public reads
-  private readonly catalogCache = new Map<string, { data: any; expiresAt: number }>();
+  // Bounded In-Memory LRU + TTL Catalog Cache (SYNC-02 / CAT-15):
+  // Evicts only the oldest/expired entry at capacity instead of `.clear()` stampede.
+  private readonly catalogCache = new LruTtlCache<CatalogListResponse>(
+    CATALOG_CACHE_MAX_ENTRIES,
+  );
 
-  private getCache(key: string): any | null {
-    const entry = this.catalogCache.get(key);
-    if (!entry) return null;
-    if (Date.now() > entry.expiresAt) {
-      this.catalogCache.delete(key);
-      return null;
-    }
-    return entry.data;
+  private getCache(key: string): CatalogListResponse | null {
+    return this.catalogCache.get(key);
   }
 
-  private setCache(key: string, data: any, ttlSeconds = 30): void {
-    if (this.catalogCache.size > 200) {
-      this.catalogCache.clear();
-    }
-    this.catalogCache.set(key, {
-      data,
-      expiresAt: Date.now() + ttlSeconds * 1000,
-    });
+  private setCache(key: string, data: CatalogListResponse, ttlSeconds = 30): void {
+    this.catalogCache.set(key, data, ttlSeconds);
   }
 
   public invalidateCatalogCache(): void {
@@ -64,7 +83,7 @@ export class ProductCatalogService {
 
   async countProductsByVendor(vendorId: string): Promise<number> {
     return this.prisma.product.count({
-      where: { shopId: vendorId },
+      where: { shopId: vendorId, deletedAt: null },
     });
   }
 
@@ -140,63 +159,75 @@ export class ProductCatalogService {
 
     const hasDiscount = (createProductDto.discountPercent || 0) > 0;
 
-    const product = await this.prisma.product.create({
-      data: {
-        name: createProductDto.name,
-        slug: createProductDto.slug,
-        description: createProductDto.description,
-        price: finalPrice,
-        stock: finalStock,
-        discountPercent: createProductDto.discountPercent || 0,
-        categoryId: createProductDto.categoryId,
-        shopId: createProductDto.shopId,
-        shopName: shop.name,
-        weight: createProductDto.weight || 300,
-        length: createProductDto.length,
-        width: createProductDto.width,
-        height: createProductDto.height,
-        variantTypes: createProductDto.variantTypes as any,
-        isActive:
-          createProductDto.isActive !== undefined
-            ? createProductDto.isActive
-            : createProductDto.status !== undefined
-              ? createProductDto.status.toUpperCase() === 'ACTIVE'
-              : true,
-        createdByUserId: actor?.userId,
-        createdByName: actor?.name || actor?.email,
-        updatedByUserId: actor?.userId,
-        updatedByName: actor?.name || actor?.email,
-        ...(hasDiscount
-          ? {
-              promoUpdatedByUserId: actor?.userId,
-              promoUpdatedByName: actor?.name || actor?.email,
-              promoUpdatedAt: new Date(),
-            }
-          : {}),
-        images: {
-          create: (createProductDto.images || []).map((url) => ({
-            url,
-            publicId: url,
-          })),
+    let product: any;
+    try {
+      product = await this.prisma.product.create({
+        data: {
+          name: createProductDto.name,
+          slug: createProductDto.slug,
+          description: createProductDto.description,
+          price: finalPrice,
+          stock: finalStock,
+          discountPercent: createProductDto.discountPercent || 0,
+          categoryId: createProductDto.categoryId,
+          shopId: createProductDto.shopId,
+          shopName: shop.name,
+          weight: createProductDto.weight ?? 300,
+          length: createProductDto.length,
+          width: createProductDto.width,
+          height: createProductDto.height,
+          variantTypes: createProductDto.variantTypes as any,
+          isActive:
+            createProductDto.isActive !== undefined
+              ? createProductDto.isActive
+              : createProductDto.status !== undefined
+                ? createProductDto.status.toUpperCase() === 'ACTIVE'
+                : true,
+          createdByUserId: actor?.userId,
+          createdByName: actor?.name || actor?.email,
+          updatedByUserId: actor?.userId,
+          updatedByName: actor?.name || actor?.email,
+          ...(hasDiscount
+            ? {
+                promoUpdatedByUserId: actor?.userId,
+                promoUpdatedByName: actor?.name || actor?.email,
+                promoUpdatedAt: new Date(),
+              }
+            : {}),
+          images: {
+            create: (createProductDto.images || []).map((url) => ({
+              url,
+              publicId: url,
+            })),
+          },
+          variants: {
+            create: (createProductDto.variants || []).map((v) => ({
+              name: v.name,
+              color: v.color,
+              size: v.size,
+              attributes: v.attributes,
+              priceOffset: v.priceOffset || 0,
+              stock: v.stock || 0,
+              sku: v.sku,
+            })),
+          },
         },
-        variants: {
-          create: (createProductDto.variants || []).map((v) => ({
-            name: v.name,
-            color: v.color,
-            size: v.size,
-            attributes: v.attributes,
-            priceOffset: v.priceOffset || 0,
-            stock: v.stock || 0,
-            sku: v.sku,
-          })),
+        include: {
+          images: true,
+          variants: true,
+          category: true,
         },
-      },
-      include: {
-        images: true,
-        variants: true,
-        category: true,
-      },
-    });
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictAppException(
+          'Slug produk sudah digunakan. Silakan gunakan nama atau slug yang berbeda.',
+          ErrorCode.CONFLICT,
+          { slug: createProductDto.slug },
+        );
+      }
+      throw error;
+    }
 
     this.eventEmitter.emit('product.created', { productId: product.id });
     this.invalidateCatalogCache();
@@ -207,14 +238,19 @@ export class ProductCatalogService {
         actor,
         category: 'PRODUCT',
         action: 'PRODUCT_CREATED',
+        targetType: 'PRODUCT',
         targetId: product.id,
-        targetName: product.name,
+        targetLabel: product.name,
         summary: `Menambahkan produk baru "${product.name}"`,
-        diff: {
-          name: { before: null, after: product.name },
-          price: { before: null, after: product.price },
-          stock: { before: null, after: product.stock },
-          discountPercent: { before: null, after: product.discountPercent },
+        changes: {
+          before: null,
+          after: {
+            name: product.name,
+            price: Number(product.price),
+            stock: product.stock,
+            categoryId: product.categoryId,
+            discountPercent: product.discountPercent,
+          },
         },
       });
 
@@ -224,11 +260,13 @@ export class ProductCatalogService {
           actor,
           category: 'PROMOTION',
           action: 'PROMO_DISCOUNT_SET',
+          targetType: 'PRODUCT',
           targetId: product.id,
-          targetName: product.name,
+          targetLabel: product.name,
           summary: `Mengatur diskon awal ${product.discountPercent}% untuk produk "${product.name}"`,
-          diff: {
-            discountPercent: { before: 0, after: product.discountPercent },
+          changes: {
+            before: { discountPercent: 0 },
+            after: { discountPercent: product.discountPercent },
           },
         });
       }
@@ -240,6 +278,8 @@ export class ProductCatalogService {
   private async resolveCategoryIds(identifier: string): Promise<string[]> {
     if (!identifier) return [];
     try {
+      // SYNC-03: Expand full 3-level category tree (Level 1 -> Level 2 -> Level 3)
+      // matching `CategoriesService.getTree()`.
       const cat = await this.prisma.category.findFirst({
         where: {
           OR: [
@@ -248,15 +288,26 @@ export class ProductCatalogService {
           ],
         },
         include: {
-          children: { select: { id: true } },
+          children: {
+            select: {
+              id: true,
+              children: {
+                select: { id: true },
+              },
+            },
+          },
         },
       });
 
       if (cat) {
-        if (cat.children && cat.children.length > 0) {
-          return [cat.id, ...cat.children.map((c) => c.id)];
+        const ids = new Set<string>([cat.id]);
+        for (const child of cat.children ?? []) {
+          ids.add(child.id);
+          for (const grandChild of child.children ?? []) {
+            ids.add(grandChild.id);
+          }
         }
-        return [cat.id];
+        return Array.from(ids);
       }
     } catch (err: any) {
       this.logger.warn('Error resolving category IDs:', err?.message || err);
@@ -264,32 +315,29 @@ export class ProductCatalogService {
     return [identifier];
   }
 
-  async findAll(filters: FindProductsDto, userContext?: any) {
+  async findAll(filters: FindProductsDto, userContext?: PublicReadUserContext) {
+    // SYNC-05: Fail fast on invalid price bounds before cache lookup or DB query
+    if (isInvalidPriceRange(filters.minPrice, filters.maxPrice)) {
+      throw new BadRequestAppException(
+        'Harga minimum tidak boleh lebih besar dari harga maksimum',
+        ErrorCode.VALIDATION_ERROR,
+        { minPrice: filters.minPrice, maxPrice: filters.maxPrice },
+      );
+    }
+
     const page = filters.page || 1;
     const limit = filters.limit || 20;
     const skip = (page - 1) * limit;
     const where: any = { deletedAt: null };
 
-    // Vendor Sovereignty & Separation of Concerns (Dokumentasi Larisin Standar 2026):
-    // 1. Hak Eksklusif Vendor: Hanya vendor pemilik toko yang mengelola tokonya sendiri (userShopId === filters.shopId)
-    //    yang dapat mengakses produk non-aktif (draft/unlisted/arsip) pada Seller Centre toko mereka.
-    // 2. Platform Admin & Katalog Publik: Admin marketplace dan katalog publik HANYA melihat produk yang berstatus AKTIF.
-    //    Admin bertugas mengawasi & men-takedown produk aktif; admin tidak ikut campur dalam draft/katalog nonaktif vendor.
-    const userShopId = userContext?.shopId;
-    const hasShopPermission = Boolean(
-      userContext?.tenant_permissions &&
-        filters.shopId &&
-        filters.shopId in userContext.tenant_permissions,
-    );
-    const isOwnerVendor = Boolean(
-      (userShopId && filters.shopId && userShopId === filters.shopId) ||
-        hasShopPermission,
-    );
+    // Vendor Sovereignty & Separation of Concerns (SYNC-01 / CAT-04):
+    // 1. Hak Eksklusif Vendor: Hanya pemilik/staf toko berizin katalog (`product:*`, `promotion:manage`, `shop:manage`)
+    //    berdasarkan klaim JWT terverifikasi yang dapat melihat produk non-aktif & `meta.statusCounts`.
+    // 2. Platform Admin, Staf Keuangan tanpa izin katalog, Customer, dan Guest:
+    //    SELALU hanya melihat produk berstatus AKTIF (`isActive: true`).
+    const isOwnerVendor = isAuthorizedShopCatalogReader(userContext, filters.shopId);
 
-    const effectiveSortKey = filters.sort || (filters.sortBy ? `${filters.sortBy}_${filters.sortOrder || 'asc'}` : '');
-    const cacheKey = !isOwnerVendor
-      ? `cat:${page}:${limit}:${effectiveSortKey}:${filters.productType || ''}:${filters.category || filters.categoryId || filters.categorySlug || ''}:${filters.search || ''}:${filters.shopId || ''}:${filters.inStock || ''}:${filters.minPrice || ''}:${filters.maxPrice || ''}:${filters.hasDiscount ?? ''}`
-      : `vendor:${filters.shopId || userShopId}:${page}:${limit}:${effectiveSortKey}:${filters.status || ''}:${filters.isActive ?? ''}:${filters.category || filters.categoryId || filters.categorySlug || ''}:${filters.search || ''}`;
+    const cacheKey = buildCatalogCacheKey(filters, isOwnerVendor, userContext?.shopId);
 
     if (cacheKey) {
       const cached = this.getCache(cacheKey);
@@ -346,88 +394,16 @@ export class ProductCatalogService {
     } else if (filters.productType === '_deals') {
       where.discountPercent = { gt: 0 };
     }
-    if (filters.search) {
+    const normalizedSearch = filters.search?.trim();
+    if (normalizedSearch) {
       where.OR = [
-        { name: { contains: filters.search, mode: 'insensitive' } },
-        { description: { contains: filters.search, mode: 'insensitive' } },
+        { name: { contains: normalizedSearch, mode: 'insensitive' } },
+        { description: { contains: normalizedSearch, mode: 'insensitive' } },
       ];
     }
 
-    let orderBy: any = { createdAt: 'desc' };
-    if (filters.sortBy) {
-      const isDesc =
-        filters.sortOrder?.toLowerCase().startsWith('desc') ||
-        filters.sortOrder === 'descend';
-      switch (filters.sortBy) {
-        case 'price':
-          orderBy = { price: isDesc ? 'desc' : 'asc' };
-          break;
-        case 'stock':
-          orderBy = { stock: isDesc ? 'desc' : 'asc' };
-          break;
-        case 'name':
-          orderBy = { name: isDesc ? 'desc' : 'asc' };
-          break;
-        case 'createdAt':
-        case 'created':
-          orderBy = { createdAt: isDesc ? 'desc' : 'asc' };
-          break;
-        case 'sold':
-        case 'totalSold':
-          orderBy = { totalSold: isDesc ? 'desc' : 'asc' };
-          break;
-        case 'rating':
-        case 'ratingScore':
-          orderBy = { ratingScore: isDesc ? 'desc' : 'asc' };
-          break;
-        default:
-          orderBy = { createdAt: 'desc' };
-          break;
-      }
-    } else if (filters.sort) {
-      switch (filters.sort) {
-        case SortOption.PRICE_ASC:
-          orderBy = { price: 'asc' };
-          break;
-        case SortOption.PRICE_DESC:
-          orderBy = { price: 'desc' };
-          break;
-        case SortOption.NAME_ASC:
-          orderBy = { name: 'asc' };
-          break;
-        case SortOption.NAME_DESC:
-          orderBy = { name: 'desc' };
-          break;
-        case SortOption.STOCK_ASC:
-          orderBy = { stock: 'asc' };
-          break;
-        case SortOption.STOCK_DESC:
-          orderBy = { stock: 'desc' };
-          break;
-        case SortOption.OLDEST:
-          orderBy = { createdAt: 'asc' };
-          break;
-        case SortOption.POPULAR:
-          orderBy = { totalSold: 'desc' };
-          break;
-        case SortOption.RATING:
-          orderBy = { ratingScore: 'desc' };
-          break;
-        case SortOption.DISCOUNT_DESC:
-          orderBy = { discountPercent: 'desc' };
-          break;
-        case SortOption.LATEST:
-        default:
-          orderBy = { createdAt: 'desc' };
-          break;
-      }
-    }
-    if (filters.productType === '_deals') orderBy = { discountPercent: 'desc' };
-    if (filters.productType === '_new_arrivals') orderBy = { createdAt: 'desc' };
-    if (filters.productType === '_featured_products') orderBy = { totalSold: 'desc' };
-    if (filters.productType === '_trending_products') {
-      orderBy = [{ ratingScore: 'desc' }, { totalSold: 'desc' }, { createdAt: 'desc' }];
-    }
+    // SYNC-04: Explicit `sortBy` -> explicit `sort` -> natural `productType` fallback -> `createdAt desc`
+    const orderBy = resolveCatalogOrderBy(filters);
 
     const countWhereWithoutActive = { ...where };
     delete countWhereWithoutActive.isActive;
@@ -476,30 +452,25 @@ export class ProductCatalogService {
 
       const totalAll = totalActive + totalInactive;
 
-      // Calculate total for pagination metadata without redundant COUNT(*) queries when tab filters match status counts
-      const hasSpecificFilter =
-        filters.minPrice !== undefined ||
-        filters.maxPrice !== undefined ||
-        filters.inStock ||
-        filters.minRating !== undefined ||
-        filters.slug !== undefined;
-
-      if (hasSpecificFilter) {
-        total = await this.prisma.product.count({ where });
-      } else if (
-        filters.isActive === true ||
-        (filters.status && filters.status.toUpperCase() === 'ACTIVE')
-      ) {
-        total = totalActive;
-      } else if (
-        filters.isActive === false ||
-        (filters.status && filters.status.toUpperCase() === 'INACTIVE')
-      ) {
-        total = totalInactive;
-      } else if (filters.productType === '_deals' || filters.hasDiscount) {
-        total = totalPromo;
-      } else {
-        total = totalAll;
+      // SYNC-06: Accurate pagination metadata for combined & `hasDiscount=false` vendor filters
+      const totalStrategy = resolveVendorTotalStrategy(filters);
+      switch (totalStrategy) {
+        case 'EXACT_COUNT':
+          total = await this.prisma.product.count({ where });
+          break;
+        case 'STATUS_ACTIVE':
+          total = totalActive;
+          break;
+        case 'STATUS_INACTIVE':
+          total = totalInactive;
+          break;
+        case 'STATUS_PROMO':
+          total = totalPromo;
+          break;
+        case 'STATUS_ALL':
+        default:
+          total = totalAll;
+          break;
       }
     } else {
       const [fetchedItems, fetchedTotal] = await Promise.all([
@@ -546,7 +517,7 @@ export class ProductCatalogService {
     return responsePayload;
   }
 
-  async findBySlug(slug: string, userContext?: any) {
+  async findBySlug(slug: string, userContext?: PublicReadUserContext) {
     const product = await this.prisma.product.findUnique({
       where: { slug },
       include: { images: true, variants: true, category: true },
@@ -559,15 +530,7 @@ export class ProductCatalogService {
       );
     }
 
-    const hasShopPermission = Boolean(
-      userContext?.tenant_permissions &&
-        product.shopId &&
-        product.shopId in userContext.tenant_permissions,
-    );
-    const isOwnerVendor = Boolean(
-      (userContext?.shopId && product.shopId && userContext.shopId === product.shopId) ||
-        hasShopPermission,
-    );
+    const isOwnerVendor = isAuthorizedShopCatalogReader(userContext, product.shopId ?? undefined);
 
     // Vendor Sovereignty: Produk non-aktif hanya dapat dilihat oleh vendor pemiliknya.
     // Admin dan publik akan menerima 404 jika produk tidak aktif (karena admin hanya mengawasi produk aktif).
@@ -582,7 +545,7 @@ export class ProductCatalogService {
     return this.formatProductResponse(product);
   }
 
-  async findOne(id: string, userContext?: any) {
+  async findOne(id: string, userContext?: PublicReadUserContext) {
     const product = await this.prisma.product.findUnique({
       where: { id },
       include: { images: true, variants: true, category: true },
@@ -599,15 +562,7 @@ export class ProductCatalogService {
       return product;
     }
 
-    const hasShopPermission = Boolean(
-      userContext?.tenant_permissions &&
-        product.shopId &&
-        product.shopId in userContext.tenant_permissions,
-    );
-    const isOwnerVendor = Boolean(
-      (userContext?.shopId && product.shopId && userContext.shopId === product.shopId) ||
-        hasShopPermission,
-    );
+    const isOwnerVendor = isAuthorizedShopCatalogReader(userContext, product.shopId ?? undefined);
 
     // Vendor Sovereignty: Produk non-aktif hanya dapat dilihat oleh vendor pemiliknya.
     // Admin dan publik akan menerima 404 jika produk tidak aktif (karena admin hanya mengawasi produk aktif).
@@ -639,7 +594,22 @@ export class ProductCatalogService {
   }
 
   async getRelated(productId: string, limit: number) {
-    const product = await this.findOne(productId, { internal: true });
+    // Lightweight projection + strict active-only guard (no draft leakage & zero over-fetch)
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+      select: {
+        categoryId: true,
+        isActive: true,
+        deletedAt: true,
+      },
+    });
+    if (!product || product.deletedAt || !product.isActive) {
+      throw new NotFoundAppException(
+        'Product not found',
+        ErrorCode.PRODUCT_NOT_FOUND,
+        { productId },
+      );
+    }
     const related = await this.prisma.product.findMany({
       where: {
         categoryId: product.categoryId,
@@ -660,14 +630,14 @@ export class ProductCatalogService {
     userRole?: string,
     actor?: ActorContext,
   ) {
-    const isPlatformAdmin = ['SUPER_ADMIN', 'ADMIN', 'Super Admin'].includes(userRole || '');
+    // P2-5: Tenant-scoped mutation strictly requires shop ownership (Admin moderation lives on AdminProductsController)
     const product = await this.findOne(id, { shopId: vendorId, role: userRole, internal: true });
 
-    if (!isPlatformAdmin && product.shopId !== vendorId) {
+    if (!vendorId || product.shopId !== vendorId) {
       throw new ForbiddenAppException(
         'Not authorized to update this product',
         ErrorCode.FORBIDDEN,
-        { productId: id, vendorId, userRole },
+        { productId: id, vendorId },
       );
     }
 
@@ -695,58 +665,106 @@ export class ProductCatalogService {
       updateProductDto.discountPercent !== undefined &&
       Number(updateProductDto.discountPercent) !== Number(product.discountPercent);
 
-    const updated = await this.prisma.product.update({
-      where: { id },
-      data: {
-        name: updateProductDto.name,
-        slug: updateProductDto.slug,
-        description: updateProductDto.description,
-        price: updatedPrice,
-        stock: updatedStock,
-        discountPercent: updateProductDto.discountPercent,
-        weight: updateProductDto.weight,
-        length: updateProductDto.length,
-        width: updateProductDto.width,
-        height: updateProductDto.height,
-        ...(resolvedIsActive !== undefined && { isActive: resolvedIsActive }),
-        ...(updateProductDto.variantTypes !== undefined && {
-          variantTypes: updateProductDto.variantTypes as any,
-        }),
-        updatedByUserId: actor?.userId,
-        updatedByName: actor?.name || actor?.email,
-        ...(isDiscountChanged
-          ? {
-              promoUpdatedByUserId: actor?.userId,
-              promoUpdatedByName: actor?.name || actor?.email,
-              promoUpdatedAt: new Date(),
-            }
-          : {}),
-        ...(updateProductDto.images && {
-          images: {
-            deleteMany: {},
-            create: updateProductDto.images.map((url) => ({
-              url,
-              publicId: url,
-            })),
-          },
-        }),
-        ...(updateProductDto.variants && {
-          variants: {
-            deleteMany: {},
-            create: updateProductDto.variants.map((v) => ({
-              name: v.name,
-              color: v.color,
-              size: v.size,
-              attributes: v.attributes,
-              priceOffset: v.priceOffset || 0,
-              stock: v.stock || 0,
-              sku: v.sku,
-            })),
-          },
-        }),
-      },
-      include: { images: true, variants: true, category: true },
-    });
+    // P1-5: Validate and persist categoryId updates instead of silently dropping them
+    let validatedCategoryId: string | undefined;
+    if (
+      updateProductDto.categoryId !== undefined &&
+      updateProductDto.categoryId !== product.categoryId
+    ) {
+      const targetCategory = await this.prisma.category.findUnique({
+        where: { id: updateProductDto.categoryId },
+        select: { id: true },
+      });
+      if (!targetCategory) {
+        throw new NotFoundAppException(
+          'Kategori tidak ditemukan',
+          ErrorCode.CATEGORY_NOT_FOUND,
+          { categoryId: updateProductDto.categoryId },
+        );
+      }
+      validatedCategoryId = targetCategory.id;
+    }
+
+    // P1-5: Non-destructive diff/upsert for variants so existing ProductVariant.id CUIDs
+    // referenced by active carts and historical orders remain intact.
+    const variantMutation =
+      updateProductDto.variants !== undefined
+        ? (() => {
+            const plan = computeVariantUpdatePlan(
+              product.variants || [],
+              updateProductDto.variants,
+            );
+            return {
+              ...(plan.idsToDelete.length > 0
+                ? { deleteMany: { id: { in: plan.idsToDelete } } }
+                : {}),
+              ...(plan.toUpdate.length > 0
+                ? {
+                    update: plan.toUpdate.map((entry) => ({
+                      where: { id: entry.id },
+                      data: entry.data,
+                    })),
+                  }
+                : {}),
+              ...(plan.toCreate.length > 0 ? { create: plan.toCreate } : {}),
+            };
+          })()
+        : undefined;
+
+    let updated: any;
+    try {
+      updated = await this.prisma.product.update({
+        where: { id },
+        data: {
+          name: updateProductDto.name,
+          slug: updateProductDto.slug,
+          description: updateProductDto.description,
+          price: updatedPrice,
+          stock: updatedStock,
+          discountPercent: updateProductDto.discountPercent,
+          ...(validatedCategoryId !== undefined && { categoryId: validatedCategoryId }),
+          weight: updateProductDto.weight,
+          length: updateProductDto.length,
+          width: updateProductDto.width,
+          height: updateProductDto.height,
+          ...(resolvedIsActive !== undefined && { isActive: resolvedIsActive }),
+          ...(updateProductDto.variantTypes !== undefined && {
+            variantTypes: updateProductDto.variantTypes as any,
+          }),
+          updatedByUserId: actor?.userId,
+          updatedByName: actor?.name || actor?.email,
+          ...(isDiscountChanged
+            ? {
+                promoUpdatedByUserId: actor?.userId,
+                promoUpdatedByName: actor?.name || actor?.email,
+                promoUpdatedAt: new Date(),
+              }
+            : {}),
+          ...(updateProductDto.images && {
+            images: {
+              deleteMany: {},
+              create: updateProductDto.images.map((url) => ({
+                url,
+                publicId: url,
+              })),
+            },
+          }),
+          ...(variantMutation && Object.keys(variantMutation).length > 0
+            ? { variants: variantMutation }
+            : {}),
+        },
+        include: { images: true, variants: true, category: true },
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictAppException(
+          'Slug produk sudah digunakan. Silakan gunakan nama atau slug yang berbeda.',
+          ErrorCode.CONFLICT,
+          { slug: updateProductDto.slug },
+        );
+      }
+      throw error;
+    }
 
     this.eventEmitter.emit('product.updated', {
       productId: id,
@@ -762,6 +780,7 @@ export class ProductCatalogService {
             name: product.name,
             price: Number(product.price),
             stock: product.stock,
+            categoryId: product.categoryId,
             isActive: product.isActive,
             description: product.description,
           },
@@ -769,6 +788,7 @@ export class ProductCatalogService {
             name: updated.name,
             price: Number(updated.price),
             stock: updated.stock,
+            categoryId: updated.categoryId,
             isActive: updated.isActive,
             description: updated.description,
           },
@@ -780,10 +800,11 @@ export class ProductCatalogService {
             actor,
             category: 'PRODUCT',
             action: 'PRODUCT_UPDATED',
+            targetType: 'PRODUCT',
             targetId: updated.id,
-            targetName: updated.name,
+            targetLabel: updated.name,
             summary: `Memperbarui data produk "${updated.name}"`,
-            diff: productDiff,
+            changes: productDiff,
           });
         }
 
@@ -795,14 +816,16 @@ export class ProductCatalogService {
             actor,
             category: 'PROMOTION',
             action: newDiscount > 0 ? 'PROMO_DISCOUNT_UPDATED' : 'PROMO_DISCOUNT_REMOVED',
+            targetType: 'PRODUCT',
             targetId: updated.id,
-            targetName: updated.name,
+            targetLabel: updated.name,
             summary:
               newDiscount > 0
                 ? `Mengubah diskon produk "${updated.name}" dari ${oldDiscount}% menjadi ${newDiscount}%`
                 : `Menghapus diskon produk "${updated.name}" (sebelumnya ${oldDiscount}%)`,
-            diff: {
-              discountPercent: { before: oldDiscount, after: newDiscount },
+            changes: {
+              before: { discountPercent: oldDiscount },
+              after: { discountPercent: newDiscount },
             },
           });
         }
@@ -818,22 +841,23 @@ export class ProductCatalogService {
   }
 
   async remove(id: string, vendorId?: string, userRole?: string, actor?: ActorContext) {
-    const isPlatformAdmin = ['SUPER_ADMIN', 'ADMIN', 'Super Admin'].includes(userRole || '');
+    // P2-5: Tenant-scoped deletion strictly requires shop ownership (Admin takedown lives on AdminProductsController)
     const product = await this.findOne(id, { shopId: vendorId, role: userRole, internal: true });
 
-    if (!isPlatformAdmin && product.shopId !== vendorId) {
+    if (!vendorId || product.shopId !== vendorId) {
       throw new ForbiddenAppException(
         'Not authorized to delete this product',
         ErrorCode.FORBIDDEN,
-        { productId: id, vendorId, userRole },
+        { productId: id, vendorId },
       );
     }
 
+    const deletedAt = new Date();
     await this.prisma.product.update({
       where: { id },
       data: {
         isActive: false,
-        deletedAt: new Date(),
+        deletedAt,
         deletedByUserId: actor?.userId,
       },
     });
@@ -849,12 +873,13 @@ export class ProductCatalogService {
           actor,
           category: 'PRODUCT',
           action: 'PRODUCT_DELETED',
+          targetType: 'PRODUCT',
           targetId: product.id,
-          targetName: product.name,
+          targetLabel: product.name,
           summary: `Menghapus (soft delete) produk "${product.name}"`,
-          diff: {
-            isActive: { before: product.isActive, after: false },
-            deletedAt: { before: null, after: new Date().toISOString() },
+          changes: {
+            before: { isActive: product.isActive, deletedAt: null },
+            after: { isActive: false, deletedAt: deletedAt.toISOString() },
           },
         });
       }
@@ -863,11 +888,147 @@ export class ProductCatalogService {
     return { message: 'Product deleted successfully' };
   }
 
+  /**
+   * P2-5: Platform Admin moderation status update (activate / deactivate product).
+   */
+  async adminUpdateProductStatus(
+    id: string,
+    dto: { isActive?: boolean; status?: string },
+    actor: ActorContext,
+  ) {
+    const product = await this.prisma.product.findUnique({
+      where: { id },
+      include: { images: true, variants: true, category: true },
+    });
+
+    if (!product || product.deletedAt) {
+      throw new NotFoundAppException(
+        'Produk tidak ditemukan',
+        ErrorCode.PRODUCT_NOT_FOUND,
+        { productId: id },
+      );
+    }
+
+    let resolvedIsActive = dto.isActive;
+    if (resolvedIsActive === undefined && dto.status !== undefined) {
+      resolvedIsActive = dto.status.toUpperCase() === 'ACTIVE';
+    }
+    if (resolvedIsActive === undefined) {
+      throw new BadRequestAppException(
+        'Status produk (isActive atau status) wajib diisi',
+        ErrorCode.VALIDATION_ERROR,
+      );
+    }
+
+    const updated = await this.prisma.product.update({
+      where: { id },
+      data: {
+        isActive: resolvedIsActive,
+        updatedByUserId: actor.userId,
+        updatedByName: actor.name || actor.email,
+      },
+      include: { images: true, variants: true, category: true },
+    });
+
+    this.eventEmitter.emit('product.updated', {
+      productId: id,
+      isActive: updated.isActive,
+    });
+    this.invalidateCatalogCache();
+
+    if (product.shopId) {
+      this.shopAuditPublisher.emit({
+        shopId: product.shopId,
+        actor,
+        category: 'PRODUCT',
+        action: 'PRODUCT_ADMIN_STATUS_UPDATED',
+        targetType: 'PRODUCT',
+        targetId: updated.id,
+        targetLabel: updated.name,
+        summary: `Moderasi Admin mengubah status produk "${updated.name}" menjadi ${updated.isActive ? 'AKTIF' : 'NONAKTIF'}`,
+        changes: {
+          before: { isActive: product.isActive },
+          after: { isActive: updated.isActive },
+        },
+      });
+    }
+
+    return this.formatProductResponse(updated);
+  }
+
+  /**
+   * P2-5: Platform Admin compliance takedown (soft-delete) for catalog moderation.
+   */
+  async adminTakedownProduct(
+    id: string,
+    actor: ActorContext,
+    reason?: string,
+  ) {
+    const product = await this.prisma.product.findUnique({
+      where: { id },
+      select: { id: true, name: true, shopId: true, isActive: true, deletedAt: true },
+    });
+
+    if (!product || product.deletedAt) {
+      throw new NotFoundAppException(
+        'Produk tidak ditemukan atau sudah diturunkan',
+        ErrorCode.PRODUCT_NOT_FOUND,
+        { productId: id },
+      );
+    }
+
+    const deletedAt = new Date();
+    await this.prisma.product.update({
+      where: { id },
+      data: {
+        isActive: false,
+        deletedAt,
+        deletedByUserId: actor.userId,
+      },
+    });
+
+    this.eventEmitter.emit('product.deleted', {
+      productId: id,
+      moderatedByAdmin: true,
+      reason: reason || undefined,
+    });
+    this.invalidateCatalogCache();
+
+    if (product.shopId) {
+      this.shopAuditPublisher.emit({
+        shopId: product.shopId,
+        actor,
+        category: 'PRODUCT',
+        action: 'PRODUCT_ADMIN_TAKEDOWN',
+        targetType: 'PRODUCT',
+        targetId: product.id,
+        targetLabel: product.name,
+        summary: reason
+          ? `Moderasi Admin menurunkan produk "${product.name}" (Alasan: ${reason})`
+          : `Moderasi Admin menurunkan (takedown) produk "${product.name}"`,
+        changes: {
+          before: { isActive: product.isActive, deletedAt: null },
+          after: {
+            isActive: false,
+            deletedAt: deletedAt.toISOString(),
+            ...(reason ? { moderationReason: reason } : {}),
+          },
+        },
+      });
+    }
+
+    return {
+      id: product.id,
+      message: 'Produk berhasil diturunkan (takedown) oleh moderasi platform',
+    };
+  }
+
   async getDiscountedProducts(page: number, limit: number, search?: string) {
     const skip = (page - 1) * limit;
     const where: Prisma.ProductWhereInput = {
       discountPercent: { gt: 0 },
       isActive: true,
+      deletedAt: null,
     };
 
     if (search) {
@@ -889,6 +1050,7 @@ export class ProductCatalogService {
         include: {
           images: true,
           variants: true,
+          category: true,
         },
         orderBy: {
           discountPercent: 'desc',
@@ -898,11 +1060,15 @@ export class ProductCatalogService {
     ]);
 
     return {
-      items,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit),
+      data: items.map((item) =>
+        this.formatProductResponse(item, { isFlashSale: true }),
+      ),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
     };
   }
 }

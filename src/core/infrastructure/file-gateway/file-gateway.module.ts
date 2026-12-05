@@ -19,10 +19,9 @@ export class FileGatewayModule {
       provide: FILE_STORAGE_PORT,
       useFactory: (configService: ConfigService, httpService: HttpService) => {
         const baseUrl = configService.get<string>('FILE_GATEWAY_BASE_URL');
-        const token =
-          configService.get<string>(tokenEnvKey) ||
-          configService.get<string>('CHAT_FILE_GATEWAY_TOKEN') ||
-          configService.get<string>('PRODUCT_FILE_GATEWAY_TOKEN');
+        // P1-6: Strict least-privilege token isolation — NEVER fall back to another
+        // module's File Gateway token. Fail fast on boot if the module's own env var is missing.
+        const token = configService.get<string>(tokenEnvKey)?.trim();
 
         if (!baseUrl) {
           throw new Error(
@@ -32,7 +31,7 @@ export class FileGatewayModule {
 
         if (!token) {
           throw new Error(
-            `File gateway token for env key ${tokenEnvKey} is missing!`,
+            `File gateway token for env key ${tokenEnvKey} is missing! Configure ${tokenEnvKey} explicitly without cross-module fallback.`,
           );
         }
 
