@@ -1,0 +1,51 @@
+---
+title: Integrasi Frontend B2B — Manajemen Voucher Platform (Admin & Vendor)
+module: order-module
+doc_type: how-to
+status: stable
+owner: "@team-order"
+last_reviewed: 2026-12-05
+source_of_truth:
+  - src/modules/order/controller/admin.voucher.controller.ts
+  - src/modules/order/service/voucher.service.ts
+  - src/modules/order/presenter/voucher.presenter.ts
+---
+
+# Integrasi Frontend B2B — Manajemen Voucher Platform (Admin & Vendor)
+
+Dokumen ini memetakan integrasi antarmuka B2B (`microfrontend-gadgeton/b2b-workspace`) pada **Admin Portal (`remote-admin`)** dan **Vendor Portal (`remote-vendor`)** terhadap `AdminVoucherController` dan `VoucherController`.
+
+---
+
+## 1. Arsitektur Modular Admin Portal (`remote-admin`)
+
+Seluruh manajemen voucher dipisahkan dari `adminOrders.service.ts` ke service dan sub-komponen khusus:
+
+| Komponen / Modul | Path (`b2b-workspace/apps/remote-admin/src/...`) | Tanggung Jawab |
+|---|---|---|
+| **Shared Types** | `packages/shared-types/src/order.types.ts` | Tipe kanonik `VoucherRecord`, `VoucherDiscountType`, `VoucherVisibility`, `VoucherScopeType`, `VoucherLifecycleStatus`, `AdminVoucherSummary`, `AdminVoucherListParams`, payload Create/Update. |
+| **WIB Timezone Helper** | `lib/dayjs.ts` | Plugin `utc` + `timezone` (`WIB_TIMEZONE = 'Asia/Jakarta'`), `nowWib()`, `toWib()`, `formatWibDateTime()`. |
+| **API Service** | `services/adminVouchers.service.ts` | Memanggil `/api/v1/admin/vouchers*` (CRUD, `PATCH /:id/status`, `POST /:id/end`, dukungan `AbortSignal`, preserves top-level `summary` via `extractList()`). |
+| **Query & Mutations Hook** | `pages/promotions/hooks/useAdminVouchers.ts` | `useResilientQuery` + 5 mutasi (`create`, `update`, `toggleStatus`, `endNow`, `delete`) + error mapping bebas jargon. |
+| **Error Mapper** | `pages/promotions/utils/voucherErrorMap.ts` | Memetakan 16 `VOUCHER_*` `ErrorCode` backend ke pesan Bahasa Indonesia ramah staf + highlight field AntD Form. |
+| **Pure Formatters** | `pages/promotions/utils/voucherFormatters.ts` | Headline `FIXED_AMOUNT` vs `PERCENTAGE`, 6 status badge (`UPCOMING`..`ENDED`), generator kode acak tanpa karakter ambigu (`O/0/I/1`), kalkulasi eksposur subsidi, preset Akhir Bulan WIB aman. |
+| **KPI Summary Cards** | `pages/promotions/components/VoucherStatsCards.tsx` | 4 kartu KPI dari `summary` DB (*single-pass SQL*): Total Voucher (Publik/Rahasia), Aktif & Terjadwal, Klaim & Penebusan (%), Maks. Eksposur Subsidi Aktif. |
+| **2-Column Form Modal** | `pages/promotions/components/VoucherFormModal.tsx` | Form 4 bagian di kiri (Identitas & Visibilitas `PUBLIC`/`PRIVATE`, Skema Diskon Rp / % + Cap wajib, Cakupan `<TreeSelect treeCheckable>` 3 tingkat via `adminCatalogService.getCategoryTree()` + `buildAntdCategoryTreeData()`, Jadwal WIB + preset cepat) + Panel Pratinjau Kartu Pembeli & Dampak Finansial sticky di kanan. |
+| **Detail & Guide Drawers** | `components/VoucherDetailDrawer.tsx` & `VoucherGuideDrawer.tsx` | Detail metrik kuota/penebusan, jejak audit (`createdByName`/`updatedByName`), tombol cepat Duplikat/Jeda/Akhiri, serta SOP & FAQ Standar 2026. |
+| **Orchestrator Page** | `pages/promotions/VouchersPage.tsx` | 7 status tabs dengan live badge count, filter tipe diskon & visibilitas, pagination/sorting/search server-side via `DataTable`, dibungkus `ServiceBoundary`. |
+
+---
+
+## 2. RBAC & Smart Lifecycle Field Locking
+
+- **Sidebar & Akses Read-Only**: Menu `/promotions/vouchers` di `AdminSidebar.tsx` mensyaratkan `promotion:read` sehingga staf pemantau/analis dapat membuka halaman secara *read-only*. Seluruh tombol mutasi (`Tambah Voucher`, `Ubah`, `Duplikat`, `Jeda`, `Akhiri Sekarang`, `Hapus`) digate dengan `usePermission('promotion:manage')`.
+- **Smart Field Locking saat Edit**: Ketika `editingRecord.isCoreFieldsLocked === true`, `VoucherFormModal.tsx` menonaktifkan seluruh kolom inti (kode, tipe diskon, nominal/persen, cap, min. belanja, batas per pembeli, kategori target, `startsAt`) dengan ikon gembok + tooltip, menegakkan batas minimum `quota`, dan **hanya mengirim kolom mutable** (`name`, `description`, `visibility`, `quota`, `expiresAt`, `isActive`) pada payload `PUT`.
+
+---
+
+## 3. Sinkronisasi Vendor Portal (`remote-vendor`)
+
+Pada `apps/remote-vendor/src/pages/promotions/VendorPromotionsPage.tsx` (Tab 2 — *Voucher Subsidi Platform*):
+- Mengonsumsi `GET /api/v1/vouchers` (hanya menampilkan voucher `PUBLIC`, sehingga voucher `PRIVATE` tidak pernah bocor ke penjual).
+- Kolom **Potongan Diskon** menampilkan baik `FIXED_AMOUNT` (`Rp 50.000`) maupun `PERCENTAGE` (`Diskon 15%` + `Maks. Rp 75.000`).
+- Kolom **Deskripsi & Cakupan** menampilkan judul kampanye, deskripsi, serta tag kategori relasional (`Semua Produk` atau daftar `targetCategories`).

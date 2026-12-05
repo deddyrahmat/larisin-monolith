@@ -2,6 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import { OrderController } from './controller/order.controller.js';
 import { VoucherController } from './controller/voucher.controller.js';
+import { AdminVoucherController } from './controller/admin.voucher.controller.js';
 import { CartController } from './controller/cart.controller.js';
 import { SettingsController } from './controller/settings.controller.js';
 import { ShippingController } from './controller/shipping.controller.js';
@@ -24,6 +25,7 @@ import { ShippingService } from './service/shipping.service.js';
 import { InternalShippingService } from './service/internal-shipping.service.js';
 import { ShippingGatewayClient } from './service/shipping-gateway.client.js';
 import { ParentOrderService } from './service/parent-order.service.js';
+import { VoucherService } from './service/voucher.service.js';
 import { OrderEventHandler } from './service/order-event.handler.js';
 import { OrderPrismaService } from './repository/order-prisma.service.js';
 import { AuthModule } from '../auth/auth.module.js';
@@ -49,6 +51,7 @@ import { ReportExporterService } from '../../core/services/report-exporter.servi
   controllers: [
     OrderController,
     VoucherController,
+    AdminVoucherController,
     CartController,
     SettingsController,
     ShippingController,
@@ -63,6 +66,7 @@ import { ReportExporterService } from '../../core/services/report-exporter.servi
   providers: [
     OrderPrismaService,
     OrderService,
+    VoucherService,
     ParentOrderService,
     CartService,
     SettingsService,

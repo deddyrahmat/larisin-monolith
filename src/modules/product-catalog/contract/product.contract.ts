@@ -18,6 +18,15 @@ export interface StockReservationResult {
   failedItem?: StockReservationFailure;
 }
 
+export interface CategorySummaryWithDescendants {
+  id: string;
+  name: string;
+  slug: string;
+  parentId: string | null;
+  /** Includes all Level 2 & Level 3 descendant category IDs under this node. */
+  descendantIds: string[];
+}
+
 export interface IProductContract {
   getProductById(productId: string): Promise<any>;
   getProductsBatch(productIds: string[]): Promise<Map<string, any>>;
@@ -61,4 +70,11 @@ export interface IProductContract {
   getVendorCategories(
     shopId: string,
   ): Promise<Array<{ id: string; name: string; slug: string; productCount: number }>>;
+  /**
+   * Resolves a batch of category IDs into their metadata plus full 3-level
+   * descendant IDs in a single query without N+1 round trips.
+   */
+  getCategoriesByIds(
+    categoryIds: string[],
+  ): Promise<Map<string, CategorySummaryWithDescendants>>;
 }

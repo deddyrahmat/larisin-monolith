@@ -1,5 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import type {
+  CategorySummaryWithDescendants,
   IProductContract,
   StockReservationFailure,
   StockReservationItem,
@@ -346,5 +347,60 @@ export class ProductContractImpl implements IProductContract {
     return Array.from(categoryMap.values()).sort(
       (a, b) => b.productCount - a.productCount,
     );
+  }
+
+  async getCategoriesByIds(
+    categoryIds: string[],
+  ): Promise<Map<string, CategorySummaryWithDescendants>> {
+    const uniqueIds = Array.from(
+      new Set(
+        (categoryIds || [])
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter(Boolean),
+      ),
+    );
+    const result = new Map<string, CategorySummaryWithDescendants>();
+    if (uniqueIds.length === 0) {
+      return result;
+    }
+
+    // Single query expanding full 3-level hierarchy (L1 -> L2 -> L3) without N+1
+    const categories = await this.prisma.category.findMany({
+      where: { id: { in: uniqueIds } },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        parentId: true,
+        children: {
+          select: {
+            id: true,
+            children: {
+              select: { id: true },
+            },
+          },
+        },
+      },
+    });
+
+    for (const cat of categories) {
+      const descendants = new Set<string>();
+      for (const child of cat.children || []) {
+        descendants.add(child.id);
+        for (const grandChild of child.children || []) {
+          descendants.add(grandChild.id);
+        }
+      }
+
+      result.set(cat.id, {
+        id: cat.id,
+        name: cat.name,
+        slug: cat.slug,
+        parentId: cat.parentId,
+        descendantIds: Array.from(descendants),
+      });
+    }
+
+    return result;
   }
 }

@@ -4,7 +4,7 @@ module: order-module
 doc_type: reference
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/prisma/order/schema.prisma
   - src/modules/order/repository/order-prisma.service.ts
@@ -14,7 +14,7 @@ source_of_truth:
 
 # ERD & Kamus Data Relasional Order Module
 
-Dokumen ini merupakan spesifikasi *code-verified* untuk seluruh **12 tabel relasional** (9 tabel multi-vendor aktif + 3 tabel single-vendor legacy) dan **8 enum** pada database PostgreSQL khusus Order Module (`larisin_orders`, environment variable `ORDER_DATABASE_URL`, skema PostgreSQL `public`, output Prisma Client `@prisma/client-order`).
+Dokumen ini merupakan spesifikasi *code-verified* untuk seluruh **12 tabel relasional** (9 tabel multi-vendor aktif + 3 tabel single-vendor legacy) dan **11 enum** pada database PostgreSQL khusus Order Module (`larisin_orders`, environment variable `ORDER_DATABASE_URL`, skema PostgreSQL `public`, output Prisma Client `@prisma/client-order`).
 
 > **Catatan Tipe Data Prisma 7 → PostgreSQL**: Seluruh tabel multi-vendor aktif (`CartItem`, `parent_orders`, `sub_orders`, `sub_order_items`, `sub_order_disputes`, `vouchers`, `platform_settings.minWithdrawal`) menggunakan **`DECIMAL(12, 2)`** (dan **`DECIMAL(5, 2)`** untuk `adminFeePercent`). Sebaliknya, tabel legacy (`Order`, `OrderItem`) dan `PlatformSettings.commissionRate` masih menggunakan **`Float`** (`DOUBLE PRECISION`).
 
@@ -28,7 +28,7 @@ erDiagram
     parent_orders ||--o{ sub_orders : "1:N (Cascade)"
     sub_orders ||--o{ sub_order_items : "1:N (Cascade)"
     sub_orders ||--o| sub_order_disputes : "1:1 (Cascade)"
-    vouchers ||--o{ user_vouchers : "1:N (Cascade)"
+    vouchers ||--o{ user_vouchers : "1:N (Restrict)"
     vouchers ||..o{ parent_orders : "relasi logis voucherId (tanpa DB FK)"
     Order ||--o{ OrderItem : "1:N Legacy (Cascade)"
     Order ||..o| ShippingDetails : "1:1 Legacy logis (tanpa DB FK)"
@@ -111,21 +111,34 @@ erDiagram
 
     vouchers {
         TEXT id PK "cuid()"
+        TEXT name "Judul kampanye (maks 80)"
         TEXT code UK
         TEXT description
-        DECIMAL discountAmount "Decimal(12,2)"
-        DECIMAL minPurchase "Decimal(12,2)"
+        VoucherDiscountType discountType "FIXED_AMOUNT | PERCENTAGE"
+        DECIMAL discountAmount "Decimal(12,2) default: 0"
+        INT discountPercent "nullable (1-90)"
+        DECIMAL maxDiscountAmount "nullable Decimal(12,2)"
+        DECIMAL minPurchase "Decimal(12,2) default: 0"
         INT quota "default: 100"
+        INT claimedCount "default: 0 (atomic)"
+        INT usedCount "default: 0 (atomic)"
+        INT maxUsagePerUser "default: 1"
+        VoucherVisibility visibility "PUBLIC | PRIVATE"
+        VoucherScopeType scopeType "ALL_PRODUCTS | CATEGORY"
+        TEXT_ARRAY targetCategoryIds "default: []"
         BOOLEAN isActive "default: true"
         TIMESTAMP startsAt
         TIMESTAMP expiresAt
+        TIMESTAMP endedAt "nullable (early termination)"
+        TIMESTAMP deletedAt "nullable (soft-delete)"
     }
 
     user_vouchers {
         TEXT id PK "cuid()"
         TEXT userId "unique(userId, voucherId)"
-        TEXT voucherId FK
+        TEXT voucherId FK "onDelete: Restrict"
         BOOLEAN isUsed "default: false"
+        TIMESTAMP usedAt "nullable"
     }
 
     platform_settings {
@@ -144,7 +157,7 @@ erDiagram
 
 ---
 
-## 2. Daftar Lengkap 8 Prisma Enums
+## 2. Daftar Lengkap 11 Prisma Enums
 
 | Enum | Nilai Valid | Penggunaan |
 |---|---|---|
@@ -154,6 +167,9 @@ erDiagram
 | `DisputeStatus` (9 nilai) | `PENDING_SELLER_REVIEW`, `SELLER_APPROVED`, `BUYER_SHIPPED_BACK`, `SELLER_RECEIVED`, `REJECTED_BY_SELLER`, `ADMIN_MEDIATION`, `RESOLVED_REFUNDED`, `RESOLVED_REJECTED`, `CANCELLED_BY_BUYER` | Siklus hidup sengketa pada `sub_order_disputes.status` |
 | `CancelledByActor` | `BUYER`, `SELLER`, `ADMIN`, `SYSTEM` | Audit aktor pembatalan pada `sub_orders.cancelledBy` |
 | `PaymentStatus` | `UNPAID`, `PENDING`, `PAID`, `FAILED`, `EXPIRED`, `REFUNDED` | Status pembayaran pada `parent_orders`, `sub_orders`, dan `Order` legacy |
+| `VoucherDiscountType` | `FIXED_AMOUNT`, `PERCENTAGE` | Skema potongan voucher (`Rp` tetap vs `%` dengan plafon `maxDiscountAmount`) |
+| `VoucherVisibility` | `PUBLIC`, `PRIVATE` | Visibilitas voucher (`PUBLIC` tampil di `/promo`, `PRIVATE` hanya via `claim-by-code`) |
+| `VoucherScopeType` | `ALL_PRODUCTS`, `CATEGORY` | Cakupan produk target (`ALL_PRODUCTS` vs relasional `targetCategoryIds`) |
 | `OrderStatus` *(Legacy)* | `PENDING`, `PROCESSING`, `PACKED`, `SHIPPED`, `DELIVERED`, `CANCELLED`, `RETURNED` | Hanya dipakai tabel legacy `Order` |
 | `ShippingStatus` *(Legacy)* | `PENDING`, `IN_TRANSIT`, `OUT_FOR_DELIVERY`, `DELIVERED`, `FAILED` | Hanya dipakai tabel legacy `ShippingDetails` |
 
@@ -219,8 +235,8 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 
 ### F. Tabel Voucher & Pengaturan (`vouchers`, `user_vouchers`, `platform_settings`)
 
-- **`vouchers`**: `id` (PK), `code` (`UNIQUE`), `description`, `discountAmount` (`DECIMAL(12,2)`), `minPurchase` (`DECIMAL(12,2)`, default `0`), `quota` (`INT`, default `100`), `isActive` (`BOOLEAN`, default `true`), `startsAt` (`TIMESTAMP(3)`), `expiresAt` (`TIMESTAMP(3)`), `createdByUserId?`, `updatedByUserId?`, `createdAt`, `updatedAt`. Composite index `@@index([isActive, startsAt, expiresAt])`.
-- **`user_vouchers`**: `id` (PK), `userId`, `voucherId` (FK → `vouchers.id` Cascade), `isUsed` (`BOOLEAN`, default `false`), `createdAt`, `updatedAt`. Composite unique `@@unique([userId, voucherId])`, index `@@index([userId])`.
+- **`vouchers`**: `id` (PK), `name` (`TEXT`, default `""`), `code` (`UNIQUE`), `description`, `discountType` (`VoucherDiscountType`, default `FIXED_AMOUNT`), `discountAmount` (`DECIMAL(12,2)`, default `0`), `discountPercent` (`INT?`, 1–90), `maxDiscountAmount` (`DECIMAL(12,2)?`), `minPurchase` (`DECIMAL(12,2)`, default `0`), `quota` (`INT`, default `100`), `claimedCount` (`INT`, default `0`), `usedCount` (`INT`, default `0`), `maxUsagePerUser` (`INT`, default `1`), `visibility` (`VoucherVisibility`, default `PUBLIC`), `scopeType` (`VoucherScopeType`, default `ALL_PRODUCTS`), `targetCategoryIds` (`TEXT[]`, default `[]`), `isActive` (`BOOLEAN`, default `true`), `startsAt` (`TIMESTAMP(3)`), `expiresAt` (`TIMESTAMP(3)`), `endedAt?`, `endedByUserId?`, `deletedAt?`, `deletedByUserId?`, `createdByUserId?`, `createdByName?`, `updatedByUserId?`, `updatedByName?`, `createdAt`, `updatedAt`. Indexes: `@@index([deletedAt, visibility, isActive, startsAt, expiresAt])`, `@@index([deletedAt, endedAt, expiresAt])`, `@@index([createdAt])`.
+- **`user_vouchers`**: `id` (PK), `userId`, `voucherId` (FK → `vouchers.id` **`onDelete: Restrict`**), `isUsed` (`BOOLEAN`, default `false`), `usedAt` (`TIMESTAMP(3)?`), `createdAt`, `updatedAt`. Composite unique `@@unique([userId, voucherId])`, indexes `@@index([userId, isUsed])` & `@@index([voucherId, isUsed])`.
 - **`platform_settings`**: Singleton `id = "global"`, `platformName`, `contactEmail`, `commissionRate` (`FLOAT`, default `2.0`), `minWithdrawal` (`DECIMAL(12,2)`, default `100000`), `maintenanceMode` (`BOOLEAN`, default `false`), `maxStaffPerShop` (`INT`, default `20`), `maxCustomRolesPerShop` (`INT`, default `10`), `staffInviteExpiryHours` (`INT`, default `72`), `shopAuditRetentionDays` (`INT`, default `180`), `updatedAt`.
 
 ### G. Tabel Legacy Single-Vendor (`Order`, `OrderItem`, `ShippingDetails`)

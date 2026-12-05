@@ -1,31 +1,93 @@
 import {
-  IsString,
-  IsNumber,
+  IsArray,
   IsBoolean,
-  IsOptional,
   IsDateString,
-  Min,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
   Matches,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
 
+const VOUCHER_DISCOUNT_TYPES = ['FIXED_AMOUNT', 'PERCENTAGE'] as const;
+const VOUCHER_VISIBILITIES = ['PUBLIC', 'PRIVATE'] as const;
+const VOUCHER_SCOPE_TYPES = ['ALL_PRODUCTS', 'CATEGORY'] as const;
+const ADMIN_VOUCHER_STATUSES = [
+  'all',
+  'active',
+  'upcoming',
+  'paused',
+  'exhausted',
+  'expired',
+  'ended',
+] as const;
+const PUBLIC_VOUCHER_STATUSES = ['active', 'upcoming', 'expired', 'all'] as const;
+const ADMIN_VOUCHER_SORT_FIELDS = [
+  'createdAt',
+  'expiresAt',
+  'startsAt',
+  'code',
+  'name',
+  'discountAmount',
+  'minPurchase',
+  'quota',
+  'claimedCount',
+  'usedCount',
+] as const;
+
 export class CreateVoucherDto {
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
-  @Matches(/^[A-Za-z0-9_-]+$/, {
+  @MaxLength(120, { message: 'Nama kampanye voucher maksimal 120 karakter' })
+  name?: string;
+
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsString()
+  @MaxLength(32, { message: 'Kode voucher maksimal 32 karakter' })
+  @Matches(/^[A-Za-z0-9_-]{3,32}$/, {
     message:
-      'Kode voucher hanya boleh berisi karakter alfanumerik, underscore (_), atau strip (-)',
+      'Kode voucher harus 3–32 karakter (huruf, angka, underscore _, atau tanda hubung -)',
   })
   code!: string;
 
   @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
+  @MaxLength(500, { message: 'Deskripsi voucher maksimal 500 karakter' })
   description?: string;
 
+  @IsOptional()
+  @IsIn(VOUCHER_DISCOUNT_TYPES, {
+    message: 'Tipe diskon harus FIXED_AMOUNT atau PERCENTAGE',
+  })
+  discountType?: (typeof VOUCHER_DISCOUNT_TYPES)[number];
+
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(1000, { message: 'Nominal potongan minimal Rp 1.000' })
-  discountAmount!: number;
+  @Min(0, { message: 'Nominal potongan tidak boleh negatif' })
+  discountAmount?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Persentase diskon harus berupa bilangan bulat' })
+  @Min(1, { message: 'Persentase diskon minimal 1%' })
+  @Max(90, { message: 'Persentase diskon maksimal 90%' })
+  discountPercent?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1000, { message: 'Batas maksimal potongan minimal Rp 1.000' })
+  maxDiscountAmount?: number | null;
 
   @IsOptional()
   @Type(() => Number)
@@ -35,11 +97,40 @@ export class CreateVoucherDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsInt({ message: 'Kuota klaim harus berupa bilangan bulat' })
   @Min(1, { message: 'Kuota penerbitan minimal 1' })
   quota?: number;
 
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1)
+  maxUsagePerUser?: number;
+
+  @IsOptional()
+  @IsIn(VOUCHER_VISIBILITIES, {
+    message: 'Visibilitas voucher harus PUBLIC atau PRIVATE',
+  })
+  visibility?: (typeof VOUCHER_VISIBILITIES)[number];
+
+  @IsOptional()
+  @IsIn(VOUCHER_SCOPE_TYPES, {
+    message: 'Cakupan produk harus ALL_PRODUCTS atau CATEGORY',
+  })
+  scopeType?: (typeof VOUCHER_SCOPE_TYPES)[number];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  targetCategoryIds?: string[];
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'true' || value === true) return true;
+    if (value === 'false' || value === false) return false;
+    return value;
+  })
   @IsBoolean()
   isActive?: boolean;
 
@@ -54,38 +145,146 @@ export class CreateVoucherDto {
 
 export class UpdateVoucherDto extends PartialType(CreateVoucherDto) {}
 
-export class VoucherQueryDto {
+export class UpdateVoucherStatusDto {
+  @Transform(({ value }) => {
+    if (value === 'true' || value === true) return true;
+    if (value === 'false' || value === false) return false;
+    return value;
+  })
+  @IsBoolean({ message: 'isActive wajib berupa boolean' })
+  isActive!: boolean;
+}
+
+export class AdminVoucherQueryDto {
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
   @Min(1)
   page?: number = 1;
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
   @Min(1)
-  limit?: number = 20;
+  @Max(100)
+  limit?: number = 10;
 
   @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
+  @MaxLength(100)
   search?: string;
 
   @IsOptional()
-  @IsString()
-  status?: string;
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @IsIn(ADMIN_VOUCHER_STATUSES)
+  status?: (typeof ADMIN_VOUCHER_STATUSES)[number] = 'all';
 
   @IsOptional()
-  @IsString()
-  sortBy?: string = 'createdAt';
+  @IsIn(VOUCHER_DISCOUNT_TYPES)
+  discountType?: (typeof VOUCHER_DISCOUNT_TYPES)[number];
 
   @IsOptional()
-  @IsString()
+  @IsIn(VOUCHER_VISIBILITIES)
+  visibility?: (typeof VOUCHER_VISIBILITIES)[number];
+
+  @IsOptional()
+  @IsIn(VOUCHER_SCOPE_TYPES)
+  scopeType?: (typeof VOUCHER_SCOPE_TYPES)[number];
+
+  @IsOptional()
+  @IsIn(ADMIN_VOUCHER_SORT_FIELDS)
+  sortBy?: (typeof ADMIN_VOUCHER_SORT_FIELDS)[number] = 'createdAt';
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @IsIn(['asc', 'desc'])
   sortOrder?: 'asc' | 'desc' = 'desc';
-
-  @IsOptional()
-  all?: string;
-
-  @IsOptional()
-  includeAll?: string;
 }
+
+export class PublicVoucherQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number = 1;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number = 20;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @IsIn(PUBLIC_VOUCHER_STATUSES)
+  status?: (typeof PUBLIC_VOUCHER_STATUSES)[number] = 'active';
+
+  @IsOptional()
+  @IsIn(ADMIN_VOUCHER_SORT_FIELDS)
+  sortBy?: (typeof ADMIN_VOUCHER_SORT_FIELDS)[number] = 'createdAt';
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @IsIn(['asc', 'desc'])
+  sortOrder?: 'asc' | 'desc' = 'desc';
+}
+
+export class ClaimVoucherByCodeDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsString()
+  @MaxLength(32)
+  @Matches(/^[A-Za-z0-9_-]{3,32}$/, {
+    message: 'Format kode voucher tidak valid',
+  })
+  code!: string;
+}
+
+export class ValidateVoucherItemDto {
+  @IsString()
+  productId!: string;
+
+  /** Optional: server always recomputes authoritative catalog price from PRODUCT_CONTRACT */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  price?: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  quantity!: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  productName?: string;
+}
+
+export class ValidateVoucherDto {
+  @IsString()
+  voucherId!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ValidateVoucherItemDto)
+  items?: ValidateVoucherItemDto[];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  subtotal?: number;
+}
+
+/** @deprecated Backward-compatible alias for PublicVoucherQueryDto */
+export class VoucherQueryDto extends PublicVoucherQueryDto {}

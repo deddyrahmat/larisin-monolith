@@ -1,229 +1,76 @@
 ---
-title: Integrasi Frontend B2C — Halaman Promo, Dompet Voucher & Anti-Zombie Pruning
+title: Integrasi Frontend B2C — Halaman Promo, Dompet Voucher & Conversion UX 2026
 module: order-module
 doc_type: how-to
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/order/controller/voucher.controller.ts
-  - src/modules/order/service/parent-order.service.ts
+  - src/modules/order/service/voucher.service.ts
   - src/modules/order/dto/voucher.dto.ts
 ---
 
-# Integrasi Frontend B2C — Halaman Promo, Dompet Voucher & Anti-Zombie Pruning
+# Integrasi Frontend B2C — Halaman Promo, Dompet Voucher & Conversion UX 2026
 
-Panduan ini menjelaskan kontrak integrasi halaman `/promo` dan komponen shared `VoucherSelectorModal` pada Storefront B2C, termasuk matriks 4 status kartu promo, alur *Guest Login-Redirect Auto-Claim*, timer hitung mundur multi-unit, pra-validasi kelayakan kategori via `POST /api/v1/vouchers/validate`, serta protokol **Anti-Zombie Voucher**.
+Panduan ini mendokumentasikan arsitektur integrasi voucher pada B2C Storefront (`microfrontend-gadgeton/b2c-workspace/apps/storefront`): mulai dari pemisahan SSOT kalkulasi di `voucherCalculator.ts`, hidrasi `CartItem.categoryId`, klaim kode publik & rahasia (`claim-by-code`), **Auto-Best `★ Paling Hemat`**, **1-Click Claim & Pakai**, **Upsell AOV Progress Bar**, **Scarcity Bar**, hingga validasi *Zero-Trust* ber-debounce di `/checkout`.
 
 ---
 
-## 1. Sumber Data & Pemisahan Katalog Publik vs Dompet Pribadi
+## 1. Sumber Data & Pemisahan Katalog Publik vs Dompet Pribadi (Anti-IDOR)
 
-| Kebutuhan UI | Endpoint Backend | Keterangan |
+| Kebutuhan UI | Endpoint Backend (via Next.js rewrite `/api/*` → `/api/v1/*`) | Keterangan |
 |---|---|---|
-| Katalog semua voucher aktif di `/promo` | `GET /api/v1/vouchers?page=1&limit=20` | Mengembalikan voucher aktif berpaginasi (`meta.total`, `meta.totalPages`). |
-| Status kepemilikan & pemakaian di `/promo` | `GET /api/v1/vouchers/my?includeUsed=true` | Mengembalikan seluruh `UserVoucher` (termasuk `isUsed: true`) agar badge *Sudah Digunakan* akurat. |
-| Daftar pilihan voucher di `VoucherSelectorModal` (`/cart` & `/checkout`) | `GET /api/v1/vouchers/my` (atau `includeUsed=true` untuk seksi bawah grayed-out) | Hanya menampilkan voucher yang sudah diklaim pengguna. |
-| Klaim voucher ke dompet akun | `POST /api/v1/vouchers/:id/claim` | Atomic `$transaction`, 1x klaim per akun. |
-| Pra-validasi kategori & minimum belanja | `POST /api/v1/vouchers/validate` | Evaluasi *Zero-Trust* terhadap item keranjang + hierarki kategori. |
-
-> [!WARNING] Implementation Note
-> Pada `VoucherController` (`src/modules/order/controller/voucher.controller.ts`), perhatikan 2 hal penting yang sedang masuk *security/routing backlog*:
-> 1. Endpoint `GET /api/v1/vouchers/my` dan `POST /api/v1/vouchers/:id/claim` memakai `OptionalJwtAuthGuard` dengan fallback `queryUserId` / `bodyUserId` / header `x-user-id`. Frontend **wajib** selalu mengirim `Authorization: Bearer <token>` (atau cookie sesi aktif) dan **tidak boleh** mengandalkan pengiriman `userId` mentah di query string agar siap saat fallback tersebut dihapus.
-> 2. Di `VoucherController`, deklarasi `@Get('vouchers/:id')` berada sebelum `@Get('vouchers/my')`. Pada Fastify `find-my-way` router, rute statis `/vouchers/my` tetap diprioritaskan di atas rute parametrik `/vouchers/:id`, namun frontend wajib selalu memanggil path kanonik `/api/v1/vouchers/my` dan memverifikasi respons berupa array/list.
+| Katalog voucher publik aktif (`/promo`, `PromoCards`, modal 1-click claim) | `GET /api/vouchers?limit=50` | Hanya mengembalikan voucher `PUBLIC` dengan `resolvedCategoryIds` & `targetCategories`. |
+| Dompet voucher pribadi (`/promo`, `/cart`, `/checkout`) | `GET /api/vouchers/my` (`?includeUsed=true`) | **Anti-IDOR**: wajib sesi JWT; frontend **tidak mengirim** `userId` di query string dan **tidak menggunakan** fallback `localStorage` kadaluarsa. |
+| Klaim voucher publik per kartu | `POST /api/vouchers/:id/claim` | Transaksi atomik `SELECT ... FOR UPDATE`; memperbarui TanStack Query cache & `BroadcastChannel('larisin-vouchers')` dalam 0ms. |
+| Klaim kode manual (`PUBLIC` maupun `PRIVATE`) | `POST /api/vouchers/claim-by-code` | Idempoten (`alreadyClaimed: true` jika belum dipakai), bekerja untuk kode VIP/rahasia (cth: `VIPEXTRA50K`) dan katalog > 20 voucher. |
+| Validasi otoritatif keranjang (`/checkout`) | `POST /api/vouchers/validate` | Debounced 300ms di `/checkout`; server menimpa harga & `categoryId` dari Product Catalog DB (*Zero-Trust*). |
 
 ---
 
-## 2. Matriks 4 Status Kartu Promo (`/promo`)
+## 2. Pure Domain SSOT (`voucherCalculator.ts`) & Hidrasi `CartItem.categoryId`
 
-Halaman `/promo` menggabungkan hasil `GET /api/v1/vouchers` dengan `GET /api/v1/vouchers/my?includeUsed=true` untuk merender 4 kondisi kartu secara deterministik:
-
-| Prioritas | Kondisi Evaluasi | Status Visual (Badge Kiri) | Tombol Aksi (Kanan) | Interaksi |
-|---|---|---|---|---|
-| **1** | `claimed?.isUsed === true` | `SUDAH DIGUNAKAN` (`slate`) | `<button disabled>Sudah Digunakan</button>` | Blokir klik & blokir auto-claim. |
-| **2** | `claimed && !claimed.isUsed` | `TERSIMPAN DI AKUN` (`emerald`) | Link **`Gunakan →`** | Navigasi ke `/checkout?voucher={id}` (atau `/cart`). |
-| **3** | `new Date(voucher.startsAt) > now` | `SEGERA HADIR` (`amber`) | `<button disabled>Mulai {DD MMM HH:mm} WIB</button>` | Belum dapat diklaim. |
-| **4** | Default (aktif, belum diklaim, kuota tersedia) | `TERSEDIA` (`Kuota Terbatas • 1x Pakai`) | Tombol **`Klaim Kupon`** | Eksekusi klaim atau redirect login jika guest. |
-
----
-
-## 3. Guest Login-Redirect & Seamless Auto-Claim
-
-Jika pengguna yang belum login menekan tombol **"Klaim Kupon"** di halaman `/promo`, jangan tampilkan dialog error buntu. Jalankan alur **Post-Login Intent Preservation**:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Guest as "Pengunjung (Belum Login)"
-    participant Promo as "Halaman /promo"
-    participant Login as "Halaman /login"
-    participant API as "POST /api/v1/vouchers/:id/claim"
-
-    Guest->>Promo: "Klik Klaim Kupon (voucherId = clvch001)"
-    Promo->>Guest: "Toast ramah: Silakan masuk untuk mengklaim voucher"
-    Promo->>Login: "router.push('/login?redirect=/promo?claim=clvch001')"
-    Guest->>Login: "Submit Login / OTP sukses"
-    Login->>Promo: "router.replace('/promo?claim=clvch001')"
-    Promo->>Promo: "Deteksi query ?claim=clvch001 & cek status sudah digunakan"
-    Promo->>API: "POST /api/v1/vouchers/clvch001/claim (Bearer JWT)"
-    API-->>Promo: "200 OK (Voucher berhasil diklaim)"
-    Promo->>Promo: "Hapus query ?claim dari URL (router.replace('/promo'))"
-    Promo-->>Guest: "Toast sukses + ubah kartu menjadi TERSIMPAN DI AKUN"
-```
-
-```ts
-// Pola auto-claim di apps/storefront/src/app/promo/page.tsx
-useEffect(() => {
-  const claimId = searchParams.get('claim');
-  if (!claimId || !isAuthenticated || isLoadingMyVouchers) return;
-
-  // Hapus parameter URL segera agar tidak terpicu dua kali saat re-render
-  router.replace('/promo', { scroll: false });
-
-  const existing = myVouchers.find((v) => v.voucherId === claimId);
-  if (existing?.isUsed) {
-    toast.warning('Voucher ini sudah pernah Anda gunakan pada transaksi sebelumnya.');
-    return;
-  }
-  if (existing) {
-    toast.info('Voucher sudah tersimpan di akun Anda dan siap digunakan.');
-    return;
-  }
-
-  handleClaimVoucher(claimId);
-}, [searchParams, isAuthenticated, isLoadingMyVouchers, myVouchers]);
-```
+- **Hidrasi `CartItem.categoryId`**: `cartStore.ts` menyimpan `categoryId` & `categoryName` dari respons `CartService.getCartByUserId()` serta dari seluruh jalur penambahan ke keranjang (`ProductDetailClient.tsx`, `ProductCard.tsx`, `account/wishlist/page.tsx`).
+- **Pure Calculator (`src/utils/voucherCalculator.ts`)**:
+  - Menghapus total 150 baris *keyword heuristic* (`gadget`, `msi`, `asus`, `lumina`).
+  - `evaluateVoucherEligibility()` memakai $O(1)$ `Set` lookup terhadap `voucher.resolvedCategoryIds` (hasil ekspansi 3 tingkat dari backend) untuk menghitung `qualifyingSubtotal`, `estimatedDiscount`, `shortageAmount`, dan `progressPercent`.
+  - Mendukung penuh `FIXED_AMOUNT` & `PERCENTAGE` + plafon `maxDiscountAmount`.
+  - `findBestEligibleVoucher()` memilih voucher dengan penghematan IDR terbesar (tie-breaker: `expiresAt` terdekat).
+  - `selectFeaturedPromoVoucher()` memilih voucher unggulan beranda secara dinamis tanpa *hardcode* kode `GADGETON50K`.
 
 ---
 
-## 4. Tiered Multi-Unit Countdown Timer
+## 3. Matriks 5 Status Kartu Promo (`/promo`) & Klaim Kode Rahasia
 
-Hindari menampilkan angka jam ribuan seperti `1730 : 41 : 03`. Pecah selisih waktu ke `expiresAt` terdekat secara modular dan sesuaikan jumlah unit berdasarkan rentang durasi:
+Halaman `/promo` menyediakan:
+1. **Bar Klaim Kode Promo** di header Voucher Hub (`useClaimVoucherByCode`) + dukungan `?claimCode=<KODE>` untuk *post-login auto-claim*.
+2. **Scarcity Progress Bar** per kartu (`computeQuotaUrgency`): menampilkan persentase klaim, animasi urgensi amber-merah saat klaim ≥ 80% (`Hampir habis! Sisa X kupon`), dan chip kategori klik-langsung ke `/shop?category={slug}`.
+3. **5 Status Deterministik**:
 
-```ts
-export interface CountdownParts {
-  tier: 'MONTHS' | 'DAYS' | 'HOURS';
-  months: number;
-  days: number;
-  hours: number;
-  minutes: number;
-  seconds: number;
-}
-
-export function computeTieredCountdown(expiresAtIso: string, nowMs = Date.now()): CountdownParts {
-  const diffMs = Math.max(0, new Date(expiresAtIso).getTime() - nowMs);
-  const totalSeconds = Math.floor(diffMs / 1000);
-  const seconds = totalSeconds % 60;
-  const minutes = Math.floor(totalSeconds / 60) % 60;
-  const hours = Math.floor(totalSeconds / 3600) % 24;
-  const totalDays = Math.floor(totalSeconds / 86400);
-  const months = Math.floor(totalDays / 30);
-  const days = totalDays % 30;
-
-  if (totalDays > 30) {
-    return { tier: 'MONTHS', months, days, hours, minutes, seconds };
-  }
-  if (totalDays >= 1) {
-    return { tier: 'DAYS', months: 0, days: totalDays, hours, minutes, seconds };
-  }
-  return { tier: 'HOURS', months: 0, days: 0, hours, minutes, seconds };
-}
-```
-
-- **> 30 hari (`MONTHS`)**: Render 5 kotak (`BULAN`, `HARI`, `JAM`, `MENIT`, `DETIK`).
-- **1–30 hari (`DAYS`)**: Render 4 kotak (`HARI`, `JAM`, `MENIT`, `DETIK`).
-- **< 24 jam (`HOURS`)**: Render 3 kotak (`JAM`, `MENIT`, `DETIK`).
-- Selalu tampilkan keterangan tanggal berakhir lokal di bawah timer (`Berakhir 31 Desember 2026, 23:59 WIB`).
+| Prioritas | Kondisi Evaluasi | Badge Status | Tombol Aksi |
+|---|---|---|---|
+| **1** | `claimed?.isUsed === true` | `Sudah Digunakan` (`slate`) | Disabled (`Sudah Digunakan`) |
+| **2** | `claimed && !claimed.isUsed` | `Tersimpan di Akun` (`emerald`) | Link **`Gunakan →`** (`/checkout?voucher={id}`) |
+| **3** | `lifecycleStatus === 'UPCOMING'` | `Segera Hadir` (`amber`) | Disabled (`Mulai DD MMM HH:mm WIB`) |
+| **4** | `urgency.isExhausted === true` | `Kuota Habis` (`slate`) | Disabled (`Kuota Habis`) |
+| **5** | Default (aktif, tersedia) | `100% Subsidi · Nx Pakai` | Tombol **`Klaim Kupon`** |
 
 ---
 
-## 5. Pra-Validasi Kelayakan via `POST /api/v1/vouchers/validate`
+## 4. Conversion UX di `/cart`, `/checkout`, dan `VoucherSelectorModal`
 
-Saat pengguna memilih voucher di `VoucherSelectorModal` atau mengubah item/kuantitas di `/cart` dan `/checkout`, kirim permintaan ke `POST /api/v1/vouchers/validate` agar **Category Eligibility Engine** (termasuk pewarisan kategori induk-anak `Elektronik & Gadget` → `Laptop & Komputer`, `Smartphone`, `Audio`, dsb.) dievaluasi langsung oleh server:
-
-```ts
-// Request POST /api/v1/vouchers/validate
-const validatePayload = {
-  voucherId: selectedVoucher.id,
-  userId: currentUser?.id,
-  subtotal: selectedSubtotal,
-  items: selectedCartItems.map((item) => ({
-    productId: item.productId,
-    price: item.price,
-    quantity: item.qty,
-    productName: item.name,
-  })),
-};
-```
-
-Respons dari `ParentOrderService.validateVoucherForCart`:
-
-```json
-{
-  "success": true,
-  "statusCode": 200,
-  "message": "Success",
-  "data": {
-    "isEligible": false,
-    "discountAmount": 0,
-    "categoryDisplayName": "Gadget & Elektronik",
-    "qualifyingSubtotal": 0,
-    "shortfallAmount": 1000000,
-    "message": "Voucher GADGETON50K hanya berlaku untuk produk kategori \"Gadget & Elektronik\". Produk dalam pesanan Anda tidak memenuhi syarat kategori tersebut."
-  },
-  "error": null,
-  "meta": {
-    "timestamp": "2026-11-24T07:20:00.000Z",
-    "path": "/api/v1/vouchers/validate",
-    "requestId": "req-vch-101",
-    "durationMs": 9
-  }
-}
-```
-
-Aturan UI berdasarkan hasil validasi:
-
-- Jika `data.isUsed === true`: Nonaktifkan opsi, tampilkan badge **`Sudah Digunakan`**, dan hapus dari `localStorage` lokal (auto-deselect jika datang dari `/checkout?voucher={id}`).
-- Jika `data.isEligible === false`: Tampilkan pesan `data.message` dan panduan nominal kekurangan (`shortfallAmount`) dalam banner amber tanpa mengizinkan kalkulasi diskon fiktif.
-- Jika `data.isEligible === true`: Terapkan potongan sebesar `data.discountAmount` dan teruskan `?voucher={voucherId}` saat navigasi dari `/cart` ke `/checkout`.
-
-> [!WARNING] Implementation Note
-> `VoucherController.validateVoucher` saat ini menerima `@Body() body: any` tanpa DTO `class-validator` dan belum diproteksi `JwtAuthGuard`. Selain itu, saat `validateVoucherEligibility` gagal karena shortfall kategori di `ParentOrderService`, `catch` block mengembalikan `qualifyingSubtotal: 0` dan `shortfallAmount: Number(voucher.minPurchase)` (nilai penuh `minPurchase`, bukan selisih), sementara pesan detail kekurangan yang presisi terdapat pada field `message`. Tampilkan `data.message` sebagai teks panduan utama ke pembeli.
+- **Auto-Best `★ Paling Hemat`**:
+  - Di `VoucherSelectorModal`, daftar dompet diurutkan otomatis dengan pemenang penghematan terbesar di posisi teratas berlabel `★ Paling Hemat`.
+  - Di `/cart`, jika belum ada voucher terpasang tetapi ada voucher eligible di dompet, tampil banner 1-klik *"Hemat Rp X dengan KODE — Pakai"*.
+- **1-Click Claim & Pakai**: Di bagian bawah `VoucherSelectorModal`, voucher publik aktif yang belum diklaim langsung bisa diklaim dan dipilih dalam 1 klik tanpa meninggalkan checkout.
+- **Upsell AOV Progress Bar**: Voucher yang belum memenuhi `minPurchase` atau kategori menampilkan progress bar + tombol deep-link *"Tambah Produk →"* menuju `/shop?category={slug}` (atau `/shop`).
+- **Debounced Zero-Trust Validation di `/checkout`**: Setiap perubahan voucher atau item memicu `POST /api/vouchers/validate` (debounce 300ms) sehingga nominal diskon yang tampil di ringkasan tagihan selalu sinkron 100% dengan perhitungan server sebelum klik *"Bayar Sekarang"*.
 
 ---
 
-## 6. Protokol Anti-Zombie Voucher (Aturan Wajib Client)
-
-Insiden *Zombie Voucher* terjadi ketika kupon yang sudah terpakai (`isUsed: true`) muncul kembali dari cache `localStorage` (`larisin_claimed_vouchers`) pada transaksi berikutnya. Terapkan **3 aturan mutlak** berikut di `orderService`:
-
-1. **Reactive Pruning terhadap Server SSOT**: Setiap kali `GET /api/v1/vouchers/my?includeUsed=true` berhasil, **pangkas** `localStorage['larisin_claimed_vouchers']` agar hanya menyimpan ID voucher yang benar-benar berstatus `isUsed === false` dan belum kedaluwarsa. Dilarang keras melakukan *unconditional merge* dari `localStorage` ke hasil server.
-2. **Immediate Removal on Checkout**: Begitu `POST /api/v1/orders/parent` dengan `voucherId` mengembalikan `201 Created`, segera panggil `removeClaimedVoucher(voucherId)` untuk menghapus kupon dari `localStorage`.
-3. **Never Swallow `400 Bad Request` on Claim**: Pada fungsi `claimVoucher(voucherId)`, **dilarang menelan error 400** (misalnya karena kupon sudah dipakai `isUsed: true` atau kuota habis). Ekstrak pesan resmi dari `err.response?.data?.message`, tampilkan ke pengguna via Toast, dan jika pesan menunjukkan voucher sudah pernah dipakai, segera pangkas ID tersebut dari `localStorage`.
-
-Contoh implementasi *reactive pruning* pada `orderService`:
-
-```ts
-export async function syncMyVouchers(): Promise<UserVoucherRecord[]> {
-  const res = await apiClient.get('/api/v1/vouchers/my', {
-    params: { includeUsed: 'true' },
-  });
-  const serverVouchers: UserVoucherRecord[] = res.data?.data ?? [];
-
-  // Reactive pruning: buang seluruh ID yang sudah terpakai/hilang dari localStorage
-  const validActiveIds = serverVouchers
-    .filter((v) => !v.isUsed && new Date(v.voucher.expiresAt).getTime() > Date.now())
-    .map((v) => v.voucherId);
-
-  localStorage.setItem('larisin_claimed_vouchers', JSON.stringify(validActiveIds));
-  return serverVouchers;
-}
-```
-
----
-
-## 7. Referensi Terkait
+## 5. Referensi Terkait
 
 - [API Vouchers & Promos](../30-api-reference/vouchers-and-promos.md)
-- [Alur Voucher & Keamanan Promo](../20-business-flows/vouchers-and-promo-security.md)
-- [History: Hardening Keamanan Promo & Voucher](../99-history/2026-promo-voucher-security-hardening.md)
-- [ADR-0003: Platform-Funded Voucher Subsidy & SubOrder GMV SSOT](../90-decisions/ADR-0003-platform-funded-voucher-subsidy-and-suborder-gmv-ssot.md)
+- [Siklus Hidup Voucher & Keamanan Promo](../20-business-flows/vouchers-and-promo-security.md)
+- [Integrasi Frontend B2B Admin & Vendor](./b2b-admin-voucher-management-ui.md)
