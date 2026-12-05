@@ -1,47 +1,83 @@
-import { execSync } from 'child_process';
-import { readFileSync } from 'fs';
-import { resolve } from 'path';
+import { execFileSync } from 'node:child_process';
+import { readdirSync, existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 
-// Parse .env manually
-const envPath = resolve(import.meta.dirname, '../.env');
-const envContent = readFileSync(envPath, 'utf8');
-const env = {};
-envContent.split('\n').forEach(line => {
-  const match = line.match(/^([A-Z_]+)="?(.+?)"?$/);
-  if (match) {
-    env[match[1]] = match[2];
+/**
+ * Dynamic multi-schema Prisma push helper for LOCAL DEVELOPMENT.
+ *
+ * Improvements (2026 Enterprise Standard):
+ * - Auto-discovers every `src/prisma/<module>/schema.prisma` (zero hardcoding for new modules).
+ * - Blocks accidental execution when `NODE_ENV === 'production'`.
+ * - Relies on `prisma.config.ts` dynamic `<MODULE>_DATABASE_URL` auto-resolution.
+ * - Supports `--only=<module>` (e.g. `node scripts/push-schemas.mjs --only=product-catalog`)
+ *   and opt-in `--accept-data-loss` (never forces destructive data loss silently).
+ * - Exits with non-zero code (1) if any schema push fails so CI/scripts never get a false green.
+ */
+if ((process.env.NODE_ENV || '').toLowerCase() === 'production') {
+  console.error(
+    '[push-schemas] Refusing to run `prisma db push` in production. Use versioned migrations (`prisma migrate deploy`) instead.',
+  );
+  process.exit(1);
+}
+
+const args = process.argv.slice(2);
+const acceptDataLoss = args.includes('--accept-data-loss');
+const onlyArg = args.find((arg) => arg.startsWith('--only='));
+const onlyModules = onlyArg
+  ? new Set(
+      onlyArg
+        .slice('--only='.length)
+        .split(',')
+        .map((m) => m.trim().toLowerCase())
+        .filter(Boolean),
+    )
+  : null;
+
+const monolithDir = resolve(import.meta.dirname, '..');
+const prismaRootDir = resolve(monolithDir, 'src/prisma');
+
+const discoveredModules = readdirSync(prismaRootDir, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+  .filter((moduleName) => existsSync(resolve(prismaRootDir, moduleName, 'schema.prisma')))
+  .filter((moduleName) => !onlyModules || onlyModules.has(moduleName.toLowerCase()))
+  .sort();
+
+if (discoveredModules.length === 0) {
+  console.error('[push-schemas] No matching Prisma schemas found under src/prisma/.');
+  process.exit(1);
+}
+
+const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+const failedModules = [];
+
+for (const moduleName of discoveredModules) {
+  const relativeSchemaPath = `src/prisma/${moduleName}/schema.prisma`;
+  const prismaArgs = ['prisma', 'db', 'push', `--schema=${relativeSchemaPath}`];
+  if (acceptDataLoss) {
+    prismaArgs.push('--accept-data-loss');
   }
-});
 
-const schemas = [
-  { path: 'src/prisma/user/schema.prisma', envVar: 'USER_DATABASE_URL' },
-  { path: 'src/prisma/vendor/schema.prisma', envVar: 'VENDOR_DATABASE_URL' },
-  { path: 'src/prisma/product-catalog/schema.prisma', envVar: 'PRODUCT_DATABASE_URL' },
-  { path: 'src/prisma/order/schema.prisma', envVar: 'ORDER_DATABASE_URL' },
-  { path: 'src/prisma/payment/schema.prisma', envVar: 'PAYMENT_DATABASE_URL' },
-  { path: 'src/prisma/notification/schema.prisma', envVar: 'NOTIFICATION_DATABASE_URL' },
-  { path: 'src/prisma/blog/schema.prisma', envVar: 'BLOG_DATABASE_URL' },
-  { path: 'src/prisma/review/schema.prisma', envVar: 'REVIEW_DATABASE_URL' },
-  { path: 'src/prisma/chat/schema.prisma', envVar: 'CHAT_DATABASE_URL' },
-];
-
-for (const schema of schemas) {
-  console.log(`Pushing schema: ${schema.path} using ${schema.envVar}`);
-  const url = env[schema.envVar];
-  if (!url) {
-    console.warn(`URL for ${schema.envVar} not found in .env`);
-    continue;
-  }
+  console.log(`\n==> Pushing schema: ${relativeSchemaPath}`);
   try {
-    const monolithDir = resolve(import.meta.dirname, '..');
-    const cmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-    execSync(`${cmd} prisma db push --schema=${schema.path} --accept-data-loss`, {
+    execFileSync(npxCmd, prismaArgs, {
       cwd: monolithDir,
-      env: { ...process.env, PRISMA_DB_URL: url },
-      stdio: 'inherit'
+      env: process.env,
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
     });
-    console.log(`Successfully pushed ${schema.path}\n`);
-  } catch (err) {
-    console.error(`Failed to push ${schema.path}`);
+    console.log(`✔ Successfully pushed ${relativeSchemaPath}`);
+  } catch {
+    console.error(`✖ Failed to push ${relativeSchemaPath}`);
+    failedModules.push(moduleName);
   }
 }
+
+if (failedModules.length > 0) {
+  console.error(
+    `\n[push-schemas] Completed with ${failedModules.length} failure(s): ${failedModules.join(', ')}`,
+  );
+  process.exit(1);
+}
+
+console.log(`\n✔ All ${discoveredModules.length} Prisma schema(s) synchronized successfully.`);

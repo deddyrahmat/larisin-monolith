@@ -69,16 +69,22 @@ npx tsx --env-file=.env scripts/seed/seed-vendor.ts
 
 ---
 
-## 3. Mempercayai Exit Code `0` dari `push-schemas.mjs` atau Menjalankannya di Produksi
+## 3. Menjalankan `push-schemas.mjs` di Produksi atau Memakai `--accept-data-loss` Sembarangan
 
-**Masalah**: `scripts/push-schemas.mjs` mengeksekusi `prisma db push --accept-data-loss` (baris 38) dan menelan error di blok `catch` tanpa memanggil `process.exit(1)` (baris 44–46). Di produksi, `--accept-data-loss` dapat menghapus kolom/data pelanggan secara permanen, sementara di CI/skrip otomatis kegagalan push tidak terdeteksi.
+**Aturan**: `scripts/push-schemas.mjs` telah diperbarui agar:
+- Menolak berjalan secara otomatis bila `NODE_ENV === 'production'` (fail-fast `exit 1`).
+- Otomatis memindai semua `src/prisma/*/schema.prisma` dan mengandalkan auto-resolver `prisma.config.ts` (`process.env` → fallback `.env`).
+- **Tidak lagi memaksa `--accept-data-loss`** secara default (hanya aktif bila flag `--accept-data-loss` diberikan secara eksplisit) serta mengembalikan exit code `1` jika ada skema yang gagal.
 
 ```bash
-# BAD: Menjalankan push-schemas di staging/produksi atau mengandalkan $? == 0
-node scripts/push-schemas.mjs && echo "Pasti sukses!"
+# BAD: Memaksa push skema di produksi
+NODE_ENV=production node scripts/push-schemas.mjs
 
-# GOOD: Gunakan push-schemas HANYA di local dev (sambil cek log output),
-# dan gunakan migrasi SQL terversi di staging/produksi
+# GOOD: Local dev (semua modul atau 1 modul tertentu)
+node scripts/push-schemas.mjs --only=product-catalog
+npx prisma db push --schema=src/prisma/product-catalog/schema.prisma
+
+# GOOD: Staging / Produksi wajib menggunakan migrasi SQL terversi (otomatis membaca ORDER_DATABASE_URL dari process.env)
 npx prisma migrate deploy --schema=src/prisma/order/schema.prisma
 ```
 

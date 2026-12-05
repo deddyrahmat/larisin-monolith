@@ -126,7 +126,7 @@ Seluruh berkas yang ada di dalam `scripts/` per `2026-11-28`:
 
 | # | Path Berkas | Kategori | Fungsi Utama & Catatan Penting |
 | :-: | :--- | :--- | :--- |
-| 1 | `scripts/push-schemas.mjs` | Schema Sync (Dev) | Mem-parsing `.env` dan menjalankan `prisma db push --accept-data-loss` ke seluruh 9 database. **Hanya untuk pengembangan lokal** — lihat catatan peringatan di bawah. |
+| 1 | `scripts/push-schemas.mjs` | Schema Sync (Dev) | Memindai seluruh `src/prisma/*/schema.prisma` secara otomatis dan menjalankan `prisma db push` (memanfaatkan auto-resolver `prisma.config.ts`). Mendukung `--only=<mod1,mod2>` dan `--accept-data-loss` opt-in, memblokir `NODE_ENV=production`, serta mengembalikan exit code `1` saat gagal. |
 | 2 | `scripts/test-auth-modular.ts` | Verification Script | Suite 11 uji fungsional modular Auth menggunakan mock Redis dan mock Prisma (tanpa butuh DB/Redis aktif). |
 | 3 | `scripts/test-ws.ts` | Verification Script | Uji integrasi handshake Socket.IO + `SocketIoAdapter` pada Fastify (membutuhkan port `9888` bebas). |
 | 4 | `scripts/migrate/01-add-order-process-permissions.ts` | Data Migration | Upsert izin `order:process`, `order:ship`, dan `order:cancel` ke `larisin_users` lalu memasangkannya ke role `Vendor Owner`. Jalankan dengan `npx tsx --env-file=.env ...`. |
@@ -153,7 +153,7 @@ Seluruh berkas yang ada di dalam `scripts/` per `2026-11-28`:
 > 2. **Tidak Ada Workflow CI (`.github/workflows/`)**: Repositori belum memiliki pipeline CI otomatis untuk menegakkan `typecheck`, `lint`, dan unit test pada setiap Pull Request. Verifikasi manual sebelum PR menjadi tanggung jawab mutlak author dan reviewer.
 > 3. **Dual Lockfiles (`pnpm-lock.yaml` dan `package-lock.json`)**: Kedua lockfile berada bersamaan di root `larisin-monolith/`. Jangan mencampur instalasi paket antara `pnpm` dan `npm` tanpa menyelaraskan lockfile agar versi dependensi (terutama Prisma 7 dan NestJS 12) tidak mengalami drift.
 > 4. **Skrip Usang `scripts/seed/copy-seeds.mjs`**: Jangan pernah mengeksekusi `copy-seeds.mjs` karena akan mencari direktori legacy `../microservice-larisin` dan **menimpa `scripts/seed/run-all.ts`** dengan template lama yang kehilangan fitur filter CLI!
-> 5. **Perilaku `scripts/push-schemas.mjs`**: Skrip ini memaksa `--accept-data-loss` dan menangkap error tanpa mengatur exit code non-zero (`catch` hanya mencetak `console.error`). Selalu baca output terminal hingga baris terakhir saat menjalankan `node scripts/push-schemas.mjs`.
+> 5. **Perilaku `scripts/push-schemas.mjs` & `prisma.config.ts` (Diperbarui 2026-12-05)**: `prisma.config.ts` kini otomatis memetakan `--schema=src/prisma/<mod>/schema.prisma` ke `<MOD>_DATABASE_URL` (`process.env` terlebih dahulu, lalu fallback `.env`; tetap menghormati `PRISMA_DB_URL` bila diset eksplisit). `scripts/push-schemas.mjs` tidak lagi memaksa `--accept-data-loss`, menolak berjalan di `NODE_ENV=production`, dan mengembalikan exit code `1` bila ada kegagalan.
 
 ---
 

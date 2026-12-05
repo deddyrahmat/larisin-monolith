@@ -44,23 +44,26 @@ flowchart TD
 
 Setiap *bounded context* memiliki database PostgreSQL dan output Prisma Client sendiri agar batas data tetap bersih.
 
-1. Buat berkas `src/prisma/<mod>/schema.prisma` dengan generator output unik:
+1. Buat berkas `src/prisma/<mod>/schema.prisma` dengan generator output unik (Prisma 7 tidak lagi menaruh `url` di dalam `schema.prisma`; koneksi CLI otomatis diselesaikan oleh `prisma.config.ts`):
 
 ```prisma
 generator client {
-  provider = "prisma-client-js"
-  output   = "../../../node_modules/@prisma/client-<mod>"
+  provider   = "prisma-client-js"
+  engineType = "binary"
+  output     = "../../../node_modules/@prisma/client-<mod>"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("<MOD>_DATABASE_URL")
 }
 ```
 
 2. Tambahkan `<MOD>_DATABASE_URL` dan `DB_POOL_MAX_<MOD>` ke `.env.example` dan `.env` lokal Anda, serta daftarkan pembuatan database `larisin_<mod>s` pada inisialisasi PostgreSQL Docker.
 3. Tambahkan perintah `npx prisma generate --schema=src/prisma/<mod>/schema.prisma` ke script `"prisma:generate"` di `package.json`.
-4. Tambahkan entri `{ path: 'src/prisma/<mod>/schema.prisma', envVar: '<MOD>_DATABASE_URL' }` ke array `schemas` di `scripts/push-schemas.mjs` (untuk dev lokal) dan siapkan migrasi terversi (`prisma migrate dev`) untuk staging/produksi.
+4. **Auto-Discovery Prisma 7 CLI (`prisma.config.ts` & `scripts/push-schemas.mjs`)**: Selama variabel environment mengikuti konvensi `<MOD>_DATABASE_URL` (contoh: `src/prisma/affiliate/schema.prisma` → `AFFILIATE_DATABASE_URL`), **tidak perlu lagi mengedit `prisma.config.ts` maupun `scripts/push-schemas.mjs`**. Jalankan langsung:
+   - Local dev: `npx prisma db push --schema=src/prisma/<mod>/schema.prisma` atau `node scripts/push-schemas.mjs --only=<mod>`
+   - Staging/Produksi: `npx prisma migrate deploy --schema=src/prisma/<mod>/schema.prisma`
+   *(Jika nama env berbeda dari nama folder modul — seperti `product-catalog` → `PRODUCT_DATABASE_URL` — tambahkan alias di `PRISMA_SCHEMA_ENV_ALIASES` pada `src/core/database/prisma-config.resolver.ts`.)*
 
 ---
 
