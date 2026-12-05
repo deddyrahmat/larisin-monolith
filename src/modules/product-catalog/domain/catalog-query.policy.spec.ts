@@ -2,13 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { LruTtlCache } from './lru-ttl-cache.js';
 import {
+  DEFAULT_MAX_CATALOG_PRICE,
   SortOption,
   buildCatalogCacheKey,
   isAuthorizedShopCatalogReader,
   isInvalidPriceRange,
   parseSafePositiveInt,
   resolveCatalogOrderBy,
+  resolveMaxCatalogPrice,
   resolveVendorTotalStrategy,
+  sanitizeProductDescriptionHtml,
 } from './catalog-query.policy.js';
 
 void describe('Catalog Query Pure Domain Policy (SYNC-01 s/d SYNC-06)', () => {
@@ -300,6 +303,26 @@ void describe('Catalog Query Pure Domain Policy (SYNC-01 s/d SYNC-06)', () => {
       assert.equal(resolveVendorTotalStrategy({ status: 'INACTIVE' }), 'STATUS_INACTIVE');
       assert.equal(resolveVendorTotalStrategy({ hasDiscount: true }), 'STATUS_PROMO');
       assert.equal(resolveVendorTotalStrategy({ productType: '_deals' }), 'STATUS_PROMO');
+    });
+  });
+
+  void describe('Phase 2 Hardening: Dynamic MAX_CATALOG_PRICE & Zero-Dependency HTML Sanitizer', () => {
+    void it('resolveMaxCatalogPrice membaca override env valid dan fallback aman ke Rp 1 Miliar', () => {
+      assert.equal(resolveMaxCatalogPrice({}), DEFAULT_MAX_CATALOG_PRICE);
+      assert.equal(resolveMaxCatalogPrice({ MAX_CATALOG_PRICE: '250000000' }), 250_000_000);
+      assert.equal(resolveMaxCatalogPrice({ MAX_CATALOG_PRICE: '-500' }), DEFAULT_MAX_CATALOG_PRICE);
+      assert.equal(resolveMaxCatalogPrice({ MAX_CATALOG_PRICE: 'invalid' }), DEFAULT_MAX_CATALOG_PRICE);
+    });
+
+    void it('sanitizeProductDescriptionHtml menghapus script/iframe/onerror/javascript: namun mempertahankan formatting aman', () => {
+      const dirty =
+        '<p><strong>Laptop Pro</strong></p><script>alert(1)</script><img src="x" onerror="alert(2)"><a href="javascript:evil()">Klik</a><ul><li>RAM 16GB</li></ul>';
+      const clean = sanitizeProductDescriptionHtml(dirty);
+      assert.ok(clean.includes('<p><strong>Laptop Pro</strong></p>'));
+      assert.ok(clean.includes('<ul><li>RAM 16GB</li></ul>'));
+      assert.equal(clean.includes('<script'), false);
+      assert.equal(clean.includes('onerror'), false);
+      assert.equal(clean.includes('javascript:'), false);
     });
   });
 });

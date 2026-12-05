@@ -29,10 +29,12 @@ import {
   CATALOG_CACHE_MAX_ENTRIES,
   buildCatalogCacheKey,
   computeVariantUpdatePlan,
+  isAuthorizedForShopAction,
   isAuthorizedShopCatalogReader,
   isInvalidPriceRange,
   resolveCatalogOrderBy,
   resolveVendorTotalStrategy,
+  sanitizeProductDescriptionHtml,
   type PublicReadUserContext,
 } from '../domain/catalog-query.policy.js';
 
@@ -159,13 +161,30 @@ export class ProductCatalogService {
 
     const hasDiscount = (createProductDto.discountPercent || 0) > 0;
 
+    // Separation of Duties (Shopee Seller Centre Standard):
+    // Setting product discounts requires explicit `promotion:manage` (or `shop:manage`) permission.
+    if (
+      hasDiscount &&
+      actor?.tenantPermissions &&
+      Object.keys(actor.tenantPermissions).length > 0 &&
+      !isAuthorizedForShopAction(actor.tenantPermissions, vendorId, ['promotion:manage'])
+    ) {
+      throw new ForbiddenAppException(
+        'Akses ditolak: izin "promotion:manage" diperlukan untuk mengatur diskon produk',
+        ErrorCode.INSUFFICIENT_PERMISSION,
+        { requiredAction: 'promotion:manage', shopId: vendorId },
+      );
+    }
+
+    const sanitizedDescription = sanitizeProductDescriptionHtml(createProductDto.description);
+
     let product: any;
     try {
       product = await this.prisma.product.create({
         data: {
           name: createProductDto.name,
           slug: createProductDto.slug,
-          description: createProductDto.description,
+          description: sanitizedDescription,
           price: finalPrice,
           stock: finalStock,
           discountPercent: createProductDto.discountPercent || 0,
@@ -675,6 +694,21 @@ export class ProductCatalogService {
       updateProductDto.discountPercent !== undefined &&
       Number(updateProductDto.discountPercent) !== Number(product.discountPercent);
 
+    // Separation of Duties (Shopee Seller Centre Standard):
+    // Warehouse staff (`product:update` only) cannot mutate `discountPercent` without `promotion:manage`.
+    if (
+      isDiscountChanged &&
+      actor?.tenantPermissions &&
+      Object.keys(actor.tenantPermissions).length > 0 &&
+      !isAuthorizedForShopAction(actor.tenantPermissions, vendorId, ['promotion:manage'])
+    ) {
+      throw new ForbiddenAppException(
+        'Akses ditolak: izin "promotion:manage" diperlukan untuk mengubah diskon produk',
+        ErrorCode.INSUFFICIENT_PERMISSION,
+        { requiredAction: 'promotion:manage', productId: id, shopId: vendorId },
+      );
+    }
+
     // P1-5: Validate and persist categoryId updates instead of silently dropping them
     let validatedCategoryId: string | undefined;
     if (
@@ -728,7 +762,9 @@ export class ProductCatalogService {
         data: {
           name: updateProductDto.name,
           slug: updateProductDto.slug,
-          description: updateProductDto.description,
+          ...(updateProductDto.description !== undefined && {
+            description: sanitizeProductDescriptionHtml(updateProductDto.description),
+          }),
           price: updatedPrice,
           stock: updatedStock,
           discountPercent: updateProductDto.discountPercent,

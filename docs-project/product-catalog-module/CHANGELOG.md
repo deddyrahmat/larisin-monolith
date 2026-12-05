@@ -24,6 +24,10 @@ Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `product-cat
 - **`HARDEN-BE-02` (`FindProductsDto` Hardening)**: Menegakkan `@IsInt()` + `@Max(10_000)` pada `page`, `@IsInt()` pada `limit`, `@Max(1_000_000_000)` pada `minPrice`/`maxPrice`, transform anti empty-string coercion (`?maxPrice=` → `undefined`, `?page=` → `1`), *allowlist* pada `sortBy`/`sortOrder`/`status` (anti *cache eviction DoS*), serta penyelarasan transform boolean `inStock`.
 - **`HARDEN-BE-03` (Cache Integrity & Strict Multi-Tenant RBAC)**: Mengganti `buildCatalogCacheKey` dari `.join('|')` ke `JSON.stringify([...])` dengan kanonikalisasi alias `sortBy`/`sortOrder`, serta membatasi fallback legacy `userContext.shopId` di `isAuthorizedShopCatalogReader` hanya bila `tenant_permissions` kosong.
 - **`HARDEN-BE-04` (Autocomplete Query Performance & Determinism)**: Memangkas over-fetch `variants` & seluruh foto pada `ProductCatalogService.search()` menjadi `images: { take: 1, orderBy: { createdAt: 'asc' } }`, proyeksi `category` ringkas, dan ranking deterministik `[{ totalSold: 'desc' }, { ratingScore: 'desc' }, { createdAt: 'desc' }]`, plus `orderBy: { createdAt: 'asc' }` pada `images` di listing/related/discounts.
+- **Phase 2 End-to-End Hardening (RBAC Diskon, Dynamic Price Ceiling & Zero-Dependency XSS Defense)**:
+  - Penegakan izin `promotion:manage` pada `ProductCatalogService.create()` (`discountPercent > 0`) dan `update()` (perubahan `discountPercent`) untuk *Separation of Duties* peran `Operasional Gudang`.
+  - Konfigurasi plafon harga dinamis `resolveMaxCatalogPrice()` melalui env `MAX_CATALOG_PRICE` (default aman `1_000_000_000`) diterapkan konsisten pada `FindProductsDto`, `CreateProductDto`, dan `UpdateProductDto`.
+  - Sanitasi HTML *zero-dependency* `sanitizeProductDescriptionHtml()` pada persistensi deskripsi produk (dipasangkan dengan allowlist `DOMParser` di B2B Admin/Vendor & B2C PDP).
 
 ---
 

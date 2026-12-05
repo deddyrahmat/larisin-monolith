@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: how-to
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/controller/category.controller.ts
   - src/modules/product-catalog/service/category.service.ts

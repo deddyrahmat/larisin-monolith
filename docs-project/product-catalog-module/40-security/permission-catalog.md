@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: reference
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/controller/product-catalog.controller.ts
   - src/modules/product-catalog/controller/product-media.controller.ts
@@ -76,8 +76,8 @@ Seluruh izin berikut didefinisikan secara resmi pada `scripts/seed/seed-user.ts`
 | `product:delete` | Delete shop products | `ProductCatalogController.remove()` (`DELETE /api/v1/products/:id`) | `isTenantSpecific: true` |
 | `promotion:manage` | Manage shop promotions and product discounts | *(Niat awal: kelola diskon toko; tidak dicek khusus saat mengubah `discountPercent`!)* | **P0 Bug**: nama izin identik dengan global `promotion:manage`, sehingga membobol `/api/v1/admin/banners*` |
 
-> [!WARNING] Implementation Note
-> Saat vendor mengubah `discountPercent` melalui `PATCH /api/v1/products/:id`, endpoint tersebut hanya memeriksa `product:update`, **bukan** `promotion:manage`. Akibatnya staf dengan peran `Operasional Gudang` (yang punya `product:update` tetapi tidak punya `promotion:manage`) tetap dapat mengubah diskon produk.
+> [!NOTE] Status Pembaruan (2026-12-05 — Phase 2 Hardening / Separation of Duties)
+> `ProductCatalogService.create()` (bila `discountPercent > 0`) dan `ProductCatalogService.update()` (bila nilai `discountPercent` berubah) kini **menegakkan izin tenant `promotion:manage`** (atau `shop:manage`) apabila `actor.tenantPermissions` terisi. Staf `Operasional Gudang` (`product:update` tanpa `promotion:manage`) tetap dapat memperbarui stok, harga dasar, dan deskripsi, namun otomatis ditolak (`403 INSUFFICIENT_PERMISSION`) jika mencoba memodifikasi diskon produk — selaras dengan standar *Shopee Sub-Account Platform*.
 
 ## Matriks 5 Vendor Preset Roles (`scripts/seed/seed-user.ts`)
 

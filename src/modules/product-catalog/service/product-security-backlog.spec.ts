@@ -514,6 +514,35 @@ void describe('Product Catalog Security Backlog (P0 & P1)', () => {
       assert.equal(capturedUpdateData.categoryId, 'cat_new');
       assert.equal(capturedUpdateData.variants.deleteMany, undefined);
       assert.equal(capturedUpdateData.variants.update[0].where.id, 'var_1');
+
+      // Separation of Duties: staf Operasional Gudang (product:update tanpa promotion:manage)
+      // ditolak mengubah discountPercent, tetapi tetap boleh mengubah stock.
+      const warehouseActor = makeActor({
+        roleName: 'VENDOR_STAFF',
+        tenantPermissions: { shop_alpha: ['product:read', 'product:update'] },
+      });
+      await assert.rejects(
+        () =>
+          service.update(
+            'prod_01',
+            { discountPercent: 25 },
+            'shop_alpha',
+            'VENDOR_STAFF',
+            warehouseActor,
+          ),
+        ForbiddenAppException,
+      );
+
+      // Mengubah stok saja tanpa mengubah discountPercent tetap diizinkan
+      await service.update(
+        'prod_01',
+        { stock: 20, description: '<p>Aman</p><script>alert(1)</script>' },
+        'shop_alpha',
+        'VENDOR_STAFF',
+        warehouseActor,
+      );
+      assert.equal(capturedUpdateData.stock, 20);
+      assert.equal(capturedUpdateData.description, '<p>Aman</p>');
     });
   });
 

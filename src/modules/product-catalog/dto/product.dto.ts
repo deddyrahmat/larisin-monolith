@@ -112,6 +112,7 @@ export class CreateProductDto {
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(1000)
+  @Max(MAX_CATALOG_PRICE)
   price?: number;
 
   @IsOptional()
@@ -197,7 +198,7 @@ export class UpdateProductDto {
   @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   slug?: string;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
-  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1000) price?: number;
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1000) @Max(MAX_CATALOG_PRICE) price?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) stock?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100) discountPercent?: number;
   @IsOptional() @IsString() shopId?: string;

@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: how-to
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-05
 source_of_truth:
   - src/modules/product-catalog/controller/product-catalog.controller.ts
   - src/modules/product-catalog/controller/product-media.controller.ts
@@ -55,13 +55,13 @@ sequenceDiagram
 
 ### 2.1 Aturan Form Produk & Varian Dinamis (`CreateProductDto` / `UpdateProductDto`)
 
-- **Validasi Dasar**: `price ≥ 1000` (Rp 1.000), `stock ≥ 0`, `discountPercent` antara `0..100`, `slug` wajib sesuai regex `^[a-z0-9]+(?:-[a-z0-9]+)*$`.
+- **Validasi Dasar**: `price` antara `1000..MAX_CATALOG_PRICE` (default Rp 1.000.000.000, dapat dikonfigurasi dinamis via env `MAX_CATALOG_PRICE`), `stock ≥ 0`, `discountPercent` antara `0..100` (mutasi diskon dilindungi izin `promotion:manage` di UI `ProductFormPage.tsx` maupun backend), `slug` wajib sesuai regex `^[a-z0-9]+(?:-[a-z0-9]+)*$`, dan `description` disanitasi secara *zero-dependency* di backend (`sanitizeProductDescriptionHtml`) maupun frontend (`sanitizeRichTextHtml`).
 - **Varian Dinamis (`variantTypes` & `variants`)**:
   - Mendukung struktur fleksibel, misalnya `variantTypes: [{ name: "RAM", options: ["8GB", "16GB"] }, { name: "Warna", options: ["Hitam", "Silver"] }]`.
   - Setiap entri pada `variants[]` menyimpan `{ name, attributes, priceOffset, stock, sku }`.
   - Jika `variants` dikirim tanpa `stock` produk induk, backend otomatis menghitung `stock = SUM(variant.stock)`. Jika `price` induk kosong/0, backend menggunakan `min(priceOffset)` atau fallback `1000`.
 - **Update Gambar & Varian**: `PATCH /api/v1/products/:id` mengganti seluruh daftar `images` dan `variants` secara *replace-all* (`deleteMany: {}` + `create`) apabila properti tersebut dikirim dalam payload JSON. **Jangan kirim properti `images` atau `variants` jika hanya memperbarui harga, diskon, atau status aktif.**
-- **Toggle Status Cepat**: Gunakan `PATCH /api/v1/products/:id/status` dengan body `{ "isActive": true | false }` (atau `{ "status": "ACTIVE" | "INACTIVE" }`).
+- **Toggle Status Cepat**: Gunakan `PATCH /api/v1/products/:id/status` dengan body `{ "isActive": true | false, "status": "ACTIVE" | "INACTIVE", "shopId": "<shopId>" }` dan header `X-Shop-Id` (tanpa header legacy `X-Tenant-Id` maupun query `shopId`).
 
 > [!WARNING] Implementation Note
 > **[P0 Security Gap — Backend Fix Wajib Sebelum Produksi]**: Seluruh 3 endpoint di `ProductMediaController` (`POST /products/:productId/media/image`, `video/initiate`, `video/complete`) saat ini **belum memasang `@UseGuards(JwtAuthGuard, PermissionsGuard)`** di backend (`src/modules/product-catalog/controller/product-media.controller.ts`). Tetap kirim header `Authorization: Bearer <accessToken>` dan `X-Shop-Id` dari `remote-vendor` agar frontend **siap tanpa perubahan** begitu patch P0 guard backend diterapkan (lihat [protecting-a-catalog-endpoint.md](../50-guides/protecting-a-catalog-endpoint.md)).
