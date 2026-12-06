@@ -88,7 +88,7 @@ Mendaftarkan akun baru dengan peran bawaan `CUSTOMER`. Mendukung dua mode berdas
 | :--- | :--- | :--- | :--- |
 | `email` | `string` | Ya | Format email valid (`@IsEmail`), maksimal 255 karakter, dinormalisasi ke lowercase & trimmed (`normalizeEmail`). |
 | `name` | `string` | Ya | String, otomatis `.trim()`, panjang 2–100 karakter. |
-| `password` | `string` | Ya | String, panjang 8–128 karakter, wajib mengandung huruf besar, huruf kecil, dan angka atau simbol. |
+| `password` | `string` | Ya | Panjang 8–72 karakter dan maksimal 72 byte UTF-8 (batas bcrypt), wajib mengandung huruf besar, huruf kecil, serta angka atau simbol. |
 
 **Contoh cURL:**
 
@@ -956,7 +956,7 @@ curl -X POST http://localhost:8010/api/v1/auth/refresh \
 
 ### 3.4 Keluar Sesi / Logout (`POST /api/v1/auth/logout`)
 
-Menghapus cookie sesi browser dan mencabut sesi di Redis, serta mencatat audit log `LOGOUT`. Menggunakan `OptionalJwtAuthGuard` agar tombol logout tetap sukses (idempotent) meskipun Access Token sudah kedaluwarsa.
+Menghapus cookie sesi browser dan mencabut sesi di Redis, serta mencatat audit log `LOGOUT`. Menggunakan `OptionalJwtAuthGuard` agar logout perangkat saat ini tetap idempoten meskipun Access Token sudah kedaluwarsa. Pencabutan seluruh sesi memerlukan Access Token valid atau refresh token terverifikasi yang masih aktif di Redis.
 
 **Metadata Endpoint:**
 
@@ -967,10 +967,12 @@ Menghapus cookie sesi browser dan mencabut sesi di Redis, serta mencatat audit l
 
 | Field | Tipe | Wajib | Keterangan |
 | :--- | :--- | :--- | :--- |
-| `scope` | `'current' \| 'all'` | Tidak | Default `'current'`: menghapus cookie untuk `X-Client-App` aktif saja. `'all'`: menghapus cookie `b2b-portal`, `b2c-storefront`, dan `trusted_device`. |
+| `scope` | `'current' \| 'all'` | Tidak | Default `'current'`: mencabut sesi perangkat saat ini menggunakan `jti` dari refresh token terverifikasi dan menghapus cookie `X-Client-App` aktif. `'all'`: mencabut semua sesi bila Access Token valid, atau bila refresh token cocok dengan identitas pengguna dan `jti`-nya masih aktif di Redis; lalu menghapus cookie B2C, B2B, serta `trusted_device`. |
+| `refreshToken` | `string` | Tidak | Token refresh aktif untuk klien native yang tidak memakai cookie. Token diverifikasi sebelum `jti` dipakai. Klien web menggunakan cookie refresh `HttpOnly`. |
 
-> [!WARNING] Implementation Note
-> Pada `AuthController.logout()`, parameter `jti` tidak diteruskan ke `AuthService.logout(userId, app, body?.scope)`. Akibatnya, bila `user` teridentifikasi dari Access Token, pemanggilan `logout` (baik `scope: 'current'` maupun `scope: 'all'`) saat ini mengeksekusi `tokenService.revokeAllSessions(userId)` di Redis. Perbedaan `scope: 'current'` vs `'all'` saat ini terutama berlaku pada pembersihan cookie browser (`current` hanya menghapus cookie app aktif; `all` menghapus cookie B2C, B2B, dan `trusted_device`).
+`scope: 'current'` tidak pernah ditingkatkan menjadi pencabutan semua sesi jika refresh token tidak tersedia atau tidak valid. Untuk klien native, kirim refresh token aktif; untuk klien web B2C/B2B, kirim cookie refresh otomatis melalui browser.
+
+Untuk `scope: 'all'` tanpa Access Token valid, backend menolak operasi bila refresh token telah dicabut/tidak aktif atau Redis tidak dapat membuktikan sesi aktif. Jika request menyertakan Access Token, identitas refresh token yang berbeda diabaikan sehingga `jti` milik pengguna lain tidak pernah digunakan.
 
 **Contoh cURL:**
 
@@ -1441,7 +1443,7 @@ Mengganti kata sandi secara atomik di PostgreSQL, menghapus `resetToken` (*one-t
 | Field | Tipe | Wajib | Aturan Validasi |
 | :--- | :--- | :--- | :--- |
 | `token` | `string` | Ya | Nilai `resetToken` dari tahap verifikasi OTP. |
-| `password` | `string` | Ya | **Perhatian: nama field adalah `password`** (bukan `newPassword`). Minimal 8 karakter, wajib kombinasi huruf besar, huruf kecil, serta angka atau simbol. |
+| `password` | `string` | Ya | **Perhatian: nama field adalah `password`** (bukan `newPassword`). Panjang 8–72 karakter dan maksimal 72 byte UTF-8, wajib kombinasi huruf besar, huruf kecil, serta angka atau simbol. |
 | `email` | `string` | Tidak | Opsional (`@IsEmail`). Jika disertakan, harus cocok dengan email pada sesi `resetToken`. |
 
 **Contoh cURL:**
@@ -1479,6 +1481,8 @@ curl -X POST http://localhost:8010/api/v1/auth/reset-password \
 | :--- | :--- | :--- |
 | `400` | `VALIDATION_ERROR` | `token` atau `password` tidak sesuai aturan DTO. |
 | `400` | `BAD_REQUEST` | Kata sandi kurang kompleks, `token` kedaluwarsa/sudah terpakai, `email` tidak cocok dengan sesi, atau akun nonaktif. |
+
+Token reset dikonsumsi secara atomik satu kali setelah validasi payload dan sesi; permintaan paralel tidak dapat memakai token yang sama lebih dari sekali.
 
 ---
 

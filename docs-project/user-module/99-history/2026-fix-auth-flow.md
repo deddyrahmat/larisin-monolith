@@ -5,7 +5,7 @@ doc_type: history
 status: resolved
 incident_date: 2026-04-15
 owner: "@tech-lead"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-06
 source_of_truth:
   - src/modules/auth/session/auth-cookie.service.ts
   - src/modules/auth/session/client-app.ts
@@ -77,3 +77,22 @@ Pada beberapa gelombang audit pasca-migrasi monolith (gelombang `fix-auth-flow`,
 - [Kontrak Integrasi SSO Handoff B2C ke B2B](../60-frontend-integration/b2b-sso-handoff.md)
 - [Step-Up OTP dan Strict Portal Segregation UI](../60-frontend-integration/step-up-and-rbac-ui-patterns.md)
 - [Kontrol Keamanan dan Rate Limiting](../40-security/security-controls.md)
+
+## 5. Sinkronisasi Splash dan Auth Lintas Klien (2026)
+
+Follow-up pada rancangan `mobile-splash-auth-2026-sync` menyelaraskan implementasi klien dengan kontrak backend:
+
+- Registrasi membatasi password pada 8–72 karakter dan 72 byte UTF-8; validasi server tetap menjadi otoritas. Alur OTP registrasi mengarahkan pengguna ke verifikasi dengan purpose yang tepat.
+- Alur reset password memvalidasi token sebelum submit, tidak mengirim email yang diasosiasikan sebagai sumber otorisasi, dan menjaga email/token OTP hanya di memori klien mobile.
+- Login mobile mendukung password, OTP, serta challenge 2FA adaptif; trusted-device dikirim melalui header perangkat dan pilihan tepercaya hanya ditawarkan pada purpose yang didukung backend.
+- Logout klien B2B meminta scope `current` secara eksplisit, sementara autentikasi browser tetap memakai cookie refresh `HttpOnly`.
+- Pemulihan sesi mobile menormalisasi respons `/auth/me` flat dan menolak payload yang tidak memiliki identitas. Detail kontrak endpoint dan batas password tercatat pada [Referensi API Autentikasi](../30-api-reference/auth.md).
+
+Verifikasi follow-up: mobile typecheck dan lint lulus; seluruh 30 suite mobile lulus (140 tes); backend typecheck dan suite hardening auth lulus (12 tes); storefront typecheck dan lint file auth lulus; typecheck seluruh workspace B2B lulus.
+
+## 6. Re-Audit Logout Scoped dan Proteksi Cache (2026-12-06)
+
+- `scope: 'all'` tanpa Access Token hanya diterima jika refresh token terverifikasi cocok dengan identitas dan `jti` sesi masih aktif di Redis. Pemeriksaan Redis bersifat fail-closed; refresh token milik user lain tidak dipakai untuk mencabut sesi.
+- Mobile mengecualikan logout dari auto-refresh, membuang cache Query dan state auth sementara saat sesi berakhir/logout, serta menghapus query reset-token saat reset berhasil atau dibatalkan.
+- UI mobile mengonfirmasi logout perangkat saat ini, mengunci multi-submit selama request, dan memberi peringatan bila server tidak mengonfirmasi logout meskipun state lokal dibersihkan.
+- Verifikasi akhir lintas 4 repositori (2026-12-06): backend auth unit tests **20/20 PASS** & `tsc --noEmit` 0 error; Web B2C storefront & Web B2B (`remote-admin`, `remote-vendor`) `tsc --noEmit` 0 error; Mobile **31/31 suite (151 tes) PASS**, `typecheck` & `eslint` 0 error, serta folder sementara `mobile-splash-auth-2026-sync` & `mobile-splash-auth-2026-reaudit-hardening` dibersihkan.
