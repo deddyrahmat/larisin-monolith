@@ -47,18 +47,20 @@ sequenceDiagram
     Note over Buyer,DB: Fase 1 — Tambah Item ke Keranjang (POST /api/v1/cart/items)
     Buyer->>Ctrl: POST /api/v1/cart/items { productId, shopId, quantity, price }
     Ctrl->>Svc: addItemToCart(req.user.id, dto)
-    Svc->>Prod: checkStockAvailability(productId, quantity)
+    Svc->>DB: Cari cart & item yang sudah ada (tanpa membuat cart baru)
+    Svc->>Prod: checkStockAvailability(productId, existingQuantity + quantity)
     alt Stok tidak cukup atau produk tidak aktif
         Prod-->>Svc: false
         Svc-->>Ctrl: throw BadRequestAppException (400 BAD_REQUEST)
         Ctrl-->>Buyer: 400 Error Envelope (UI rollback optimistic item)
     else Stok tersedia
         Prod-->>Svc: true
-        Svc->>DB: cart.findFirst({ where: { userId } }) atau cart.create()
-        Svc->>DB: cartItem.findFirst({ where: { cartId, productId, shopId } })
         alt Item sudah ada di keranjang
             Svc->>DB: cartItem.update({ quantity: existing.quantity + quantity })
         else Item baru
+            opt Cart belum ada
+                Svc->>DB: cart.create({ data: { userId } })
+            end
             Svc->>DB: cartItem.create({ cartId, productId, shopId, quantity, price })
         end
         DB-->>Svc: CartItem
@@ -93,15 +95,14 @@ Seluruh rute berada di bawah prefix `/api/v1/cart` dengan guard `@UseGuards(JwtA
 | Method & Path | HTTP Status | DTO & Aturan Validasi | Perilaku Service |
 |---|---|---|---|
 | `GET /api/v1/cart` | `200 OK` | Tidak ada body | Auto-create `Cart` jika belum ada, lalu hidrasi seluruh `items` memakai `PRODUCT_CONTRACT.getProductsBatch(productIds)`. |
-| `POST /api/v1/cart/items` | `201 Created` | `CreateCartItemDto`: `productId` (`@IsString`, `@IsNotEmpty`), `shopId` (`@IsString`, `@IsNotEmpty`), `quantity` (`@IsNumber`, `@Min(1)`), `price` (`@IsNumber`), opsional `variantId`, `variantName`. | Cek stok sinkron via `checkStockAvailability(productId, quantity)`. Jika kombinasi `(cartId, productId, shopId)` sudah ada, lakukan penambahan (`existingItem.quantity + quantity`); jika belum, buat baris `CartItem` baru. |
+| `POST /api/v1/cart/items` | `201 Created` | `CreateCartItemDto`: `productId` (`@IsString`, `@IsNotEmpty`), `shopId` (`@IsString`, `@IsNotEmpty`), `quantity` (`@IsNumber`, `@Min(1)`), `price` (`@IsNumber`), opsional `variantId`, `variantName`. | Cari cart dan item yang sudah ada, lalu cek stok terhadap jumlah kumulatif (`existingItem.quantity + quantity`, atau `quantity` untuk item baru). Jika stok kurang, pesan tidak membocorkan ID produk dan `details` memuat `{ productId, requestedQuantity, existingQuantity }`. Cart baru dibuat hanya setelah validasi stok lolos. |
 | `PATCH /api/v1/cart/items/:itemId` | `200 OK` | `UpdateCartItemDto`: `quantity` (`@IsNumber`, `@Min(1)`). | Verifikasi kepemilikan (*anti-IDOR*) via `where: { id: cartItemId, cart: { userId } }`. Cek stok terhadap `quantity` baru lalu update. |
 | `DELETE /api/v1/cart/items/:itemId` | `204 No Content` | Param `itemId` | Verifikasi kepemilikan `where: { id: cartItemId, cart: { userId } }`, lalu hapus baris `CartItem`. |
 | `DELETE /api/v1/cart` | `204 No Content` | Tidak ada body | Panggil `getCartByUserId(userId)` lalu `cartItem.deleteMany({ where: { cartId: cart.id } })`. Header `Cart` tetap dipertahankan. |
 
 > [!WARNING] Implementation Note
 > 1. **Field Varian di DTO Belum Disimpan ke Database**: `CreateCartItemDto` menerima properti opsional `variantId` dan `variantName`, tetapi model `CartItem` di `src/prisma/order/schema.prisma` belum memiliki kolom varian, dan `CartService.addItemToCart()` hanya mendestrukturisasi `{ productId, shopId, quantity, price }`.
-> 2. **Cek Stok Tambahan pada Item Eksisting**: Saat `addItemToCart()` mendeteksi item yang sudah ada (`existingItem`), pengecekan `checkStockAvailability(productId, quantity)` dilakukan terhadap `quantity` tambahan (*delta*), bukan terhadap total kumulatif `existingItem.quantity + quantity`. Pengecekan kuantitas penuh hanya terjadi saat `PATCH /api/v1/cart/items/:itemId`.
-> 3. **Harga di `CartItem` Bersifat Snapshot Sementara**: Kolom `CartItem.price` (`Decimal(12, 2)`) menyimpan nilai `price` yang dikirim klien saat *add-to-cart*. Harga tersebut **bukan** sumber kebenaran saat checkout; `ParentOrderService.createParentOrder()` memverifikasi ulang harga resmi terhadap `ProductCatalogModule` saat checkout (lihat [Multi-Store Split Checkout](./multi-store-split-checkout.md)).
+> 2. **Harga di `CartItem` Bersifat Snapshot Sementara**: Kolom `CartItem.price` (`Decimal(12, 2)`) menyimpan nilai `price` yang dikirim klien saat *add-to-cart*. Harga tersebut **bukan** sumber kebenaran saat checkout; `ParentOrderService.createParentOrder()` memverifikasi ulang harga resmi terhadap `ProductCatalogModule` saat checkout (lihat [Multi-Store Split Checkout](./multi-store-split-checkout.md)).
 
 ### 3.2 Batch Hydration (Anti-N+1 Query)
 

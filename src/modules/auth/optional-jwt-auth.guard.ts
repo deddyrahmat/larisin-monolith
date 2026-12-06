@@ -7,6 +7,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import type { FastifyRequest } from 'fastify';
 import { AuthCookieService } from './session/auth-cookie.service.js';
+import { AuthSessionStore } from './session/auth-session.store.js';
 import { resolveClientApp, CLIENT_APPS } from './session/client-app.js';
 
 interface RequestWithUser extends FastifyRequest {
@@ -24,6 +25,7 @@ export class OptionalJwtAuthGuard implements CanActivate {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly cookies: AuthCookieService,
+    private readonly sessionStore: AuthSessionStore,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -40,6 +42,8 @@ export class OptionalJwtAuthGuard implements CanActivate {
     try {
       const payload = await this.jwtService.verifyAsync<{
         sub: string;
+        sid?: string;
+        iat?: number;
         typ?: string;
         aud?: string;
         [key: string]: unknown;
@@ -56,7 +60,29 @@ export class OptionalJwtAuthGuard implements CanActivate {
         return true;
       }
 
-      request.user = { ...payload, id: payload.sub, userId: payload.sub };
+      if (
+        payload.sid !== undefined &&
+        (typeof payload.sid !== 'string' || payload.sid.length === 0)
+      ) {
+        return true;
+      }
+
+      if (
+        !(await this.sessionStore.isAccessSessionValid(
+          payload.sub,
+          payload.sid,
+          payload.iat,
+        ))
+      ) {
+        return true;
+      }
+
+      request.user = {
+        ...payload,
+        id: payload.sub,
+        userId: payload.sub,
+        sid: payload.sid,
+      };
     } catch {
       // Abaikan error parsing token untuk mode opsional
     }

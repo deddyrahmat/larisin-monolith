@@ -84,8 +84,12 @@ export class AuthService {
     return this.otpAuthService.resendLoginOtp(dto);
   }
 
-  async issueTokens(claims: SessionClaims, app: ClientAppId): Promise<TokenPair> {
-    return this.tokenService.issueTokens(claims, app);
+  async issueTokens(
+    claims: SessionClaims,
+    app: ClientAppId,
+    options?: { sessionGroupId?: string },
+  ): Promise<TokenPair> {
+    return this.tokenService.issueTokens(claims, app, options);
   }
 
   async refreshAccessToken(refreshToken: string | undefined, app: ClientAppId): Promise<TokenPair> {
@@ -107,11 +111,25 @@ export class AuthService {
     return this.tokenService.hasActiveSession(userId, jti);
   }
 
-  async logout(userId: string, app: ClientAppId, scope?: 'current' | 'all', jti?: string) {
+  async logout(
+    userId: string,
+    app: ClientAppId,
+    scope: 'current' | 'all' = 'current',
+    jtiOrJtis?: string | string[],
+  ) {
+    let revokedLinkedSessions = 0;
     if (scope === 'all') {
       await this.tokenService.revokeAllSessions(userId);
-    } else if (jti) {
-      await this.tokenService.revokeSession(userId, jti);
+      await this.trustedDeviceService.revokeAllDevices(userId);
+    } else {
+      const targetJtis = [...new Set(
+        (Array.isArray(jtiOrJtis) ? jtiOrJtis : [jtiOrJtis]).filter(
+          (jti): jti is string => typeof jti === 'string' && jti.length > 0,
+        ),
+      )];
+      for (const jti of targetJtis) {
+        revokedLinkedSessions += await this.tokenService.revokeSessionOrGroup(userId, jti);
+      }
     }
 
     const user = await this.prisma.user.findFirst({
@@ -124,12 +142,19 @@ export class AuthService {
       email: user?.email || 'unknown',
       action: 'LOGOUT',
       status: 'SUCCESS',
-      details: { scope: scope || 'current', app },
+      details: {
+        scope: scope || 'current',
+        app,
+        revokedSession: revokedLinkedSessions > 0 || scope === 'all',
+        revokedLinkedSessions,
+      },
     });
 
     return {
       success: true,
       message: `Logout dari ${app} berhasil`,
+      revokedSession: revokedLinkedSessions > 0 || scope === 'all',
+      revokedLinkedSessions,
     };
   }
 
@@ -360,7 +385,12 @@ export class AuthService {
   // SSO (Single Sign-On) Hand-off & Exchange
   // ==========================================
 
-  async ssoHandoff(userId: string, target: 'seller-center' = 'seller-center', next?: string) {
+  async ssoHandoff(
+    userId: string,
+    target: 'seller-center' = 'seller-center',
+    next?: string,
+    sourceSessionJti?: string,
+  ) {
     const claims = await this.claimsService.build(userId);
     if (isPlatformAdminOrStaff(claims.primaryRole, claims.global_permissions)) {
       throw new ForbiddenAppException(
@@ -368,8 +398,21 @@ export class AuthService {
         ErrorCode.SELLER_CENTER_NOT_ELIGIBLE,
       );
     }
+    const sessionGroupId = sourceSessionJti
+      ? await this.tokenService.ensureSessionGroup(userId, sourceSessionJti)
+      : null;
+    if (sourceSessionJti && !sessionGroupId) {
+      throw new UnauthorizedAppException(
+        'Sesi login tidak valid atau telah dicabut.',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
     const token = randomBytes(32).toString('base64url');
-    await this.redis.set(`sso:${token}`, JSON.stringify({ userId, target }), 60);
+    await this.redis.set(
+      `sso:${token}`,
+      JSON.stringify({ userId, target, sourceSessionJti, sessionGroupId }),
+      60,
+    );
     const SSO_NEXT_ALLOWLIST = ['/', '/onboarding', '/settings/verification'];
     const safeNext = SSO_NEXT_ALLOWLIST.includes(next ?? '') ? next : '/';
     const sellerCenterBaseUrl = (
@@ -393,11 +436,34 @@ export class AuthService {
     if (!raw) throw new UnauthorizedAppException('Token SSO tidak valid atau sudah dipakai', ErrorCode.INVALID_TOKEN);
 
     let userId: string;
+    let sourceSessionJti: string | undefined;
+    let sessionGroupId: string | undefined;
     try {
-      const parsed = JSON.parse(raw) as { userId: string };
+      const parsed = JSON.parse(raw) as {
+        userId?: unknown;
+        sourceSessionJti?: unknown;
+        sessionGroupId?: unknown;
+      };
+      if (typeof parsed.userId !== 'string' || !parsed.userId) {
+        throw new Error('Missing user id');
+      }
       userId = parsed.userId;
+      sourceSessionJti =
+        typeof parsed.sourceSessionJti === 'string' ? parsed.sourceSessionJti : undefined;
+      sessionGroupId =
+        typeof parsed.sessionGroupId === 'string' ? parsed.sessionGroupId : undefined;
     } catch {
       throw new UnauthorizedAppException('Format token tidak valid', ErrorCode.INVALID_TOKEN);
+    }
+
+    if (
+      sourceSessionJti &&
+      !(await this.tokenService.isAccessSessionValid(userId, sourceSessionJti))
+    ) {
+      throw new UnauthorizedAppException(
+        'Sesi login tidak valid atau telah dicabut.',
+        ErrorCode.INVALID_TOKEN,
+      );
     }
 
     const claims = await this.claimsService.build(userId);
@@ -414,7 +480,9 @@ export class AuthService {
       );
     }
 
-    const tokens = await this.issueTokens(claims, 'b2b-portal');
+    const tokens = await this.issueTokens(claims, 'b2b-portal', {
+      sessionGroupId,
+    });
     return {
       user: {
         id: user.id,

@@ -38,6 +38,12 @@ import {
   type PublicReadUserContext,
 } from '../domain/catalog-query.policy.js';
 
+const PRODUCT_DETAIL_INCLUDE = {
+  images: { orderBy: { createdAt: 'asc' as const } },
+  variants: { orderBy: { createdAt: 'asc' as const } },
+  category: true,
+} as const;
+
 export interface CatalogListResponse {
   data: any[];
   meta: {
@@ -539,7 +545,7 @@ export class ProductCatalogService {
   async findBySlug(slug: string, userContext?: PublicReadUserContext) {
     const product = await this.prisma.product.findUnique({
       where: { slug },
-      include: { images: true, variants: true, category: true },
+      include: PRODUCT_DETAIL_INCLUDE,
     });
     if (!product || product.deletedAt) {
       throw new NotFoundAppException(
@@ -567,7 +573,7 @@ export class ProductCatalogService {
   async findOne(id: string, userContext?: PublicReadUserContext) {
     const product = await this.prisma.product.findUnique({
       where: { id },
-      include: { images: true, variants: true, category: true },
+      include: PRODUCT_DETAIL_INCLUDE,
     });
     if (!product || product.deletedAt) {
       throw new NotFoundAppException(

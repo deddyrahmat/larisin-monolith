@@ -54,37 +54,46 @@ export class CartService {
   async addItemToCart(userId: string, createCartItemDto: CreateCartItemDto) {
     const { productId, shopId, quantity, price } = createCartItemDto;
 
-    // Validasi stok via ProductServiceClient (synchronous, cegah overselling)
+    // Find an existing cart without creating one until stock validation succeeds.
+    let cart = await this.prisma.cart.findFirst({ where: { userId } });
+
+    // Cek apakah item dari produk dan toko yang sama sudah ada di keranjang
+    const existingItem = cart
+      ? await this.prisma.cartItem.findFirst({
+          where: { cartId: cart.id, productId, shopId },
+        })
+      : null;
+
+    const targetQuantity = (existingItem?.quantity ?? 0) + quantity;
     const stockCheck = await this.productContract.checkStockAvailability(
       productId,
-      quantity,
+      targetQuantity,
     );
 
     if (!stockCheck) {
       throw new BadRequestAppException(
-        `Produk ${productId} tidak tersedia atau stok tidak mencukupi`,
+        existingItem
+          ? 'Jumlah produk melebihi stok tersedia (termasuk yang sudah ada di keranjang)'
+          : 'Produk tidak tersedia atau stok tidak mencukupi',
         ErrorCode.BAD_REQUEST,
-        { productId },
+        {
+          productId,
+          requestedQuantity: targetQuantity,
+          existingQuantity: existingItem?.quantity ?? 0,
+        },
       );
     }
-
-    // Get or create cart
-    let cart = await this.prisma.cart.findFirst({ where: { userId } });
-    if (!cart) {
-      cart = await this.prisma.cart.create({ data: { userId } });
-    }
-
-    // Cek apakah item dari produk dan toko yang sama sudah ada di keranjang
-    const existingItem = await this.prisma.cartItem.findFirst({
-      where: { cartId: cart.id, productId, shopId },
-    });
 
     if (existingItem) {
       // Update quantity saja
       return await this.prisma.cartItem.update({
         where: { id: existingItem.id },
-        data: { quantity: existingItem.quantity + quantity },
+        data: { quantity: targetQuantity },
       });
+    }
+
+    if (!cart) {
+      cart = await this.prisma.cart.create({ data: { userId } });
     }
 
     // Buat CartItem baru dengan shopId dan price (diperlukan untuk multi-vendor split order)

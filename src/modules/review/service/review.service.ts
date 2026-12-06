@@ -17,6 +17,22 @@ import {
 } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 
+const MAX_PRODUCT_REVIEWS_LIMIT = 50;
+const DEFAULT_PRODUCT_REVIEWS_LIMIT = 10;
+
+function resolveSafeReviewPagination(page: number, limit: number) {
+  const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
+  const requestedLimit =
+    Number.isFinite(limit) && limit >= 1
+      ? Math.floor(limit)
+      : DEFAULT_PRODUCT_REVIEWS_LIMIT;
+
+  return {
+    safePage,
+    safeLimit: Math.min(requestedLimit, MAX_PRODUCT_REVIEWS_LIMIT),
+  };
+}
+
 @Injectable()
 export class ReviewService {
   private readonly logger = new Logger(ReviewService.name);
@@ -651,6 +667,7 @@ export class ReviewService {
     page = 1,
     limit = 10,
   ) {
+    const { safePage, safeLimit } = resolveSafeReviewPagination(page, limit);
     const where: any = {
       productId,
       status: 'PUBLISHED',
@@ -673,13 +690,19 @@ export class ReviewService {
       this.prisma.review.findMany({
         where,
         orderBy,
-        skip: (page - 1) * limit,
-        take: limit,
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
         include: {
           media: true,
           comments: {
-            where: { isDeleted: false },
-            include: { replies: { where: { isDeleted: false } } },
+            where: { isDeleted: false, parentId: null },
+            orderBy: { createdAt: 'asc' },
+            include: {
+              replies: {
+                where: { isDeleted: false },
+                orderBy: { createdAt: 'asc' },
+              },
+            },
           },
         },
       }),
@@ -845,9 +868,9 @@ export class ReviewService {
       data: mapped,
       meta: {
         total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }

@@ -40,7 +40,7 @@ Dokumen ini merinci seluruh **5 endpoint** pada `CartController` (`/api/v1/cart`
 
 ## Bagian 1 — Cart API (`CartController`)
 
-`CartService` menyimpan keranjang per `userId` di tabel `carts` dan `cart_items`, serta melakukan pengecekan stok sinkron melalui `PRODUCT_CONTRACT.checkStockAvailability()` saat menambah atau mengubah kuantitas item.
+`CartService` menyimpan keranjang per `userId` di tabel `carts` dan `cart_items`, serta melakukan pengecekan stok sinkron melalui `PRODUCT_CONTRACT.checkStockAvailability()` saat menambah atau mengubah kuantitas item. Saat item yang sama sudah ada, pengecekan `POST` menggunakan jumlah kumulatif (kuantitas lama + tambahan baru).
 
 ### 1.1 `GET /api/v1/cart`
 
@@ -105,7 +105,7 @@ Menambahkan item ke keranjang user. Jika `(cartId, productId, shopId)` sudah ada
 | `variantName` | `string` | Opsional | `@IsOptional()`, `@IsString()` | Diterima oleh DTO |
 
 > [!WARNING] Implementation Note
-> `CreateCartItemDto` menerima `variantId` dan `variantName`, tetapi `CartService.addItemToCart()` (`src/modules/order/service/cart.service.ts:55-99`) saat ini **tidak** menyimpan `variantId`/`variantName` ke Prisma dan melakukan deduplikasi item hanya berdasarkan `(cartId, productId, shopId)`. Selain itu, validasi stok saat menambah item ke `existingItem` hanya mengecek `quantity` tambahan, bukan `existingItem.quantity + quantity`.
+> `CreateCartItemDto` menerima `variantId` dan `variantName`, tetapi `CartService.addItemToCart()` (`src/modules/order/service/cart.service.ts:55-99`) saat ini **tidak** menyimpan `variantId`/`variantName` ke Prisma dan melakukan deduplikasi item hanya berdasarkan `(cartId, productId, shopId)`.
 
 #### Contoh cURL
 
@@ -150,7 +150,7 @@ curl -X POST http://localhost:8010/api/v1/cart/items \
 
 #### Error yang Mungkin Terjadi
 
-- `400 Bad Request` (`BAD_REQUEST`): `Produk <productId> tidak tersedia atau stok tidak mencukupi` (dengan `details: { productId }`).
+- `400 Bad Request` (`BAD_REQUEST`): Jika produk baru tidak tersedia/stok kurang, pesannya `Produk tidak tersedia atau stok tidak mencukupi`. Jika penambahan item yang sudah ada melampaui stok, pesannya `Jumlah produk melebihi stok tersedia (termasuk yang sudah ada di keranjang)`. Keduanya tidak menyertakan CUID pada pesan dan membawa `details: { productId, requestedQuantity, existingQuantity }` untuk klien.
 - `400 Bad Request` (`VALIDATION_ERROR`): Field wajib kosong atau `quantity < 1`.
 - `401 Unauthorized`: Token JWT tidak ada atau kedaluwarsa.
 

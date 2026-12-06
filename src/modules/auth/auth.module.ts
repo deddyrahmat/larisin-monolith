@@ -68,6 +68,7 @@ import { OptionalJwtAuthGuard } from './optional-jwt-auth.guard.js';
     AuthCookieService,
     AuthClaimsService,
     SocketAuthService,
+    AuthSessionStore,
     TrustedDeviceService,
     SecurityAuditService,
     JwtAuthGuard,

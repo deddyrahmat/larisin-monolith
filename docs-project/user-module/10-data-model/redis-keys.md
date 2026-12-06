@@ -32,6 +32,9 @@ Seluruh key disimpan pada **Redis DB 0** dengan pemisah titik dua (`:`) dan emai
 | `auth:session:{userId}:{jti}` | `STRING` (`"1"`) | 30 hari | `AuthSessionStore` | Whitelist aktif per sesi Refresh Token (`jti` unik per login/perangkat) |
 | `auth:user_sessions:{userId}` | `SET` | 30 hari | `AuthSessionStore` | Kumpulan `jti` aktif milik user (dipakai untuk `revokeAllUserSessions`) |
 | `auth:session:rotated:{userId}:{oldJti}` | `STRING` (`newJti`) | 30 detik | `AuthSessionStore` | **Multi-Tab Concurrency Grace Window**; mencegah false-positive reuse detection saat 2 tab refresh bersamaan |
+| `auth:session:group:{userId}:{jti}` | `STRING` (`groupId`) | 30 hari | `AuthSessionStore` | Referensi JTI ke grup sesi B2C↔B2B Vendor; diwariskan saat refresh rotation |
+| `auth:session_group:{userId}:{groupId}` | `SET` | 30 hari | `AuthSessionStore` | JTI seluruh sesi dan generasi rotasi yang terhubung di satu browser |
+| `auth:user_groups:{userId}` | `SET` | 30 hari | `AuthSessionStore` | Indeks grup aktif agar logout global menghapus semua membership dan referensi |
 | `auth:attempts:{email}` | `STRING` (Counter) | 900 detik (15m) | `AuthSessionStore` | Penghitung kegagalan login password (maks 5x) |
 | `auth:lockout:{email}` | `STRING` (`"1"`) | 900 detik (15m) | `AuthSessionStore` | Kunci sementara akun setelah 5x salah password (`403 ACCOUNT_LOCKED_OUT`) |
 | `preAuth:{email}` | `STRING` (JSON) | 300 detik (5m) | `AuthSessionStore` | Sesi perantara setelah verifikasi password akun privileged sebelum OTP 2FA |
@@ -105,7 +108,9 @@ Seluruh key disimpan pada **Redis DB 0** dengan pemisah titik dua (`:`) dan emai
 ```json
 {
   "userId": "cma1b2c3d4e5f6g7h8i9",
-  "target": "seller-center"
+  "target": "seller-center",
+  "sourceSessionJti": "active-b2c-refresh-jti",
+  "sessionGroupId": "opaque-random-group-id"
 }
 ```
 

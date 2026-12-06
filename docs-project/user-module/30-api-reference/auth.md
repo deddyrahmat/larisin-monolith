@@ -12,6 +12,7 @@ source_of_truth:
   - src/modules/auth/dto/login.dto.ts
   - src/modules/auth/dto/otp.dto.ts
   - src/modules/auth/dto/password.dto.ts
+  - src/modules/auth/dto/logout.dto.ts
   - src/modules/auth/service/register.service.ts
   - src/modules/auth/service/password-auth.service.ts
   - src/modules/auth/service/otp-auth.service.ts
@@ -792,9 +793,10 @@ Endpoint standar 2026 untuk inisialisasi *auth bootstrap* di Frontend Web (Next.
 Perilaku cerdasnya:
 
 1. Selalu menyetel header `Cache-Control: no-store, no-cache, must-revalidate, private` dan `Vary: Cookie`.
-2. Jika Access Token valid: mengembalikan `authenticated: true` + `user`, dan otomatis menulis ulang cookie session hint (`_sid`) bila hilang.
-3. Jika Access Token tidak ada/kedaluwarsa tetapi Refresh Cookie tersedia: melakukan **silent Refresh Token Rotation** secara transparan, menyetel 3 cookie baru, dan mengembalikan `authenticated: true` + `user`.
-4. Jika pengunjung adalah guest (tanpa cookie) atau refresh gagal: menghapus cookie stale (bila ada) dan mengembalikan `200 OK` dengan `{ authenticated: false, user: null }` (0 query database untuk guest!).
+2. Jika Access Token valid dan sesi Redis (`sid`) belum dicabut: mengembalikan `authenticated: true` + `user`, dan otomatis menulis ulang cookie session hint (`_sid`) bila hilang.
+3. Jika Access Token masih berlaku secara kriptografis tetapi sesi telah dicabut, `OptionalJwtAuthGuard` memperlakukannya sebagai guest; refresh cookie yang juga telah dicabut gagal secara senyap, cookie sesi dibersihkan, dan endpoint mengembalikan `authenticated: false`.
+4. Jika Access Token tidak ada/kedaluwarsa tetapi Refresh Cookie tersedia: melakukan **silent Refresh Token Rotation** secara transparan, menyetel 3 cookie baru, dan mengembalikan `authenticated: true` + `user`.
+5. Jika pengunjung adalah guest (tanpa cookie) atau refresh gagal: menghapus cookie stale (bila ada) dan mengembalikan `200 OK` dengan `{ authenticated: false, user: null }` (0 query database untuk guest!).
 
 **Metadata Endpoint:**
 
@@ -871,9 +873,10 @@ curl -X GET http://localhost:8010/api/v1/auth/session \
 
 ### 3.3 Rotasi Refresh Token (`POST /api/v1/auth/refresh`)
 
-Memperbarui pasangan Access Token (15 menit) dan Refresh Token (30 hari) menggunakan **Refresh Token Rotation (RTR)** stateful di Redis (`auth:session:{userId}:{jti}`).
+Memperbarui pasangan Access Token (15 menit) dan Refresh Token (30 hari) menggunakan **Refresh Token Rotation (RTR)** stateful di Redis (`auth:session:{userId}:{jti}`). Access Token baru berisi `sid` yang sama dengan `jti` Refresh Token pasangannya; guard REST, probe sesi, verifikasi token, dan autentikasi WebSocket memeriksa status `sid` di Redis.
 
-- **Grace Window 30 Detik**: jika beberapa tab browser mengirim refresh secara bersamaan memakai `oldJti` yang baru saja dirotasi (`auth:session:rotated:{userId}:{oldJti}`, TTL 30 detik), request tetap diterima agar tidak terjadi false-logout.
+- **Grace Window 30 Detik**: jika beberapa tab browser mengirim refresh secara bersamaan memakai `oldJti` yang baru saja dirotasi (`auth:session:rotated:{userId}:{oldJti}`, TTL 30 detik), request tetap diterima hanya selama sesi tujuan rotasi pertama masih aktif. Operasi rotasi atomik; replay grace tidak dapat membangkitkan sesi yang sudah dicabut.
+- **Pencabutan Global**: logout `all`, ganti/reset kata sandi, dan deteksi reuse mencatat `auth:revoked_before:{userId}` selama 30 hari, sehingga token lama juga ditolak pada seluruh jalur verifikasi.
 - **Reuse / Theft Detection**: jika `oldJti` dipakai ulang setelah grace window habis, backend menganggap token dicuri dan mencabut **seluruh sesi** milik `userId` tersebut di Redis (`revokeAllUserSessions`) serta menghapus cookie auth browser.
 
 **Metadata Endpoint:**
@@ -967,12 +970,14 @@ Menghapus cookie sesi browser dan mencabut sesi di Redis, serta mencatat audit l
 
 | Field | Tipe | Wajib | Keterangan |
 | :--- | :--- | :--- | :--- |
-| `scope` | `'current' \| 'all'` | Tidak | Default `'current'`: mencabut sesi perangkat saat ini menggunakan `jti` dari refresh token terverifikasi dan menghapus cookie `X-Client-App` aktif. `'all'`: mencabut semua sesi bila Access Token valid, atau bila refresh token cocok dengan identitas pengguna dan `jti`-nya masih aktif di Redis; lalu menghapus cookie B2C, B2B, serta `trusted_device`. |
-| `refreshToken` | `string` | Tidak | Token refresh aktif untuk klien native yang tidak memakai cookie. Token diverifikasi sebelum `jti` dipakai. Klien web menggunakan cookie refresh `HttpOnly`. |
+| `scope` | `'current' \| 'all'` | Tidak | DTO menolak nilai lain; default `'current'` mencabut sesi memakai `jti` refresh terverifikasi atau fallback `sid` Access Token, lalu menghapus cookie aplikasi aktif. `'all'` mencabut seluruh sesi dan trusted-device records setelah otorisasi, lalu menghapus cookie B2C, B2B, serta `trusted_device`. |
+| `refreshToken` | `string` | Tidak | Maksimal 2048 karakter. Token refresh aktif untuk klien native yang tidak memakai cookie; diverifikasi sebelum `jti` digunakan. Klien web menggunakan cookie refresh `HttpOnly`. |
 
-`scope: 'current'` tidak pernah ditingkatkan menjadi pencabutan semua sesi jika refresh token tidak tersedia atau tidak valid. Untuk klien native, kirim refresh token aktif; untuk klien web B2C/B2B, kirim cookie refresh otomatis melalui browser.
+Body divalidasi oleh `LogoutDto`: `scope` hanya boleh `'current'` atau `'all'`, dan `refreshToken` harus string maksimal 2048 karakter. `scope: 'current'` idempoten: bila identitas sesi tersedia, backend mencabut sesi dari refresh token terverifikasi yang cocok atau fallback `sid` Access Token, beserta seluruh anggota linked session group dan key grace rotation. Cookie pasangan hanya dibersihkan setelah tokennya terverifikasi dan `userId` cocok; sesi akun lain tidak disentuh. Klien native sebaiknya mengirim refresh token aktif; klien web B2C/B2B menggunakan cookie refresh otomatis.
 
-Untuk `scope: 'all'` tanpa Access Token valid, backend menolak operasi bila refresh token telah dicabut/tidak aktif atau Redis tidak dapat membuktikan sesi aktif. Jika request menyertakan Access Token, identitas refresh token yang berbeda diabaikan sehingga `jti` milik pengguna lain tidak pernah digunakan.
+Untuk `scope: 'all'`, backend memerlukan Access Token terautentikasi (termasuk `sid` valid) atau Refresh Token terverifikasi yang sesi Redis-nya masih aktif. Tanpa bukti tersebut, backend mengembalikan `401 UNAUTHORIZED` dan tidak membalas sukses palsu. Identitas refresh token yang berbeda dari Access Token diabaikan sehingga `jti` milik pengguna lain tidak digunakan. Logout semua mencabut seluruh sesi dan trusted-device record, lalu menghapus cookie B2C, B2B, dan `trusted_device`.
+
+Handoff B2C ke Seller Center mengikat sesi B2C aktif dan sesi B2B hasil exchange pada `sessionGroupId` yang disimpan di Redis. Group binding diwariskan pada setiap refresh-token rotation. Logout `current` di B2C atau B2B mencabut grup perangkat/browser tersebut, tetapi tidak mencabut sesi pada perangkat lain. Respons `current` melaporkan `revokedSession` dan jumlah sesi yang benar-benar dicabut melalui `revokedLinkedSessions`.
 
 **Contoh cURL:**
 
@@ -991,7 +996,11 @@ curl -X POST http://localhost:8010/api/v1/auth/logout \
   "success": true,
   "statusCode": 200,
   "message": "Global logout berhasil",
-  "data": null,
+  "data": {
+    "scope": "all",
+    "revokedAllSessions": true,
+    "revokedTrustedDevices": true
+  },
   "error": null,
   "meta": {
     "timestamp": "2026-11-23T10:40:00.000Z",
@@ -1009,7 +1018,11 @@ curl -X POST http://localhost:8010/api/v1/auth/logout \
   "success": true,
   "statusCode": 200,
   "message": "Logout dari b2c-storefront berhasil",
-  "data": null,
+  "data": {
+    "scope": "current",
+    "revokedSession": true,
+    "revokedLinkedSessions": 1
+  },
   "error": null,
   "meta": {
     "timestamp": "2026-11-23T10:40:05.000Z",
@@ -1019,6 +1032,13 @@ curl -X POST http://localhost:8010/api/v1/auth/logout \
   }
 }
 ```
+
+**Kemungkinan Error Logout:**
+
+| HTTP Status | `error.code` | Kondisi |
+| :--- | :--- | :--- |
+| `400` | `VALIDATION_ERROR` | `scope` bukan `current`/`all`, `refreshToken` bukan string, atau melebihi 2048 karakter. |
+| `401` | `UNAUTHORIZED` | `scope: 'all'` tanpa Access Token terautentikasi atau Refresh Token dengan sesi aktif. |
 
 ---
 

@@ -9,6 +9,7 @@ import type { FastifyRequest } from 'fastify';
 import { UnauthorizedAppException } from '../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../core/exceptions/error-codes.js';
 import { AuthCookieService } from './session/auth-cookie.service.js';
+import { AuthSessionStore } from './session/auth-session.store.js';
 import { resolveClientApp, CLIENT_APPS } from './session/client-app.js';
 
 interface RequestWithUser extends FastifyRequest {
@@ -21,6 +22,7 @@ export class JwtAuthGuard implements CanActivate {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly cookies: AuthCookieService,
+    private readonly sessionStore: AuthSessionStore,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -39,6 +41,8 @@ export class JwtAuthGuard implements CanActivate {
     try {
       const payload = await this.jwtService.verifyAsync<{
         sub: string;
+        sid?: string;
+        iat?: number;
         typ?: string;
         aud?: string;
         [key: string]: unknown;
@@ -61,7 +65,32 @@ export class JwtAuthGuard implements CanActivate {
         }
       }
 
-      request.user = { ...payload, id: payload.sub, userId: payload.sub };
+      if (
+        payload.sid !== undefined &&
+        (typeof payload.sid !== 'string' || payload.sid.length === 0)
+      ) {
+        throw new UnauthorizedAppException('Invalid token session', ErrorCode.INVALID_TOKEN);
+      }
+
+      if (
+        !(await this.sessionStore.isAccessSessionValid(
+          payload.sub,
+          payload.sid,
+          payload.iat,
+        ))
+      ) {
+        throw new UnauthorizedAppException(
+          'Session revoked or expired',
+          ErrorCode.INVALID_TOKEN,
+        );
+      }
+
+      request.user = {
+        ...payload,
+        id: payload.sub,
+        userId: payload.sub,
+        sid: payload.sid,
+      };
     } catch (error) {
       if (error instanceof UnauthorizedAppException) {
         throw error;

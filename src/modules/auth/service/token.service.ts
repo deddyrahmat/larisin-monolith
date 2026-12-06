@@ -18,6 +18,8 @@ export interface RefreshTokenPayload {
 export interface AccessTokenPayload extends SessionClaims {
   aud: string;
   typ: 'access';
+  sid?: string;
+  iat?: number;
 }
 
 export interface RefreshTokenIdentity {
@@ -33,16 +35,25 @@ export class TokenService {
     private readonly sessionStore: AuthSessionStore,
   ) {}
 
-  async issueTokens(claims: SessionClaims, app: ClientAppId): Promise<TokenPair> {
+  async issueTokens(
+    claims: SessionClaims,
+    app: ClientAppId,
+    options?: { sessionGroupId?: string },
+  ): Promise<TokenPair> {
     const aud = CLIENT_APPS[app].aud;
     const jti = randomBytes(16).toString('hex');
 
     // Await Redis persistence before returning tokens to eliminate race conditions on immediate refresh
-    await this.sessionStore.storeRefreshToken(claims.sub, jti);
+    await this.sessionStore.storeRefreshToken(
+      claims.sub,
+      jti,
+      AuthSessionStore.REFRESH_TTL,
+      options?.sessionGroupId,
+    );
 
     return {
       accessToken: this.jwtService.sign(
-        { ...claims, aud, typ: 'access' },
+        { ...claims, aud, typ: 'access', sid: jti },
         { expiresIn: '15m' },
       ),
       refreshToken: this.jwtService.sign(
@@ -154,7 +165,7 @@ export class TokenService {
 
     const tokens: TokenPair = {
       accessToken: this.jwtService.sign(
-        { ...claims, aud, typ: 'access' },
+        { ...claims, aud, typ: 'access', sid: newJti },
         { expiresIn: '15m' },
       ),
       refreshToken: this.jwtService.sign(
@@ -186,6 +197,22 @@ export class TokenService {
     return this.sessionStore.hasActiveSession(userId, jti);
   }
 
+  async isAccessSessionValid(
+    userId: string,
+    sid?: string,
+    iatSec?: number,
+  ): Promise<boolean> {
+    return this.sessionStore.isAccessSessionValid(userId, sid, iatSec);
+  }
+
+  async ensureSessionGroup(userId: string, sourceJti: string): Promise<string | null> {
+    return this.sessionStore.ensureSessionGroup(userId, sourceJti);
+  }
+
+  async revokeSessionOrGroup(userId: string, jti: string): Promise<number> {
+    return this.sessionStore.revokeSessionOrGroup(userId, jti);
+  }
+
   async revokeAllSessions(userId: string): Promise<void> {
     await this.sessionStore.revokeAllUserSessions(userId);
   }
@@ -204,6 +231,19 @@ export class TokenService {
     if (payload.typ !== 'access' || payload.aud !== CLIENT_APPS[app].aud) {
       throw new UnauthorizedAppException(
         'Access token tidak valid untuk aplikasi ini',
+        ErrorCode.INVALID_TOKEN,
+      );
+    }
+
+    if (
+      !(await this.sessionStore.isAccessSessionValid(
+        payload.sub,
+        payload.sid,
+        payload.iat,
+      ))
+    ) {
+      throw new UnauthorizedAppException(
+        'Sesi login telah berakhir atau dicabut. Silakan masuk kembali.',
         ErrorCode.INVALID_TOKEN,
       );
     }

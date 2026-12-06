@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { AuthCookieService } from './auth-cookie.service.js';
+import { AuthSessionStore } from './auth-session.store.js';
 import { CLIENT_APPS, ClientAppId } from './client-app.js';
 
 export type SocketAuthErrorCode =
@@ -24,6 +25,7 @@ export interface SocketPrincipal {
   userId: string;
   role: string;
   clientApp: ClientAppId;
+  sid?: string;
 }
 
 interface MinimalHandshake {
@@ -39,6 +41,8 @@ interface SocketTokenPayload {
   primaryRole?: string;
   typ?: string;
   aud?: string;
+  sid?: string;
+  iat?: number;
   [key: string]: unknown;
 }
 
@@ -50,6 +54,7 @@ export class SocketAuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly authCookieService: AuthCookieService,
+    private readonly sessionStore: AuthSessionStore,
   ) {}
 
   /**
@@ -109,10 +114,31 @@ export class SocketAuthService {
     const resolvedUserId = payload.sub || payload.userId || '';
     const resolvedRole = payload.primaryRole || payload.role || 'CUSTOMER';
 
+    if (
+      payload.sid !== undefined &&
+      (typeof payload.sid !== 'string' || payload.sid.length === 0)
+    ) {
+      throw new SocketAuthError('INVALID_TOKEN', 'Sesi login tidak valid');
+    }
+
+    if (
+      !(await this.sessionStore.isAccessSessionValid(
+        resolvedUserId,
+        payload.sid,
+        payload.iat,
+      ))
+    ) {
+      throw new SocketAuthError(
+        'UNAUTHORIZED',
+        'Sesi login telah dicabut. Silakan masuk kembali.',
+      );
+    }
+
     return {
       userId: resolvedUserId,
       role: resolvedRole,
       clientApp,
+      sid: payload.sid,
     };
   }
 

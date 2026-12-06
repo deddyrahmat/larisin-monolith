@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { randomBytes } from 'crypto';
 import { RedisService } from '../../notification/service/redis.service.js';
 
 export interface PreAuthSession {
@@ -22,6 +23,201 @@ export interface RegisterRateLimitResult {
   allowed: boolean;
   remainingSeconds: number;
 }
+
+const ROTATE_REFRESH_TOKEN_SCRIPT = `
+local oldKey = KEYS[1]
+local newKey = KEYS[2]
+local userSessionsKey = KEYS[3]
+local rotatedKey = KEYS[4]
+local rotatedSetKey = KEYS[5]
+local predecessorKey = KEYS[6]
+local userId = ARGV[1]
+local oldJti = ARGV[2]
+local newJti = ARGV[3]
+local refreshTtl = tonumber(ARGV[4])
+local graceTtl = tonumber(ARGV[5])
+local rotatedSetTtl = tonumber(ARGV[6])
+
+local function preserveSessionGroup(sourceJti)
+  local groupId = redis.call('GET', 'auth:session:group:' .. userId .. ':' .. sourceJti)
+  if groupId then
+    local groupKey = 'auth:session_group:' .. userId .. ':' .. groupId
+    redis.call('SET', 'auth:session:group:' .. userId .. ':' .. newJti, groupId, 'EX', refreshTtl)
+    redis.call('SADD', groupKey, newJti)
+    redis.call('EXPIRE', groupKey, refreshTtl)
+    redis.call('SADD', 'auth:user_groups:' .. userId, groupId)
+    redis.call('EXPIRE', 'auth:user_groups:' .. userId, refreshTtl)
+  end
+end
+
+if redis.call('EXISTS', oldKey) == 1 then
+  redis.call('DEL', oldKey)
+  redis.call('SET', rotatedKey, newJti, 'EX', graceTtl)
+  redis.call('SADD', rotatedSetKey, oldJti)
+  redis.call('EXPIRE', rotatedSetKey, rotatedSetTtl)
+  redis.call('SET', predecessorKey, oldJti, 'EX', graceTtl)
+  redis.call('SET', newKey, '1', 'EX', refreshTtl)
+  redis.call('SADD', userSessionsKey, newJti)
+  redis.call('SREM', userSessionsKey, oldJti)
+  redis.call('EXPIRE', userSessionsKey, refreshTtl)
+  preserveSessionGroup(oldJti)
+  return 1
+end
+
+local mappedJti = redis.call('GET', rotatedKey)
+if mappedJti then
+  if redis.call('EXISTS', 'auth:session:' .. userId .. ':' .. mappedJti) == 1 then
+    redis.call('SET', newKey, '1', 'EX', refreshTtl)
+    redis.call('SADD', userSessionsKey, newJti)
+    redis.call('EXPIRE', userSessionsKey, refreshTtl)
+    redis.call('SET', predecessorKey, oldJti, 'EX', graceTtl)
+    local groupId = redis.call('GET', 'auth:session:group:' .. userId .. ':' .. oldJti)
+      or redis.call('GET', 'auth:session:group:' .. userId .. ':' .. mappedJti)
+    if groupId then
+      local groupKey = 'auth:session_group:' .. userId .. ':' .. groupId
+      redis.call('SET', 'auth:session:group:' .. userId .. ':' .. newJti, groupId, 'EX', refreshTtl)
+      redis.call('SADD', groupKey, newJti)
+      redis.call('EXPIRE', groupKey, refreshTtl)
+      redis.call('SADD', 'auth:user_groups:' .. userId, groupId)
+      redis.call('EXPIRE', 'auth:user_groups:' .. userId, refreshTtl)
+    end
+    return 2
+  end
+
+  redis.call('DEL', rotatedKey)
+  redis.call('SREM', rotatedSetKey, oldJti)
+  return 0
+end
+
+return -1
+`;
+
+const REVOKE_SESSION_SCRIPT = `
+local userId = ARGV[1]
+local jti = ARGV[2]
+local previousJti = redis.call('GET', KEYS[5])
+redis.call('DEL', KEYS[1], KEYS[3], KEYS[5])
+redis.call('SREM', KEYS[2], jti)
+redis.call('SREM', KEYS[4], jti)
+if previousJti then
+  redis.call('DEL', 'auth:session:rotated:' .. userId .. ':' .. previousJti)
+  redis.call('SREM', KEYS[4], previousJti)
+end
+return 1
+`;
+
+const REVOKE_ALL_SESSIONS_SCRIPT = `
+local userId = ARGV[1]
+local revokedBefore = ARGV[2]
+local refreshTtl = tonumber(ARGV[3])
+local sessionIds = redis.call('SMEMBERS', KEYS[1])
+local rotatedIds = redis.call('SMEMBERS', KEYS[2])
+local groupIds = redis.call('SMEMBERS', KEYS[5])
+for _, groupId in ipairs(groupIds) do
+  local groupKey = 'auth:session_group:' .. userId .. ':' .. groupId
+  local groupMembers = redis.call('SMEMBERS', groupKey)
+  for _, jti in ipairs(groupMembers) do
+    redis.call('DEL', 'auth:session:group:' .. userId .. ':' .. jti)
+  end
+  redis.call('DEL', groupKey)
+end
+for _, jti in ipairs(sessionIds) do
+  redis.call('DEL', 'auth:session:' .. userId .. ':' .. jti)
+  redis.call('DEL', 'auth:session:prev:' .. userId .. ':' .. jti)
+  redis.call('DEL', 'auth:session:group:' .. userId .. ':' .. jti)
+end
+for _, jti in ipairs(rotatedIds) do
+  redis.call('DEL', 'auth:session:rotated:' .. userId .. ':' .. jti)
+  redis.call('DEL', 'auth:session:group:' .. userId .. ':' .. jti)
+end
+redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[5])
+redis.call('SET', KEYS[4], revokedBefore, 'EX', refreshTtl)
+return 1
+`;
+
+const ENSURE_SESSION_GROUP_SCRIPT = `
+local userId = ARGV[1]
+local jti = ARGV[2]
+local targetJti = jti
+if redis.call('EXISTS', KEYS[1]) ~= 1 then
+  local mappedJti = redis.call('GET', 'auth:session:rotated:' .. userId .. ':' .. jti)
+  if not mappedJti or redis.call('EXISTS', 'auth:session:' .. userId .. ':' .. mappedJti) ~= 1 then
+    return false
+  end
+  targetJti = mappedJti
+end
+local groupRefKey = 'auth:session:group:' .. userId .. ':' .. targetJti
+local groupId = redis.call('GET', groupRefKey)
+if not groupId then
+  groupId = ARGV[3]
+  redis.call('SET', groupRefKey, groupId, 'EX', ARGV[4])
+end
+local groupKey = 'auth:session_group:' .. userId .. ':' .. groupId
+redis.call('SADD', groupKey, targetJti)
+redis.call('EXPIRE', groupKey, ARGV[4])
+redis.call('SADD', KEYS[3], groupId)
+redis.call('EXPIRE', KEYS[3], ARGV[4])
+return groupId
+`;
+
+const REVOKE_SESSION_OR_GROUP_SCRIPT = `
+local userId = ARGV[1]
+local jti = ARGV[2]
+local groupId = redis.call('GET', KEYS[6])
+local targets = {}
+local seen = {}
+local revokedCount = 0
+
+if groupId then
+  local groupKey = 'auth:session_group:' .. userId .. ':' .. groupId
+  local members = redis.call('SMEMBERS', groupKey)
+  for _, memberJti in ipairs(members) do
+    if not seen[memberJti] then
+      table.insert(targets, memberJti)
+      seen[memberJti] = true
+    end
+  end
+end
+if not seen[jti] then
+  table.insert(targets, jti)
+end
+
+for _, targetJti in ipairs(targets) do
+  local sessionKey = 'auth:session:' .. userId .. ':' .. targetJti
+  local rotatedKey = 'auth:session:rotated:' .. userId .. ':' .. targetJti
+  local predecessorKey = 'auth:session:prev:' .. userId .. ':' .. targetJti
+  local groupRefKey = 'auth:session:group:' .. userId .. ':' .. targetJti
+  local previousJti = redis.call('GET', predecessorKey)
+  if redis.call('EXISTS', sessionKey) == 1 then
+    revokedCount = revokedCount + 1
+  end
+  redis.call('DEL', sessionKey, rotatedKey, predecessorKey, groupRefKey)
+  redis.call('SREM', KEYS[2], targetJti)
+  redis.call('SREM', KEYS[4], targetJti)
+  if previousJti then
+    redis.call('DEL', 'auth:session:rotated:' .. userId .. ':' .. previousJti)
+    redis.call('DEL', 'auth:session:group:' .. userId .. ':' .. previousJti)
+    redis.call('SREM', KEYS[4], previousJti)
+  end
+end
+
+if groupId then
+  redis.call('DEL', 'auth:session_group:' .. userId .. ':' .. groupId)
+  redis.call('SREM', KEYS[5], groupId)
+end
+return revokedCount
+`;
+
+const ACCESS_SESSION_VALID_SCRIPT = `
+local revokedBefore = redis.call('GET', KEYS[1]) or ''
+local sessionActive = redis.call('EXISTS', KEYS[2])
+local mappedJti = redis.call('GET', KEYS[3])
+local rotatedTargetActive = 0
+if mappedJti then
+  rotatedTargetActive = redis.call('EXISTS', 'auth:session:' .. ARGV[1] .. ':' .. mappedJti)
+end
+return { revokedBefore, sessionActive, rotatedTargetActive }
+`;
 
 @Injectable()
 export class AuthSessionStore {
@@ -52,6 +248,34 @@ export class AuthSessionStore {
 
   private userSessionsKey(userId: string): string {
     return `auth:user_sessions:${userId}`;
+  }
+
+  private rotatedSetKey(userId: string): string {
+    return `auth:user_rotated:${userId}`;
+  }
+
+  private revokedAllBeforeKey(userId: string): string {
+    return `auth:revoked_before:${userId}`;
+  }
+
+  private rotatedKey(userId: string, oldJti: string): string {
+    return `auth:session:rotated:${userId}:${oldJti}`;
+  }
+
+  private sessionPredecessorKey(userId: string, newJti: string): string {
+    return `auth:session:prev:${userId}:${newJti}`;
+  }
+
+  private sessionGroupRefKey(userId: string, jti: string): string {
+    return `auth:session:group:${userId}:${jti}`;
+  }
+
+  private sessionGroupMembersKey(userId: string, groupId: string): string {
+    return `auth:session_group:${userId}:${groupId}`;
+  }
+
+  private userGroupsKey(userId: string): string {
+    return `auth:user_groups:${userId}`;
   }
 
   private preAuthKey(email: string): string {
@@ -131,20 +355,60 @@ export class AuthSessionStore {
     userId: string,
     jti: string,
     ttlSeconds: number = AuthSessionStore.REFRESH_TTL,
+    sessionGroupId?: string,
   ): Promise<void> {
     try {
       const client = this.redis.getClient();
       const sKey = this.sessionKey(userId, jti);
       const uKey = this.userSessionsKey(userId);
-      await client
+      const pipeline = client
         .pipeline()
         .set(sKey, '1', 'EX', ttlSeconds)
         .sadd(uKey, jti)
-        .expire(uKey, ttlSeconds)
-        .exec();
+        .expire(uKey, ttlSeconds);
+      if (sessionGroupId) {
+        const groupKey = this.sessionGroupMembersKey(userId, sessionGroupId);
+        const groupsKey = this.userGroupsKey(userId);
+        pipeline
+          .set(this.sessionGroupRefKey(userId, jti), sessionGroupId, 'EX', ttlSeconds)
+          .sadd(groupKey, jti)
+          .expire(groupKey, ttlSeconds)
+          .sadd(groupsKey, sessionGroupId)
+          .expire(groupsKey, ttlSeconds);
+      }
+      const results = await pipeline.exec();
+      const pipelineError = results?.find(([error]) => error)?.[0];
+      if (pipelineError) throw pipelineError;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`Failed to store refresh token for user ${userId}: ${message}`);
+      throw err;
+    }
+  }
+
+  async ensureSessionGroup(
+    userId: string,
+    sourceJti: string,
+    ttlSeconds: number = AuthSessionStore.REFRESH_TTL,
+  ): Promise<string | null> {
+    try {
+      const groupId = randomBytes(16).toString('hex');
+      const result = await this.redis.getClient().eval(
+        ENSURE_SESSION_GROUP_SCRIPT,
+        3,
+        this.sessionKey(userId, sourceJti),
+        this.sessionGroupRefKey(userId, sourceJti),
+        this.userGroupsKey(userId),
+        userId,
+        sourceJti,
+        groupId,
+        String(ttlSeconds),
+      );
+      return typeof result === 'string' && result ? result : null;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Failed to ensure session group for user ${userId}: ${message}`);
+      throw err;
     }
   }
 
@@ -168,47 +432,41 @@ export class AuthSessionStore {
   ): Promise<boolean> {
     try {
       const client = this.redis.getClient();
-      const oldKey = this.sessionKey(userId, oldJti);
-      const newKey = this.sessionKey(userId, newJti);
-      const uKey = this.userSessionsKey(userId);
-      const rotatedKey = `auth:session:rotated:${userId}:${oldJti}`;
+      const result = Number(
+        await client.eval(
+          ROTATE_REFRESH_TOKEN_SCRIPT,
+          6,
+          this.sessionKey(userId, oldJti),
+          this.sessionKey(userId, newJti),
+          this.userSessionsKey(userId),
+          this.rotatedKey(userId, oldJti),
+          this.rotatedSetKey(userId),
+          this.sessionPredecessorKey(userId, newJti),
+          userId,
+          oldJti,
+          newJti,
+          String(ttlSeconds),
+          String(AuthSessionStore.ROTATION_GRACE_TTL),
+          String(AuthSessionStore.ROTATION_GRACE_TTL + 5),
+        ),
+      );
 
-      const exists = await client.exists(oldKey);
-      if (!exists) {
-        // Cek apakah oldJti ini baru saja dirotasi dalam toleransi grace period (30 detik)
-        const recentlyRotated = await client.exists(rotatedKey);
-        if (recentlyRotated) {
-          await client
-            .pipeline()
-            .set(newKey, '1', 'EX', ttlSeconds)
-            .sadd(uKey, newJti)
-            .expire(uKey, ttlSeconds)
-            .exec();
+      if (result === 1 || result === 2) {
+        if (result === 2) {
           this.logger.debug(
             `[TOKEN ROTATION GRACE] Token ${oldJti} diterima dalam grace period untuk user ${userId}; newJti=${newJti} disimpan.`,
           );
-          return true;
         }
+        return true;
+      }
 
-        // Token Theft Sejati: Reuse terdeteksi di luar grace period
+      if (result === -1) {
         this.logger.warn(
           `[TOKEN THEFT DETECTION] Old refresh token jti=${oldJti} for user=${userId} was already revoked or reused outside grace period. Revoking all sessions.`,
         );
         await this.revokeAllUserSessions(userId);
-        return false;
       }
-
-      await client
-        .pipeline()
-        .del(oldKey)
-        .set(rotatedKey, newJti, 'EX', AuthSessionStore.ROTATION_GRACE_TTL)
-        .srem(uKey, oldJti)
-        .set(newKey, '1', 'EX', ttlSeconds)
-        .sadd(uKey, newJti)
-        .expire(uKey, ttlSeconds)
-        .exec();
-
-      return true;
+      return false;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`Failed to rotate refresh token for user ${userId}: ${message}`);
@@ -219,32 +477,107 @@ export class AuthSessionStore {
   async revokeSession(userId: string, jti: string): Promise<void> {
     try {
       const client = this.redis.getClient();
-      await client
-        .pipeline()
-        .del(this.sessionKey(userId, jti))
-        .srem(this.userSessionsKey(userId), jti)
-        .exec();
+      await client.eval(
+        REVOKE_SESSION_SCRIPT,
+        5,
+        this.sessionKey(userId, jti),
+        this.userSessionsKey(userId),
+        this.rotatedKey(userId, jti),
+        this.rotatedSetKey(userId),
+        this.sessionPredecessorKey(userId, jti),
+        userId,
+        jti,
+      );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`Failed to revoke session ${jti} for user ${userId}: ${message}`);
+      this.logger.error(`Failed to revoke session ${jti} for user ${userId}: ${message}`);
+      throw err;
+    }
+  }
+
+  async revokeSessionOrGroup(userId: string, jti: string): Promise<number> {
+    try {
+      const client = this.redis.getClient();
+      return Number(await client.eval(
+        REVOKE_SESSION_OR_GROUP_SCRIPT,
+        6,
+        this.sessionKey(userId, jti),
+        this.userSessionsKey(userId),
+        this.rotatedKey(userId, jti),
+        this.rotatedSetKey(userId),
+        this.userGroupsKey(userId),
+        this.sessionGroupRefKey(userId, jti),
+        userId,
+        jti,
+      ));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Failed to revoke session group for user ${userId}: ${message}`);
+      throw err;
     }
   }
 
   async revokeAllUserSessions(userId: string): Promise<void> {
     try {
       const client = this.redis.getClient();
-      const uKey = this.userSessionsKey(userId);
-      const jtis = await client.smembers(uKey);
-      const pipeline = client.pipeline();
-      for (const jti of jtis) {
-        pipeline.del(this.sessionKey(userId, jti));
-      }
-      pipeline.del(uKey);
-      pipeline.del(`refresh:${userId}`);
-      await pipeline.exec();
+      await client.eval(
+        REVOKE_ALL_SESSIONS_SCRIPT,
+        5,
+        this.userSessionsKey(userId),
+        this.rotatedSetKey(userId),
+        `refresh:${userId}`,
+        this.revokedAllBeforeKey(userId),
+        this.userGroupsKey(userId),
+        userId,
+        String(Math.floor(Date.now() / 1000)),
+        String(AuthSessionStore.REFRESH_TTL),
+      );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`Failed to revoke all sessions for user ${userId}: ${message}`);
+      throw err;
+    }
+  }
+
+  async isAccessSessionValid(
+    userId: string,
+    sid?: string,
+    iatSec?: number,
+  ): Promise<boolean> {
+    if (!userId) return false;
+
+    try {
+      const client = this.redis.getClient();
+      const result = sid
+        ? ((await client.eval(
+            ACCESS_SESSION_VALID_SCRIPT,
+            3,
+            this.revokedAllBeforeKey(userId),
+            this.sessionKey(userId, sid),
+            this.rotatedKey(userId, sid),
+            userId,
+          )) as [string | null, number | string, number | string])
+        : [await client.get(this.revokedAllBeforeKey(userId)), 0, 0];
+
+      const [rawRevokedBefore, rawSessionActive, rawRotatedTargetActive] = result;
+      if (sid) {
+        return Number(rawSessionActive) === 1 || Number(rawRotatedTargetActive) === 1;
+      }
+      const revokedBeforeSec = rawRevokedBefore ? Number(rawRevokedBefore) : undefined;
+      if (
+        typeof revokedBeforeSec === 'number' &&
+        Number.isFinite(revokedBeforeSec) &&
+        typeof iatSec === 'number' &&
+        iatSec <= revokedBeforeSec
+      ) {
+        return false;
+      }
+
+      return true;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Failed to verify access session for user ${userId}: ${message}`);
+      return false;
     }
   }
 

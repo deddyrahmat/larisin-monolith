@@ -58,13 +58,13 @@ sequenceDiagram
     Guard->>Ctrl: request.user (ada atau undefined)
     Note right of Ctrl: Set Cache-Control: no-store & Vary: Cookie
 
-    alt Access Token Valid (request.user ada)
+    alt Access Token Valid dan sesi sid masih aktif (request.user ada)
         Ctrl->>Auth: getCurrentUser(user.sub)
         opt Cookie _sid hilang
             Ctrl->>Cookie: writeSessionHint(res, app)
         end
         Ctrl-->>Browser: 200 OK { authenticated: true, user }
-    else Access Token Tidak Ada / Kedaluwarsa
+    else Access Token Tidak Ada / Kedaluwarsa / sid Dicabut
         Ctrl->>Cookie: readRefresh(req, app) || cookies["refresh_token"]
         alt Refresh Cookie Tidak Ada (Pengunjung Guest)
             opt Stale _sid masih ada
@@ -104,7 +104,7 @@ sequenceDiagram
     Tok->>Store: validateAndRotateRefreshToken(sub, oldJti, newJti)
 
     alt auth:session:{userId}:{oldJti} ADA (Rotasi Normal)
-        Store->>Store: Pipeline: DEL oldKey, SET rotatedKey (TTL 30s), SREM oldJti, SET newKey (30d), SADD newJti
+        Store->>Store: Rotasi atomik: DEL oldKey, SET rotatedKey (TTL 30s), SADD rotated index, SET predecessor, SET newKey (30d), SADD newJti
         Store-->>Tok: true
         Tok->>Claims: loadUserWithClaims(sub)
         Tok-->>Ctrl: { accessToken, refreshToken } (baru)
@@ -114,8 +114,8 @@ sequenceDiagram
         else Mobile
             Ctrl-->>Client: 200 OK { accessToken, refreshToken, expiresIn: 900 }
         end
-    else oldKey HILANG tetapi auth:session:rotated:{userId}:{oldJti} ADA (Grace Window 30s)
-        Store-->>Tok: true (Multi-tab race condition diizinkan)
+    else oldKey HILANG tetapi mapping grace ada dan target sesi masih aktif
+        Store-->>Tok: true (sesi grace baru disimpan)
         Tok->>Claims: loadUserWithClaims(sub)
         Tok-->>Client: 200 OK (Token baru)
     else Keduanya TIDAK ADA (Reuse / Pencurian Token Terdeteksi)
@@ -137,7 +137,7 @@ Saat ini **baik Access Token maupun Refresh Token ditandatangani dengan HS256** 
 
 | Jenis Token | Algoritma & Secret | Masa Hidup (TTL) | Payload JWT | Sifat Verifikasi |
 |---|---|---|---|---|
-| **Access Token** | HS256 (`JWT_SECRET`) | `15m` (900 detik) | `{ sub, email, primaryRole, global_permissions, tenant_permissions, aud, typ: 'access' }` | Stateless di `JwtAuthGuard` (verifikasi signature, `typ === 'access'`, dan kecocokan `aud` terhadap header `x-client-app`) |
+| **Access Token** | HS256 (`JWT_SECRET`) | `15m` (900 detik) | `{ sub, email, primaryRole, global_permissions, tenant_permissions, aud, typ: 'access', sid }` | Verifikasi signature, `typ`, `aud`, serta status sesi Redis melalui `sid` di guard REST, guard opsional, `TokenService`, dan WebSocket |
 | **Refresh Token** | HS256 (`JWT_REFRESH_SECRET`) | `30d` (2.592.000 detik) | `{ sub, aud, typ: 'refresh', jti }` (`jti` = 16-byte random hex) | Stateful di Redis melalui `auth:session:{userId}:{jti}` dan set `auth:user_sessions:{userId}` |
 
 > [!NOTE] Catatan Transisi RS256 vs HS256
@@ -149,7 +149,7 @@ Semua cookie sesi menggunakan atribut `httpOnly: true`, `sameSite: 'lax'`, dan `
 
 | Peran Cookie | Nama di Development | Nama di Production | `Path` | `Max-Age` | Tujuan |
 |---|---|---|---|---|---|
-| **Access Token** | `lrs_b2c_at` / `lrs_b2b_at` | `__Host-lrs_b2c_at` / `__Host-lrs_b2b_at` | `/` | 15 menit (`900s`) | Dikirim ke seluruh endpoint API untuk autentikasi stateless |
+| **Access Token** | `lrs_b2c_at` / `lrs_b2b_at` | `__Host-lrs_b2c_at` / `__Host-lrs_b2b_at` | `/` | 15 menit (`900s`) | Dikirim ke endpoint API; signature, audience, dan sesi Redis `sid` diverifikasi |
 | **Refresh Token** | `lrs_b2c_rt` / `lrs_b2b_rt` | `__Secure-lrs_b2c_rt` / `__Secure-lrs_b2b_rt` | `/api/v1/auth` | 30 hari (`2592000s`) | Ruang lingkup path dipersempit agar refresh token **tidak** terkirim ke endpoint bisnis non-auth |
 | **Session Hint** | `lrs_b2c_sid` / `lrs_b2b_sid` | `__Host-lrs_b2c_sid` / `__Host-lrs_b2b_sid` | `/` | 30 hari (`2592000s`) | Nilai opaque `'1'`. Memberi sinyal ke Edge Middleware bahwa pengguna masih punya sesi yang bisa di-refresh meski `_at` sudah kedaluwarsa |
 
@@ -163,19 +163,18 @@ Urutan ekstraksi token pada endpoint terproteksi:
 4. Jika signature salah atau token kedaluwarsa → `401 INVALID_TOKEN`.
 5. Jika `payload.typ` ada dan bukan `'access'` → `401 INVALID_TOKEN`.
 6. Jika `payload.aud` tidak cocok dengan `CLIENT_APPS[app].aud` (misalnya token B2C dipakai ke portal B2B) → `401 SESSION_AUDIENCE_MISMATCH`.
+7. Jika token memiliki `sid`, Redis harus menunjukkan sesi aktif atau target rotasi grace yang masih aktif; marker global tidak menolak sesi `sid` baru yang dibuat setelah revokasi. Token legacy tanpa `sid` diblokir bila `iat` berada pada/sebelum `auth:revoked_before:{userId}`.
 
 ### 3.4 Alur Logout (`POST /api/v1/auth/logout`)
 
-Endpoint menggunakan `OptionalJwtAuthGuard` (tetap mengembalikan `200 OK` dan membersihkan cookie meskipun Access Token sudah kedaluwarsa):
+Endpoint menggunakan `OptionalJwtAuthGuard`; cookie aplikasi tetap dibersihkan untuk logout `current` idempoten dan probe sesi yang sudah tidak terautentikasi tetap mengembalikan `200 OK`.
 
-- Body opsional: `{ "scope": "current" | "all" }`.
-- Jika `request.user` teridentifikasi, memanggil `authService.logout(userId, app, body?.scope)` dan mencatat audit `LOGOUT`.
-- Pembersihan Cookie:
-  - Jika `scope === 'all'`: Menghapus cookie `b2b-portal`, `b2c-storefront`, **dan** cookie `trusted_device`.
-  - Jika `scope === 'current'` (atau kosong): Hanya menghapus 3 cookie sesi milik `app` saat ini (`trusted_device` tetap dipertahankan).
-
-> [!WARNING] Implementation Note: Pencabutan Sesi Redis pada `POST /api/v1/auth/logout`
-> Pada `AuthController.logout()` (`src/modules/auth/auth.controller.ts` baris 534), pemanggilan `this.authService.logout(userId, app, body?.scope)` **tidak menyertakan parameter `jti`** (karena Access Token memang tidak membawa claim `jti` dan controller tidak membaca Refresh Cookie saat logout). Akibatnya, percabangan di `AuthService.logout()` baris 95–101 jatuh ke blok `else` yang tetap memanggil `this.tokenService.revokeAllSessions(userId)` di Redis untuk **semua perangkat**, meskipun klien mengirim `scope: 'current'`. Perbedaan `scope: 'current'` vs `'all'` saat ini hanya membedakan cookie browser mana yang dihapus oleh server.
+- Body opsional divalidasi oleh `LogoutDto`: `{ "scope": "current" | "all", "refreshToken"?: string }`; `refreshToken` maksimal 2048 karakter.
+- Identitas refresh token hanya dipakai jika signature/audience valid dan cocok dengan Access Token (bila ada). `scope: 'current'` mencabut sesi `jti` serta seluruh anggota `sessionGroupId` B2C↔B2B Vendor secara atomik, termasuk key grace rotasi; tanpa sesi teridentifikasi, tetap membersihkan cookie aktif dan memberi respons idempoten.
+- Saat browser memiliki cookie aplikasi pasangan, backend hanya memasukkan `jti` pasangan setelah token terverifikasi memiliki `userId` yang sama. Cookie aplikasi pasangan dibersihkan hanya bila identitasnya cocok; sesi akun berbeda dan sesi Mobile tidak ikut terpengaruh.
+- `scope: 'all'` memerlukan Access Token valid dengan sesi aktif atau refresh token terverifikasi yang masih aktif. Tanpa salah satu bukti itu, endpoint mengembalikan `401 UNAUTHORIZED`, tidak mengubah cookie, dan tidak mengklaim logout berhasil.
+- Logout semua mencabut seluruh sesi Redis dan trusted-device records, menetapkan `auth:revoked_before:{userId}` selama 30 hari, serta menghapus cookie B2C, B2B, dan `trusted_device`.
+- Respons sukses memakai envelope umum: `{ success: true, message, data: { scope, ... } }`. Scope `current` menyertakan `{ scope: "current", revokedSession, revokedLinkedSessions }`; scope `all` menyertakan `{ scope: "all", revokedAllSessions: true, revokedTrustedDevices: true }`.
 
 ---
 
@@ -200,20 +199,22 @@ Endpoint menggunakan `OptionalJwtAuthGuard` (tetap mengembalikan `200 OK` dan me
 
 1. **Multi-Tab Concurrent Refresh (Grace Window 30 Detik)**:
    - Skenario klasik: pengguna membuka 3 tab browser bersamaan setelah Access Token berumur > 15 menit. Ketiga tab mengirim `POST /api/v1/auth/refresh` secara bersamaan dengan `oldJti` yang sama.
-   - Tab ke-1 memproses rotasi normal: menghapus `auth:session:{userId}:{oldJti}`, menulis `auth:session:rotated:{userId}:{oldJti} = newJti` dengan TTL **30 detik**, dan menyimpan `newJti` baru.
-   - Tab ke-2 dan ke-3 yang datang dalam jendela 30 detik mendapati `oldKey` sudah hilang, tetapi `auth:session:rotated:{userId}:{oldJti}` masih ada, sehingga sistem mengembalikan `true` dan **tidak memicu false-positive pencurian token**.
+   - Tab ke-1 memproses rotasi atomik: menghapus `auth:session:{userId}:{oldJti}`, menulis `auth:session:rotated:{userId}:{oldJti} = newJti` (TTL 30 detik), menambahkan `oldJti` ke `auth:user_rotated:{userId}` (TTL 35 detik), mencatat predecessor sesi, dan menyimpan `newJti`.
+   - Tab ke-2 dan ke-3 hanya diterima jika target rotasi pertama masih aktif. JTI baru tiap tab juga disimpan sebagai sesi aktif dan dikaitkan ke predecessor, sehingga logout mencabut hubungan grace yang terkait.
+   - Jika target rotasi sudah dicabut, mapping grace dan indeksnya dibersihkan dan replay ditolak. Rotasi, `revokeSession`, dan `revokeAllUserSessions` dijalankan secara atomik agar tidak ada sesi yang dibangkitkan ulang oleh race logout.
 2. **Race Condition Setelah Login Langsung Refresh**:
    - `TokenService.issueTokens()` secara eksplisit melakukan `await this.sessionStore.storeRefreshToken(claims.sub, jti)` sebelum mengembalikan token, sehingga key Redis dijamin sudah ada ketika klien segera melakukan refresh.
-
-> [!WARNING] Implementation Note: `newJti` Tidak Ditulis ke Redis Saat Masuk Cabang Grace Window
-> Pada `AuthSessionStore.validateAndRotateRefreshToken()` (`src/modules/auth/session/auth-session.store.ts` baris 167–173), ketika `recentlyRotated` bernilai true (permintaan paralel di dalam 30 detik), fungsi langsung `return true` tanpa menyimpan `newJti` milik permintaan kedua ke Redis. Akibatnya, jika cookie tab ke-2 menimpa cookie tab ke-1 di browser, refresh berikutnya 15 menit kemudian dari `newJti` tab ke-2 tidak akan menemukan key `auth:session:{userId}:{newJti2}` dan akan dianggap reuse/invalid. Praktik terbaik di frontend tetap menggunakan **single-flight refresh lock** (antrean 1 promise refresh per browser context) agar hanya 1 request `/auth/refresh` yang keluar pada satu waktu.
+3. **Same-Second Re-Login**:
+   - Sesi bertanda `sid` divalidasi dari key sesi aktif/target grace yang diambil atomik dari Redis. Karena itu sesi baru tetap valid walaupun `iat` sama dengan marker revokasi global; hanya token legacy tanpa `sid` yang dibandingkan dengan `auth:revoked_before:{userId}`.
+4. **Linked SSO Logout**:
+   - SSO handoff mengikat sesi B2C aktif ke `sessionGroupId`; sesi B2B yang diterbitkan saat exchange dan setiap JTI hasil refresh rotation tetap berada pada grup tersebut. Logout `current` mencabut seluruh anggota grup dalam satu Lua script.
 
 ---
 
 ## 6. Observability, Audit & Domain Events
 
 - **Security Audit Log (`SecurityAuditService`)**:
-  - `LOGOUT` (`SUCCESS`): Dicatat saat `POST /api/v1/auth/logout` dengan `details: { scope, app }`.
+  - `LOGOUT` (`SUCCESS`): Dicatat saat `POST /api/v1/auth/logout` dengan `details: { scope, app, revokedSession, revokedLinkedSessions }`.
 - **Log Aplikasi Penting (`Logger`)**:
   - `[TOKEN ROTATION GRACE]` (`debug`): Menandakan permintaan refresh konkuren ditangani oleh grace window 30 detik.
   - `[TOKEN THEFT DETECTION]` (`warn`): Menandakan refresh token lama dipakai ulang di luar grace window dan memicu pencabutan seluruh sesi user.

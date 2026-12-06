@@ -29,9 +29,14 @@ import {
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { OptionalJwtAuthGuard } from './optional-jwt-auth.guard.js';
 import { AuthCookieService } from './session/auth-cookie.service.js';
+import { LogoutDto } from './dto/logout.dto.js';
 import { resolveClientApp } from './session/client-app.js';
+import type { ClientAppId } from './session/client-app.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
+import { UnauthorizedAppException } from '../../core/exceptions/app.exception.js';
+import { ErrorCode } from '../../core/exceptions/error-codes.js';
+import type { RefreshTokenIdentity } from './service/token.service.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 interface CookieCapableRequest {
@@ -527,7 +532,7 @@ export class AuthController {
     @Req() request: FastifyRequest,
     @Res({ passthrough: true }) response: FastifyReply,
     @CurrentUser() user?: AuthUser,
-    @Body() body?: { scope?: 'current' | 'all'; refreshToken?: string },
+    @Body() body?: LogoutDto,
   ) {
     const app = resolveClientApp(request);
     const reqWithCookies = request as unknown as CookieCapableRequest;
@@ -547,10 +552,31 @@ export class AuthController {
         : null;
     const scope = body?.scope === 'all' ? 'all' : 'current';
     const userId = authUserId || matchedRefresh?.sub;
+    const accessSid = typeof user?.sid === 'string' ? user.sid : undefined;
+    const resolvedSessionJti = matchedRefresh?.jti || accessSid;
+    const targetJtis = resolvedSessionJti ? [resolvedSessionJti] : [];
+    const counterpartApp: ClientAppId =
+      app === 'b2c-storefront' ? 'b2b-portal' : 'b2c-storefront';
+    let matchedCounterpart: RefreshTokenIdentity | null = null;
 
-    if (userId) {
-      const isAuthorizedForScope =
-        scope !== 'all' ||
+    if (userId && !isMobileClient(request, body)) {
+      const counterpartToken = this.authCookieService.readRefresh(
+        request,
+        counterpartApp,
+      );
+      const counterpart = await this.authService.verifyRefreshTokenIdentity(
+        counterpartToken,
+        counterpartApp,
+      );
+      if (counterpartToken && counterpart?.sub === userId) {
+        matchedCounterpart = counterpart;
+        if (!targetJtis.includes(counterpart.jti)) targetJtis.push(counterpart.jti);
+      }
+    }
+
+    if (
+      scope === 'all' &&
+      !(
         Boolean(authUserId) ||
         Boolean(
           matchedRefresh &&
@@ -558,27 +584,47 @@ export class AuthController {
               matchedRefresh.sub,
               matchedRefresh.jti,
             )),
-        );
-
-      if (isAuthorizedForScope) {
-        await this.authService.logout(
-          userId,
-          app,
-          scope,
-          matchedRefresh?.jti,
-        );
-      }
+        )
+      )
+    ) {
+      throw new UnauthorizedAppException(
+        'Sesi tidak valid untuk keluar dari semua perangkat. Silakan masuk kembali.',
+        ErrorCode.UNAUTHORIZED,
+      );
     }
 
-    if (body?.scope === 'all') {
+    const logoutResult = userId
+      ? await this.authService.logout(userId, app, scope, targetJtis)
+      : { revokedSession: false, revokedLinkedSessions: 0 };
+
+    if (scope === 'all') {
       this.authCookieService.clear(response, 'b2b-portal');
       this.authCookieService.clear(response, 'b2c-storefront');
       this.authCookieService.clearTrustedDevice(response);
-      return { success: true, message: 'Global logout berhasil' };
+      return {
+        success: true,
+        message: 'Global logout berhasil',
+        data: {
+          scope: 'all',
+          revokedAllSessions: true,
+          revokedTrustedDevices: true,
+        },
+      };
     }
 
     this.authCookieService.clear(response, app);
-    return { success: true, message: `Logout dari ${app} berhasil` };
+    if (matchedCounterpart && !isMobileClient(request, body)) {
+      this.authCookieService.clear(response, counterpartApp);
+    }
+    return {
+      success: true,
+      message: `Logout dari ${app} berhasil`,
+      data: {
+        scope: 'current',
+        revokedSession: logoutResult.revokedSession,
+        revokedLinkedSessions: logoutResult.revokedLinkedSessions,
+      },
+    };
   }
 
   @Post('refresh')
@@ -628,7 +674,13 @@ export class AuthController {
     @Body() body?: { target?: 'seller-center'; next?: string },
   ) {
     const userId = user.sub || user.id;
-    const result = await this.authService.ssoHandoff(userId, body?.target, body?.next);
+    const sourceSid = typeof user.sid === 'string' ? user.sid : undefined;
+    const result = await this.authService.ssoHandoff(
+      userId,
+      body?.target,
+      body?.next,
+      sourceSid,
+    );
     return {
       success: true,
       message: 'SSO Handoff URL generated',
