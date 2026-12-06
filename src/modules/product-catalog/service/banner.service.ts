@@ -11,6 +11,7 @@ import {
   type ReorderDirection,
   type SequenceUpdateInstruction,
 } from '../domain/banner-sequence.policy.js';
+import { parseSafePositiveInt } from '../domain/catalog-query.policy.js';
 
 export interface ReorderBannerUseCaseResult {
   movedBanner: SequenceUpdateInstruction;
@@ -29,6 +30,42 @@ const VALID_BANNER_STATUSES: readonly string[] = Object.values(BannerStatus);
 
 function isBannerStatus(value: string): value is BannerStatus {
   return VALID_BANNER_STATUSES.includes(value);
+}
+
+function buildPublicBannerVisibilityWhere(
+  requestedStatus: string | undefined,
+  now: Date,
+): Prisma.BannerWhereInput {
+  const activeScheduledWindow: Prisma.BannerWhereInput = {
+    status: 'SCHEDULED',
+    startDate: { lte: now },
+    endDate: { gte: now },
+  };
+  const normalized = requestedStatus?.trim();
+
+  if (normalized === 'ACTIVE') {
+    return { status: 'ACTIVE' };
+  }
+  if (normalized === 'SCHEDULED') {
+    return activeScheduledWindow;
+  }
+
+  return {
+    OR: [{ status: 'ACTIVE' }, activeScheduledWindow],
+  };
+}
+
+function isPublicBannerVisibleAt(banner: Banner, now: Date): boolean {
+  if (banner.status === 'ACTIVE') {
+    return true;
+  }
+  return (
+    banner.status === 'SCHEDULED' &&
+    banner.startDate !== null &&
+    banner.startDate <= now &&
+    banner.endDate !== null &&
+    banner.endDate >= now
+  );
 }
 
 @Injectable()
@@ -57,7 +94,7 @@ export class BannersService {
 
     const isDefaultPublicActive =
       !query?.search?.trim() &&
-      (!query?.status || query.status === 'ACTIVE') &&
+      (!query?.status || query.status === 'all') &&
       (!query?.sortBy || query.sortBy === 'sequence') &&
       (!query?.sortOrder || query.sortOrder.toLowerCase() === 'asc');
 
@@ -66,19 +103,12 @@ export class BannersService {
       let activeBanners: Banner[];
 
       if (this.cachedActiveBanners && nowMs < this.cachedActiveBanners.expiresAt) {
-        activeBanners = this.cachedActiveBanners.data;
+        activeBanners = this.cachedActiveBanners.data.filter((banner) =>
+          isPublicBannerVisibleAt(banner, now),
+        );
       } else {
         activeBanners = await this.prisma.banner.findMany({
-          where: {
-            OR: [
-              { status: 'ACTIVE' },
-              {
-                status: 'SCHEDULED',
-                startDate: { lte: now },
-                endDate: { gte: now },
-              },
-            ],
-          },
+          where: buildPublicBannerVisibilityWhere(undefined, now),
           orderBy: DETERMINISTIC_BANNER_ORDER,
         });
 
@@ -92,8 +122,8 @@ export class BannersService {
         return activeBanners;
       }
 
-      const page = Math.max(1, Number(query?.page) || 1);
-      const limit = Math.max(1, Math.min(100, Number(query?.limit) || 20));
+      const page = parseSafePositiveInt(query?.page, 1, 10_000);
+      const limit = parseSafePositiveInt(query?.limit, 20, 100);
       const skip = (page - 1) * limit;
       const sliced = activeBanners.slice(skip, skip + limit);
 
@@ -105,20 +135,13 @@ export class BannersService {
 
     if (!isPaginated) {
       if (this.cachedActiveBanners && nowMs < this.cachedActiveBanners.expiresAt) {
-        return this.cachedActiveBanners.data;
+        return this.cachedActiveBanners.data.filter((banner) =>
+          isPublicBannerVisibleAt(banner, now),
+        );
       }
 
       const banners = await this.prisma.banner.findMany({
-        where: {
-          OR: [
-            { status: 'ACTIVE' },
-            {
-              status: 'SCHEDULED',
-              startDate: { lte: now },
-              endDate: { gte: now },
-            },
-          ],
-        },
+        where: buildPublicBannerVisibilityWhere(undefined, now),
         orderBy: DETERMINISTIC_BANNER_ORDER,
       });
 
@@ -130,26 +153,11 @@ export class BannersService {
       return banners;
     }
 
-    const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
+    const page = parseSafePositiveInt(query.page, 1, 10_000);
+    const limit = parseSafePositiveInt(query.limit, 20, 100);
     const skip = (page - 1) * limit;
 
-    const where: Prisma.BannerWhereInput = {};
-
-    if (query.status && query.status !== 'all') {
-      if (isBannerStatus(query.status)) {
-        where.status = query.status;
-      }
-    } else if (!query.status) {
-      where.OR = [
-        { status: 'ACTIVE' },
-        {
-          status: 'SCHEDULED',
-          startDate: { lte: now },
-          endDate: { gte: now },
-        },
-      ];
-    }
+    const where = buildPublicBannerVisibilityWhere(query.status, now);
 
     if (query.search && query.search.trim()) {
       where.title = { contains: query.search.trim(), mode: 'insensitive' };
@@ -162,7 +170,10 @@ export class BannersService {
     const [banners, total] = await Promise.all([
       this.prisma.banner.findMany({
         where,
-        orderBy: { [sortField]: sortOrder },
+        orderBy:
+          sortField === 'sequence'
+            ? [{ sequence: sortOrder }, { createdAt: 'asc' }, { id: 'asc' }]
+            : [{ [sortField]: sortOrder }, { id: 'asc' }],
         skip,
         take: limit,
       }),

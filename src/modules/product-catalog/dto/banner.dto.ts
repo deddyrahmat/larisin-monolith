@@ -7,6 +7,7 @@ import {
   Matches,
   MaxLength,
   Min,
+  IsIn,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { BannerStatus } from '@prisma/client-product-catalog';
@@ -56,6 +57,9 @@ export class CreateBannerDto {
 import { PartialType } from '@nestjs/mapped-types';
 export class UpdateBannerDto extends PartialType(CreateBannerDto) {}
 
+export const PUBLIC_BANNER_STATUS_FILTERS = ['all', 'ACTIVE', 'SCHEDULED'] as const;
+export type PublicBannerStatusFilter = (typeof PUBLIC_BANNER_STATUS_FILTERS)[number];
+
 export class BannerQueryDto {
   @IsOptional()
   page?: number | string;
@@ -68,8 +72,8 @@ export class BannerQueryDto {
   search?: string;
 
   @IsOptional()
-  @IsString()
-  status?: string;
+  @IsIn(PUBLIC_BANNER_STATUS_FILTERS)
+  status?: PublicBannerStatusFilter;
 
   @IsOptional()
   @IsString()

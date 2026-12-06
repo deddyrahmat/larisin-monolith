@@ -4,7 +4,7 @@ module: product-catalog-module
 doc_type: reference
 status: stable
 owner: "@team-catalog"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-06
 source_of_truth:
   - src/modules/product-catalog/controller/banner.controller.ts
   - src/modules/product-catalog/dto/banner.dto.ts
@@ -75,10 +75,10 @@ Digunakan pada endpoint publik `GET /api/v1/banners` (dan aliasnya).
 
 | Field | Tipe | Wajib | Validasi | Keterangan |
 | --- | --- | --- | --- | --- |
-| `page` | `number \| string` | Tidak | `@IsOptional()` | Mengaktifkan mode berpaginasi (`Math.max(1, Number(page) \|\| 1)`) |
+| `page` | `number \| string` | Tidak | `@IsOptional()` | Mengaktifkan mode berpaginasi; nilai diparse aman dengan batas maksimum `10.000` |
 | `limit` | `number \| string` | Tidak | `@IsOptional()` | Batas item per halaman (`1..100`, default `20`) |
 | `search` | `string` | Tidak | `@IsOptional() @IsString()` | Pencarian case-insensitive pada `title` |
-| `status` | `string` | Tidak | `@IsOptional() @IsString()` | Filter status (lihat risiko keamanan di Implementation Note) |
+| `status` | `'all' \| 'ACTIVE' \| 'SCHEDULED'` | Tidak | `@IsOptional() @IsIn(PUBLIC_BANNER_STATUS_FILTERS)` | Filter publik; banner `INACTIVE` tidak pernah tersedia pada endpoint ini |
 | `sortBy` | `string` | Tidak | `@IsOptional() @IsString()` | Whitelist: `sequence`, `createdAt`, `startDate`, `endDate`, `title`, `clickCount` (default `sequence`) |
 | `sortOrder` | `'asc' \| 'desc'` | Tidak | `@IsOptional() @IsString()` | `'desc'` untuk descending; lainnya ascending |
 
@@ -91,7 +91,8 @@ Mengambil daftar banner promo aktif untuk homepage hero carousel B2C.
 - **Alias**: `GET /api/v1/promos`, `GET /api/v1/api/banners`, `GET /api/v1/api/promos`
 - **Auth & Permission**: Publik (tanpa guard)
 - **Rate Limit**: `public_read` (`240 req / 60s`)
-- **In-Memory Cache**: `BannersService` menyimpan `cachedActiveBanners` selama **60 detik** (`CACHE_TTL_MS = 60_000`) untuk permintaan default (tanpa `search`, `status` kosong atau `'ACTIVE'`, `sortBy` kosong atau `'sequence'`, `sortOrder` kosong atau `'asc'`). Cache otomatis dibersihkan saat `create`, `update`, atau `remove` berhasil.
+- **In-Memory Cache**: `BannersService` menyimpan `cachedActiveBanners` selama **60 detik** (`CACHE_TTL_MS = 60_000`) untuk permintaan default (tanpa `search`, `status` kosong atau `'all'`, `sortBy` kosong atau `'sequence'`, `sortOrder` kosong atau `'asc'`). Cache otomatis dibersihkan saat `create`, `update`, atau `remove` berhasil; banner `SCHEDULED` diperiksa ulang terhadap jendela tayang saat cache dibaca.
+- **Visibilitas publik**: status kosong atau `all` mengembalikan `ACTIVE` dan `SCHEDULED` yang sedang berada dalam rentang `startDate..endDate`; `ACTIVE` hanya mengembalikan banner aktif; `SCHEDULED` hanya mengembalikan banner terjadwal yang sedang tayang. `INACTIVE` dan status tidak dikenal tidak dapat dipakai untuk membaca arsip/draf.
 - **Perbedaan Bentuk Respons**:
   - **Tanpa query parameter** (`GET /api/v1/banners`): `data` berupa **array `Banner[]`** langsung (tanpa pagination meta).
   - **Dengan salah satu query parameter** (`page`, `limit`, `search`, `status`, `sortBy`, atau `sortOrder`): `data` berupa array `Banner[]` **dan** `meta` menyertakan objek paginasi dari `createPaginationMeta(total, page, limit)` (`total`, `page`, `limit`, `totalPages`, `hasNext`, `hasPrev`).
@@ -452,10 +453,10 @@ curl -X DELETE "http://localhost:8010/api/v1/admin/banners/clban_payday_02" \
 ## Catatan Implementasi dan Kerentanan Aktual
 
 > [!WARNING] Implementation Note
-> Audit kode sumber aktual menemukan **1 temuan keamanan P0**, **2 temuan fungsional/keamanan P1**, dan beberapa inkonsistensi operasional pada `BannersController` & `BannersService`:
+> Catatan audit historis memuat temuan yang telah ditangani maupun yang masih perlu ditinjau:
 >
 > 1. **[P0 — Vendor Banner Takeover via `promotion:manage`]**: Seluruh endpoint admin banner menggunakan `@RequirePermissions({ action: 'promotion:manage' })` (dan `promotion:read`) **tanpa** restriksi khusus Platform Admin. Pada `PermissionsGuard.checkPermission()` (`src/core/guards/permissions.guard.ts` baris 108–110), fallback terakhir memeriksa `Object.values(tenantPermissions).some(p => p.includes(action) || p.includes('promotion:manage'))`. Sementara itu, role tenant **Vendor Owner** dan **Admin Toko** memiliki izin `promotion:manage` pada `tenant_permissions[shopId]` (`scripts/seed/seed-user.ts` baris 1956, 1976, 1994; `src/modules/vendor/domain/vendor-preset-roles.ts` baris 30, 54). Akibatnya, **setiap vendor dapat mengakses seluruh endpoint `/api/v1/admin/banners*`** — membaca, membuat, mengunggah media, mengubah, hingga menghapus hero banner utama marketplace! Lihat panduan mitigasi di [Security Controls](../40-security/security-controls.md) dan [Permission Catalog](../40-security/permission-catalog.md).
-> 2. **[P1 — Public `?status=INACTIVE` / `?status=all` Leak & Prisma 500 Crash]**: Pada `BannersService.getActiveBanners()` (`banner.service.ts` baris 113–124), query parameter `status` publik tidak dikunci ke `ACTIVE`/`SCHEDULED`. Pemanggil anonim dapat mengakses `GET /api/v1/banners?status=INACTIVE`, `?status=SCHEDULED` (meski belum masuk jadwal `startDate..endDate`), atau `?status=all` untuk membocorkan seluruh draf/arsip banner internal. Lebih jauh, `BannerQueryDto.status` hanya divalidasi `@IsString()`, sehingga mengirim nilai selain enum `BannerStatus` (mis. `?status=DRAFT`) langsung dilempar ke Prisma dan menyebabkan `PrismaClientValidationError` → **HTTP `500 Internal Server Error`**.
+> 2. **[P1 — Public banner visibility leak: FIXED (2026-12-06)]**: `BannerQueryDto.status` kini hanya menerima `all`, `ACTIVE`, atau `SCHEDULED`; nilai lain (termasuk `INACTIVE`) ditolak sebagai validation error. `BannersService.getActiveBanners()` menerapkan filter visibilitas publik secara fail-closed, membatasi `SCHEDULED` ke jendela tayang aktif, membatasi pagination, dan mengurutkan `sequence` secara deterministik. Cache default juga menyaring ulang banner terjadwal pada waktu baca agar banner yang sudah kedaluwarsa tidak tersaji setelah TTL cache.
 > 3. **[P1 — `CreateBannerDto.description` Memicu Prisma 500 Crash]**: `CreateBannerDto` (dan `UpdateBannerDto`) mendeklarasikan `@IsOptional() @IsString() description?: string` (`dto/banner.dto.ts` baris 14–16), namun `model Banner` di `src/prisma/product-catalog/schema.prisma` **tidak memiliki kolom `description`**. Karena `BannersService.create()` dan `update()` meneruskan objek DTO langsung ke Prisma (`data: createBannerDto`), menyertakan field `description` pada request body akan selalu gagal dengan **HTTP `500 Internal Server Error`** (`Unknown argument 'description'`).
 > 4. **[P2 — Unclamped `page` / `limit` & `NaN` pada `GET /api/v1/admin/banners`]**: `BannersController.findAll()` menggunakan `parseInt(page, 10)` dan `parseInt(limit, 10)` tanpa batas minimum/maksimum dan tanpa fallback `NaN`. Mengirim `?page=0` (menghasilkan `skip = -10`), `?page=abc` (`NaN`), `?limit=100000` (DoS memori), atau `?status=INVALID` akan memicu crash Prisma `500` atau degradasi performa. Selain itu, objek `meta` belum menyertakan `hasNext`/`hasPrev` dari `createPaginationMeta`.
 > 5. **[Quirk — Rate Limit `/promos/:id/click` 30 req/menit]**: `ApiRateLimitGuard` mengklasifikasikan setiap write request dengan substring `/promos` ke tier `transactional_write` (`30 req / 60s`), sedangkan path kanonik `/banners/:id/click` masuk tier `mutation` (`90 req / 60s`). Storefront dan mobile app wajib menggunakan `POST /api/v1/banners/:id/click`.
