@@ -20,6 +20,11 @@ export interface AccessTokenPayload extends SessionClaims {
   typ: 'access';
 }
 
+export interface RefreshTokenIdentity {
+  sub: string;
+  jti: string;
+}
+
 @Injectable()
 export class TokenService {
   constructor(
@@ -56,6 +61,34 @@ export class TokenService {
   ): Promise<TokenPair> {
     const { tokens } = await this.refreshSessionWithUser(refreshToken, app);
     return tokens;
+  }
+
+  async verifyRefreshTokenIdentity(
+    refreshToken: string | undefined,
+    app: ClientAppId,
+  ): Promise<RefreshTokenIdentity | null> {
+    if (!refreshToken) return null;
+
+    try {
+      const payload = await this.jwtService.verifyAsync<RefreshTokenPayload>(refreshToken, {
+        secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+      });
+
+      if (
+        payload.typ !== 'refresh' ||
+        payload.aud !== CLIENT_APPS[app].aud ||
+        typeof payload.sub !== 'string' ||
+        !payload.sub ||
+        typeof payload.jti !== 'string' ||
+        !payload.jti
+      ) {
+        return null;
+      }
+
+      return { sub: payload.sub, jti: payload.jti };
+    } catch {
+      return null;
+    }
   }
 
   async refreshSessionWithUser(
@@ -147,6 +180,10 @@ export class TokenService {
 
   async revokeSession(userId: string, jti: string): Promise<void> {
     await this.sessionStore.revokeSession(userId, jti);
+  }
+
+  async hasActiveSession(userId: string, jti: string): Promise<boolean> {
+    return this.sessionStore.hasActiveSession(userId, jti);
   }
 
   async revokeAllSessions(userId: string): Promise<void> {

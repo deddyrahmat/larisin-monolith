@@ -1,4 +1,4 @@
-import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class RequestStepUpOtpDto {
   @IsOptional()
@@ -23,6 +23,7 @@ export class ChangePasswordDto {
   @IsNotEmpty({ message: 'Password baru wajib diisi' })
   @IsString()
   @MinLength(8, { message: 'Password baru minimal 8 karakter' })
+  @MaxLength(72, { message: 'Password baru maksimal 72 karakter' })
   newPassword!: string;
 
   @IsOptional()
@@ -83,5 +84,6 @@ export class ResetPasswordDto {
   @IsNotEmpty({ message: 'Password baru wajib diisi' })
   @IsString()
   @MinLength(8, { message: 'Password baru minimal 8 karakter' })
+  @MaxLength(72, { message: 'Password baru maksimal 72 karakter' })
   password!: string;
 }

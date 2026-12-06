@@ -17,6 +17,7 @@ import {
   ResendResetPasswordOtpDto,
 } from './dto/password.dto.js';
 import { normalizeEmail } from '../../common/utils/email.normalizer.js';
+import { maskEmail } from '../../common/utils/email.masker.js';
 import {
   BadRequestAppException,
   ForbiddenAppException,
@@ -33,6 +34,7 @@ import { TrustedDeviceService } from './session/trusted-device.service.js';
 import { SecurityAuditService } from './session/security-audit.service.js';
 import { AuthSessionStore } from './session/auth-session.store.js';
 import { TokenService } from './service/token.service.js';
+import type { RefreshTokenIdentity } from './service/token.service.js';
 import { PasswordAuthService, ClientRequestMeta } from './service/password-auth.service.js';
 import { OtpAuthService } from './service/otp-auth.service.js';
 import { RegisterService } from './service/register.service.js';
@@ -42,6 +44,9 @@ export type { ClientRequestMeta };
 
 @Injectable()
 export class AuthService {
+  private static readonly GENERIC_RESET_OTP_MESSAGE =
+    'Jika alamat email Anda terdaftar dan aktif, kode OTP verifikasi 6 digit telah dikirimkan ke email Anda. Berlaku selama 5 menit.';
+
   constructor(
     private readonly prisma: UserPrismaService,
     private readonly jwtService: JwtService,
@@ -91,13 +96,22 @@ export class AuthService {
     return this.tokenService.refreshSessionWithUser(refreshToken, app);
   }
 
+  async verifyRefreshTokenIdentity(
+    refreshToken: string | undefined,
+    app: ClientAppId,
+  ): Promise<RefreshTokenIdentity | null> {
+    return this.tokenService.verifyRefreshTokenIdentity(refreshToken, app);
+  }
+
+  async hasActiveSession(userId: string, jti: string): Promise<boolean> {
+    return this.tokenService.hasActiveSession(userId, jti);
+  }
+
   async logout(userId: string, app: ClientAppId, scope?: 'current' | 'all', jti?: string) {
     if (scope === 'all') {
       await this.tokenService.revokeAllSessions(userId);
     } else if (jti) {
       await this.tokenService.revokeSession(userId, jti);
-    } else {
-      await this.tokenService.revokeAllSessions(userId);
     }
 
     const user = await this.prisma.user.findFirst({
@@ -154,12 +168,14 @@ export class AuthService {
 
     if (
       dto.newPassword.length < 8 ||
+      dto.newPassword.length > 72 ||
+      Buffer.byteLength(dto.newPassword, 'utf8') > 72 ||
       !/[A-Z]/.test(dto.newPassword) ||
       !/[a-z]/.test(dto.newPassword) ||
       !/[\d\W]/.test(dto.newPassword)
     ) {
       throw new BadRequestAppException(
-        'Kata sandi baru harus minimal 8 karakter dan mengandung kombinasi huruf besar, huruf kecil, serta angka atau simbol.',
+        'Kata sandi baru harus 8-72 karakter, maksimal 72 byte, dan mengandung huruf besar, huruf kecil, serta angka atau simbol.',
         ErrorCode.BAD_REQUEST,
       );
     }
@@ -415,54 +431,19 @@ export class AuthService {
 
   async forgotPassword(dto: ForgotPasswordDto, clientIp?: string, userAgent?: string) {
     const normalizedEmail = normalizeEmail(dto.email);
-
-    // 1. Cek lockout brute-force jika identitas sedang diblokir
-    const lockoutKey = `otp:lockout:${normalizedEmail}`;
-    if (await this.redis.get(lockoutKey)) {
-      const lockoutTtl = await this.redis.ttl(lockoutKey);
-      throw new ForbiddenAppException(
-        'Terlalu banyak percobaan gagal. Akun dibatasi sementara demi keamanan, silakan coba lagi beberapa saat.',
-        ErrorCode.OTP_LOCKED,
-        { remainingSeconds: lockoutTtl > 0 ? lockoutTtl : 900 },
-      );
-    }
-
-    // 2. Cooldown 60 detik per email
-    const cooldownTtl = await this.redis.ttl(`otp:cooldown:${normalizedEmail}`);
-    if (cooldownTtl > 0) {
-      throw new BadRequestAppException(
-        `Mohon tunggu ${cooldownTtl} detik sebelum meminta kode OTP baru.`,
-        ErrorCode.OTP_COOLDOWN_ACTIVE,
-        { remainingSeconds: cooldownTtl },
-      );
-    }
-
-    // 3. Batas maksimal 5 permintaan per jam
-    const hourlyKey = `otp:hourly:${normalizedEmail}`;
-    const hourlyCount = await this.redis.get(hourlyKey);
-    if (hourlyCount && Number(hourlyCount) >= 5) {
-      const hourlyTtl = await this.redis.ttl(hourlyKey);
-      throw new BadRequestAppException(
-        'Batas maksimal permintaan OTP per jam (5 kali) telah tercapai. Silakan coba lagi nanti.',
-        ErrorCode.OTP_HOURLY_LIMIT_EXCEEDED,
-        { remainingSeconds: hourlyTtl > 0 ? hourlyTtl : 3600 },
-      );
-    }
+    await this.assertResetOtpRequestAllowed(normalizedEmail);
 
     // 4. Cari pengguna di database
     const user = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
     });
 
-    const genericSuccessMessage =
-      'Jika alamat email Anda terdaftar di platform kami, kode OTP verifikasi telah dikirimkan ke email Anda.';
-
     // Defensive Anti-User Enumeration (Standar OWASP 2026):
     if (!user || !user.isActive || user.deletedAt) {
       await this.redis.set(`otp:cooldown:${normalizedEmail}`, '1', 60);
       return {
         success: true,
-        message: genericSuccessMessage,
+        message: AuthService.GENERIC_RESET_OTP_MESSAGE,
         data: {
           email: normalizedEmail,
           requiresOtp: true,
@@ -489,7 +470,7 @@ export class AuthService {
 
     return {
       success: true,
-      message: `Kode OTP verifikasi reset kata sandi telah dikirim ke email ${normalizedEmail}. Berlaku selama 5 menit.`,
+      message: AuthService.GENERIC_RESET_OTP_MESSAGE,
       data: {
         email: normalizedEmail,
         requiresOtp: true,
@@ -506,8 +487,8 @@ export class AuthService {
 
     if (!user || !user.isActive || user.deletedAt) {
       throw new BadRequestAppException(
-        'Pengguna tidak ditemukan atau akun sedang tidak aktif.',
-        ErrorCode.USER_NOT_FOUND,
+        'Kode OTP tidak valid atau telah kedaluwarsa. Silakan minta kode baru.',
+        ErrorCode.OTP_EXPIRED_OR_NOT_FOUND,
       );
     }
 
@@ -543,29 +524,19 @@ export class AuthService {
     await this.redis.set(`password_reset:verified:${tokenHash}`, sessionPayload, 600);
     await this.redis.set(`password_reset:user:${user.id}`, tokenHash, 600);
 
-    // 5. Format Masked Email untuk Privasi UI (Standar Shopee / Tokopedia 2026)
-    const emailParts = normalizedEmail.split('@');
-    let maskedEmail = normalizedEmail;
-    if (emailParts.length === 2) {
-      const [name, domain] = emailParts;
-      maskedEmail =
-        name.length <= 2
-          ? `${name[0]}*@${domain}`
-          : `${name.slice(0, 2)}***${name.slice(-1)}@${domain}`;
-    }
-
     return {
       success: true,
       message: 'Kode OTP berhasil diverifikasi.',
       data: {
         resetToken: rawToken,
-        email: maskedEmail,
+        email: maskEmail(normalizedEmail),
       },
     };
   }
 
   async resendResetPasswordOtp(dto: ResendResetPasswordOtpDto) {
     const normalizedEmail = normalizeEmail(dto.email);
+    await this.assertResetOtpRequestAllowed(normalizedEmail);
 
     const user = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -573,9 +544,10 @@ export class AuthService {
 
     // Defensive anti-enumeration
     if (!user || !user.isActive || user.deletedAt) {
+      await this.redis.set(`otp:cooldown:${normalizedEmail}`, '1', 60);
       return {
         success: true,
-        message: 'Kode OTP baru telah dikirim ke email Anda jika terdaftar.',
+        message: AuthService.GENERIC_RESET_OTP_MESSAGE,
         data: { email: normalizedEmail },
       };
     }
@@ -588,9 +560,41 @@ export class AuthService {
 
     return {
       success: true,
-      message: `Kode OTP baru telah dikirim ke email ${normalizedEmail}. Berlaku selama 5 menit.`,
+      message: AuthService.GENERIC_RESET_OTP_MESSAGE,
       data: { email: normalizedEmail },
     };
+  }
+
+  private async assertResetOtpRequestAllowed(email: string): Promise<void> {
+    const lockoutKey = `otp:lockout:${email}`;
+    if (await this.redis.get(lockoutKey)) {
+      const lockoutTtl = await this.redis.ttl(lockoutKey);
+      throw new ForbiddenAppException(
+        'Terlalu banyak percobaan gagal. Akun dibatasi sementara demi keamanan, silakan coba lagi beberapa saat.',
+        ErrorCode.OTP_LOCKED,
+        { remainingSeconds: lockoutTtl > 0 ? lockoutTtl : 900 },
+      );
+    }
+
+    const cooldownTtl = await this.redis.ttl(`otp:cooldown:${email}`);
+    if (cooldownTtl > 0) {
+      throw new BadRequestAppException(
+        `Mohon tunggu ${cooldownTtl} detik sebelum meminta kode OTP baru.`,
+        ErrorCode.OTP_COOLDOWN_ACTIVE,
+        { remainingSeconds: cooldownTtl },
+      );
+    }
+
+    const hourlyKey = `otp:hourly:${email}`;
+    const hourlyCount = await this.redis.get(hourlyKey);
+    if (hourlyCount && Number(hourlyCount) >= 5) {
+      const hourlyTtl = await this.redis.ttl(hourlyKey);
+      throw new BadRequestAppException(
+        'Batas maksimal permintaan OTP per jam (5 kali) telah tercapai. Silakan coba lagi nanti.',
+        ErrorCode.OTP_HOURLY_LIMIT_EXCEEDED,
+        { remainingSeconds: hourlyTtl > 0 ? hourlyTtl : 3600 },
+      );
+    }
   }
 
   async verifyResetToken(token: string) {
@@ -626,20 +630,9 @@ export class AuthService {
       );
     }
 
-    // Email Masking untuk Privasi (Standar Shopee / Tokopedia 2026)
-    const emailParts = payload.email.split('@');
-    let maskedEmail = payload.email;
-    if (emailParts.length === 2) {
-      const [name, domain] = emailParts;
-      maskedEmail =
-        name.length <= 2
-          ? `${name[0]}*@${domain}`
-          : `${name.slice(0, 2)}***${name.slice(-1)}@${domain}`;
-    }
-
     return {
       valid: true,
-      email: maskedEmail,
+      email: maskEmail(payload.email),
     };
   }
 
@@ -654,12 +647,14 @@ export class AuthService {
     // Validasi kompleksitas kata sandi (Standar Keamanan OWASP 2026)
     if (
       dto.password.length < 8 ||
+      dto.password.length > 72 ||
+      Buffer.byteLength(dto.password, 'utf8') > 72 ||
       !/[A-Z]/.test(dto.password) ||
       !/[a-z]/.test(dto.password) ||
       !/[\d\W]/.test(dto.password)
     ) {
       throw new BadRequestAppException(
-        'Kata sandi baru harus minimal 8 karakter dan mengandung kombinasi huruf besar, huruf kecil, serta angka atau simbol.',
+        'Kata sandi baru harus 8-72 karakter, maksimal 72 byte, dan mengandung huruf besar, huruf kecil, serta angka atau simbol.',
         ErrorCode.BAD_REQUEST,
       );
     }
@@ -671,7 +666,8 @@ export class AuthService {
       .update(dto.token.trim() + salt)
       .digest('hex');
 
-    const rawData = await this.redis.get(`password_reset:verified:${tokenHash}`);
+    const verifiedKey = `password_reset:verified:${tokenHash}`;
+    const rawData = await this.redis.get(verifiedKey);
     if (!rawData) {
       throw new BadRequestAppException(
         'Sesi reset kata sandi telah kedaluwarsa atau sudah digunakan. Silakan verifikasi OTP kembali.',
@@ -707,6 +703,14 @@ export class AuthService {
       );
     }
 
+    const deletedCount = await this.redis.getClient().del(verifiedKey);
+    if (deletedCount === 0) {
+      throw new BadRequestAppException(
+        'Sesi reset kata sandi telah kedaluwarsa atau sudah digunakan. Silakan verifikasi OTP kembali.',
+        ErrorCode.BAD_REQUEST,
+      );
+    }
+
     // Atomic update password di database PostgreSQL
     const hashedPassword = await bcryptjs.hash(dto.password, 10);
     await this.prisma.user.update({
@@ -715,7 +719,6 @@ export class AuthService {
     });
 
     // One-Time Use & Atomic Session Cleanup di Redis
-    await this.redis.del(`password_reset:verified:${tokenHash}`);
     await this.redis.del(`password_reset:user:${user.id}`);
     await this.sessionStore.clearPreAuth(payload.email);
     await this.tokenService.revokeAllSessions(user.id);

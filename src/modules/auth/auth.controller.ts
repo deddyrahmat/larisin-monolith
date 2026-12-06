@@ -246,6 +246,7 @@ export class AuthController {
         message: result.message,
         data: {
           email: result.email,
+          maskedEmail: result.maskedEmail,
           requiresOtp: true,
         },
       };
@@ -274,6 +275,7 @@ export class AuthController {
         success: true,
         message: 'Login berhasil',
         data: {
+          requiresOtp: false,
           user: result.user,
           accessToken: result.accessToken,
           refreshToken: result.refreshToken,
@@ -525,13 +527,47 @@ export class AuthController {
     @Req() request: FastifyRequest,
     @Res({ passthrough: true }) response: FastifyReply,
     @CurrentUser() user?: AuthUser,
-    @Body() body?: { scope?: 'current' | 'all' },
+    @Body() body?: { scope?: 'current' | 'all'; refreshToken?: string },
   ) {
     const app = resolveClientApp(request);
+    const reqWithCookies = request as unknown as CookieCapableRequest;
+    const refreshToken =
+      body?.refreshToken ||
+      this.authCookieService.readRefresh(request, app) ||
+      reqWithCookies.cookies?.['refresh_token'];
+    const refreshIdentity = await this.authService.verifyRefreshTokenIdentity(
+      refreshToken,
+      app,
+    );
+    const authUserId = user?.id || user?.sub;
+    const matchedRefresh =
+      refreshIdentity &&
+      (!authUserId || refreshIdentity.sub === authUserId)
+        ? refreshIdentity
+        : null;
+    const scope = body?.scope === 'all' ? 'all' : 'current';
+    const userId = authUserId || matchedRefresh?.sub;
 
-    if (user?.id || user?.sub) {
-      const userId = user.id || user.sub;
-      await this.authService.logout(userId, app, body?.scope);
+    if (userId) {
+      const isAuthorizedForScope =
+        scope !== 'all' ||
+        Boolean(authUserId) ||
+        Boolean(
+          matchedRefresh &&
+            (await this.authService.hasActiveSession(
+              matchedRefresh.sub,
+              matchedRefresh.jti,
+            )),
+        );
+
+      if (isAuthorizedForScope) {
+        await this.authService.logout(
+          userId,
+          app,
+          scope,
+          matchedRefresh?.jti,
+        );
+      }
     }
 
     if (body?.scope === 'all') {

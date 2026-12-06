@@ -6,6 +6,7 @@ import { UserPrismaService } from '../../user/repository/user-prisma.service.js'
 import { RegisterDto } from '../dto/register.dto.js';
 import { ResendOtpDto, VerifyOtpDto } from '../dto/otp.dto.js';
 import { normalizeEmail } from '../../../common/utils/email.normalizer.js';
+import { maskEmail } from '../../../common/utils/email.masker.js';
 import {
   BadRequestAppException,
   TooManyRequestsAppException,
@@ -77,16 +78,6 @@ export class RegisterService {
     private readonly config: ConfigService,
   ) {}
 
-  private maskEmail(email: string): string {
-    const parts = email.split('@');
-    if (parts.length !== 2) return email;
-    const [name, domain] = parts;
-    if (name.length <= 2) {
-      return `${name[0]}*@${domain}`;
-    }
-    return `${name.slice(0, 2)}***${name.slice(-1)}@${domain}`;
-  }
-
   private isPrismaUniqueConstraintError(err: unknown): boolean {
     if (typeof err === 'object' && err !== null && 'code' in err) {
       return (err as { code: string }).code === 'P2002';
@@ -118,6 +109,13 @@ export class RegisterService {
     registerDto: RegisterDto,
     meta?: ClientRequestMeta,
   ): Promise<RegisterResult> {
+    if (Buffer.byteLength(registerDto.password, 'utf8') > 72) {
+      throw new BadRequestAppException(
+        'Password maksimal 72 byte.',
+        ErrorCode.BAD_REQUEST,
+      );
+    }
+
     // 1. IP Anti-DoS Rate Limiting
     const configuredLimit = this.config.get<string | number>(
       'REGISTER_RATE_LIMIT_PER_MINUTE',
@@ -194,7 +192,7 @@ export class RegisterService {
       return {
         requiresOtp: true,
         email: normalizedEmail,
-        maskedEmail: this.maskEmail(normalizedEmail),
+        maskedEmail: maskEmail(normalizedEmail),
         message:
           'Kode OTP verifikasi telah dikirim ke email Anda. Berlaku selama 5 menit.',
       };
@@ -311,7 +309,7 @@ export class RegisterService {
 
     return {
       email,
-      maskedEmail: this.maskEmail(email),
+      maskedEmail: maskEmail(email),
       message: 'Kode OTP baru telah dikirim ke email Anda. Berlaku selama 5 menit.',
     };
   }

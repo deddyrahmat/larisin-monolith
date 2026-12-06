@@ -26,7 +26,7 @@ export class RegisterDto {
   @IsString()
   @IsNotEmpty({ message: 'Password tidak boleh kosong' })
   @MinLength(8, { message: 'Password minimal 8 karakter' })
-  @MaxLength(128)
+  @MaxLength(72, { message: 'Password maksimal 72 karakter' })
   @Matches(/((?=.*\d)|(?=.*\W+))(?![.\n])(?=.*[A-Z])(?=.*[a-z]).*$/, {
     message: 'Password harus mengandung huruf besar, huruf kecil, dan angka/simbol',
   })

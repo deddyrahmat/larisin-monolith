@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RequestLoginOtpDto, ResendOtpDto, VerifyOtpDto } from '../dto/otp.dto.js';
 import { normalizeEmail } from '../../../common/utils/email.normalizer.js';
+import { maskEmail } from '../../../common/utils/email.masker.js';
 import { TokenService } from './token.service.js';
 import { TrustedDeviceService } from '../session/trusted-device.service.js';
 import { SecurityAuditService } from '../session/security-audit.service.js';
@@ -45,16 +46,6 @@ export class OtpAuthService {
     private readonly sessionStore: AuthSessionStore,
     private readonly claimsService: AuthClaimsService,
   ) {}
-
-  private maskEmail(email: string): string {
-    const parts = email.split('@');
-    if (parts.length !== 2) return email;
-    const [name, domain] = parts;
-    if (name.length <= 2) {
-      return `${name[0]}*@${domain}`;
-    }
-    return `${name.slice(0, 2)}***${name.slice(-1)}@${domain}`;
-  }
 
   async requestLoginOtp(dto: RequestLoginOtpDto, meta?: ClientRequestMeta) {
     const normalizedEmail = normalizeEmail(dto.email);
@@ -103,7 +94,7 @@ export class OtpAuthService {
 
     return {
       email: normalizedEmail,
-      maskedEmail: this.maskEmail(normalizedEmail),
+      maskedEmail: maskEmail(normalizedEmail),
       requiresOtp: true,
       message: 'Kode OTP login telah dikirim ke email Anda. Berlaku selama 5 menit.',
     };
@@ -207,7 +198,7 @@ export class OtpAuthService {
 
     return {
       email: normalizedEmail,
-      maskedEmail: this.maskEmail(normalizedEmail),
+      maskedEmail: maskEmail(normalizedEmail),
       message: 'Kode OTP login baru telah dikirim ke email Anda. Berlaku selama 5 menit.',
     };
   }

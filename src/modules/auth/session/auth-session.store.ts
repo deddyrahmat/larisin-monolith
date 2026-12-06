@@ -148,6 +148,18 @@ export class AuthSessionStore {
     }
   }
 
+  async hasActiveSession(userId: string, jti: string): Promise<boolean> {
+    try {
+      return (await this.redis.getClient().exists(this.sessionKey(userId, jti))) === 1;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `Failed to verify active session ${jti} for user ${userId}: ${message}`,
+      );
+      return false;
+    }
+  }
+
   async validateAndRotateRefreshToken(
     userId: string,
     oldJti: string,
@@ -166,8 +178,14 @@ export class AuthSessionStore {
         // Cek apakah oldJti ini baru saja dirotasi dalam toleransi grace period (30 detik)
         const recentlyRotated = await client.exists(rotatedKey);
         if (recentlyRotated) {
+          await client
+            .pipeline()
+            .set(newKey, '1', 'EX', ttlSeconds)
+            .sadd(uKey, newJti)
+            .expire(uKey, ttlSeconds)
+            .exec();
           this.logger.debug(
-            `[TOKEN ROTATION GRACE] Token ${oldJti} diterima dalam grace period untuk user ${userId}. Concurrency request diizinkan.`,
+            `[TOKEN ROTATION GRACE] Token ${oldJti} diterima dalam grace period untuk user ${userId}; newJti=${newJti} disimpan.`,
           );
           return true;
         }

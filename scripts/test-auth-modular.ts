@@ -149,7 +149,9 @@ async function runTests() {
   } as unknown as AuthClaimsService;
 
   const tokenService = new TokenService(jwtService, mockClaimsService, sessionStore);
-  const bruteForce = new BruteForceProtectionService(sessionStore);
+  const bruteForce = new BruteForceProtectionService(sessionStore, {
+    recordEvent: async () => undefined,
+  } as any);
 
   // Mock Prisma for RegisterService
   const mockPrisma = {

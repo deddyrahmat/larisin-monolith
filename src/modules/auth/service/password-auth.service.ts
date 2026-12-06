@@ -14,6 +14,7 @@ import { ClientAppId } from '../session/client-app.js';
 import { TokenPair } from '../contract/auth.contract.js';
 import { UnauthorizedAppException } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
+import { maskEmail } from '../../../common/utils/email.masker.js';
 
 export interface ClientRequestMeta {
   ipAddress?: string;
@@ -26,6 +27,7 @@ export type PasswordLoginResult =
   | {
       requiresOtp: true;
       email: string;
+      maskedEmail: string;
       message: string;
     }
   | {
@@ -88,7 +90,11 @@ export class PasswordAuthService {
         })
         .catch((err) => this.logger.warn(`Audit log failed: ${err}`));
 
-      await this.bruteForce.handleFailedAttempt(normalizedEmail);
+      await this.bruteForce.handleFailedAttempt(normalizedEmail, {
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        details: { reason: 'User not found or inactive' },
+      });
       throw new UnauthorizedAppException('Email atau password salah', ErrorCode.UNAUTHORIZED);
     }
 
@@ -107,7 +113,12 @@ export class PasswordAuthService {
         })
         .catch((err) => this.logger.warn(`Audit log failed: ${err}`));
 
-      await this.bruteForce.handleFailedAttempt(normalizedEmail);
+      await this.bruteForce.handleFailedAttempt(normalizedEmail, {
+        userId: user.id,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        details: { reason: 'Invalid password' },
+      });
       throw new UnauthorizedAppException('Email atau password salah', ErrorCode.UNAUTHORIZED);
     }
 
@@ -179,6 +190,7 @@ export class PasswordAuthService {
         return {
           requiresOtp: true,
           email: normalizedEmail,
+          maskedEmail: maskEmail(normalizedEmail),
           message:
             'Verifikasi 2FA wajib untuk akun Merchant/Admin. Kode OTP telah dikirim ke email.',
         };
