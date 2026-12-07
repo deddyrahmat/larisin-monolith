@@ -4,7 +4,7 @@ module: user-module
 doc_type: api-reference
 status: active
 owner: Core Platform / User & Identity Engineering
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/core/exceptions/error-codes.ts
   - src/core/exceptions/app.exception.ts
@@ -56,7 +56,7 @@ Setiap respons gagal (`4xx` / `5xx`) selalu memiliki struktur JSON berikut dan m
 
 > [!WARNING] Implementation Note
 > - `RolesService` (`src/modules/user/service/roles.service.ts`) saat ini masih melempar raw NestJS `BadRequestException` dan `NotFoundException`, sehingga `error.code` pada endpoint RBAC tertentu bernilai `"Bad Request"` atau `"Not Found"` alih-alih enum `ErrorCode`.
-> - Beberapa nilai di enum `ErrorCode` (`SESSION_EXPIRED`, `SSO_TOKEN_INVALID`, `LOGIN_FAILED_ATTEMPTS_EXCEEDED`, `OTP_INVALID`) sudah terdefinisi di `error-codes.ts`, namun pada runtime saat ini pemanggilannya digantikan oleh kode lain yang ditandai jelas di tabel di bawah.
+> - Beberapa nilai di enum `ErrorCode` (`SESSION_EXPIRED`, `LOGIN_FAILED_ATTEMPTS_EXCEEDED`, `OTP_INVALID`) tetap reserved; `SSO_TOKEN_INVALID` kini aktif untuk tiket SSO invalid/kedaluwarsa/sudah dipakai.
 
 ---
 
@@ -83,14 +83,14 @@ Setiap respons gagal (`4xx` / `5xx`) selalu memiliki struktur JSON berikut dan m
 | `error.code` | HTTP Status | Sumber / Pemicu Aktual | Rekomendasi Aksi UI (Frontend / Mobile) |
 | :--- | :--- | :--- | :--- |
 | `USER_ALREADY_EXISTS` | `400` | Email sudah terdaftar saat `POST /auth/register`, `POST /users`, atau `POST /admin/users/staff` (`details: { email }`). | Tampilkan tautan cepat "Sudah punya akun? Masuk sekarang" atau "Lupa kata sandi?". |
-| `USER_NOT_FOUND` | `404` *(atau `400` di `OtpAuthService` / `verifyResetPasswordOtp` / `AddressService.create`)* | ID pengguna atau email tidak ditemukan / nonaktif. | Pada form login OTP: tawarkan tombol "Daftar Akun Baru". Pada panel admin: refresh tabel pengguna. |
+| `USER_NOT_FOUND` | `404` *(atau `400` di `OtpAuthService` / `AddressService.create`)* | ID pengguna atau email tidak ditemukan / nonaktif. `verifyResetPasswordOtp` menggunakan `OTP_EXPIRED_OR_NOT_FOUND` untuk mencegah enumerasi. | Pada form login OTP: tawarkan tombol "Daftar Akun Baru". Pada panel admin: refresh tabel pengguna. |
 | `ROLE_NOT_FOUND` | `404` | `roleId` tidak ditemukan saat `POST /admin/users/staff`. | Muat ulang daftar pilihan role (`GET /api/v1/roles`). |
-| `INVALID_TOKEN` | `401` | Access token kedaluwarsa/rusak (`JwtAuthGuard`), Refresh token kedaluwarsa/dicabut/terdeteksi reuse (`TokenService`), atau SSO token tidak valid/sudah terpakai (`AuthService.ssoExchange`). | Untuk Access Token: jalankan silent refresh 1x. Untuk Refresh Token atau SSO Token: bersihkan state sesi lokal dan arahkan ke halaman login. |
+| `INVALID_TOKEN` | `401` | Access token kedaluwarsa/rusak (`JwtAuthGuard`) atau Refresh token kedaluwarsa/dicabut/terdeteksi reuse (`TokenService`). | Untuk Access Token: jalankan silent refresh 1x. Untuk Refresh Token: bersihkan state sesi lokal dan arahkan ke halaman login. |
 | `SESSION_AUDIENCE_MISMATCH` | `401` | Token `b2c-storefront` digunakan dengan header `X-Client-App: b2b-portal` (atau sebaliknya) di `JwtAuthGuard`. | Periksa konfigurasi header `X-Client-App` di HTTP client dan arahkan ke portal/alur login yang tepat. |
 | `SELLER_CENTER_NOT_ELIGIBLE` | `403` | Admin/Staf Platform mencoba `POST /auth/sso-handoff`, `POST /auth/sso-verify`, atau unggah berkas `vendor-onboarding-*`. | Tampilkan modal informasi bahwa akun Admin Platform tidak dapat membuka/mengelola toko dan harus memakai akun terpisah. |
 | `ACCOUNT_LOCKED_OUT` | `403` | `BruteForceProtectionService`: 5x gagal login kata sandi → terkunci 15 menit (`details: { remainingSeconds, lockoutMinutes }`). | Nonaktifkan tombol login dengan timer hitung mundur dari `details.remainingSeconds` dan sarankan fitur "Lupa Kata Sandi". |
 | `SESSION_EXPIRED` | `401` *(Reserved)* | Terdefinisi di `ErrorCode`; runtime saat ini memancarkan `INVALID_TOKEN` untuk token kedaluwarsa. | Tangani sama seperti `INVALID_TOKEN` (silent refresh → login). |
-| `SSO_TOKEN_INVALID` | `401` *(Reserved)* | Terdefinisi di `ErrorCode`; `AuthService.ssoExchange` saat ini memancarkan `INVALID_TOKEN`. | Tangani bersama `INVALID_TOKEN` pada halaman `/sso`: tampilkan tombol "Kembali ke Storefront & Ulangi SSO". |
+| `SSO_TOKEN_INVALID` | `401` | Tiket `sso:{token}` tidak ada, kedaluwarsa, rusak, sudah dipakai, atau terikat pada sesi sumber yang sudah dicabut (`AuthService.ssoExchange`). | Pada halaman `/sso`, tampilkan pesan tautan kedaluwarsa dan tombol "Kembali ke Storefront & Ulangi SSO". |
 | `LOGIN_FAILED_ATTEMPTS_EXCEEDED` | `403` *(Reserved)* | Terdefinisi di `ErrorCode`; `BruteForceProtectionService` saat ini memancarkan `ACCOUNT_LOCKED_OUT`. | Tangani sama seperti `ACCOUNT_LOCKED_OUT`. |
 
 ---
@@ -106,8 +106,8 @@ Setiap respons gagal (`4xx` / `5xx`) selalu memiliki struktur JSON berikut dan m
 | `OTP_INVALID_CODE` | `400` | Kode 6 digit tidak sesuai hash SHA-256 (`details: { remainingAttempts }`). | Goyang (*shake*) input OTP, bersihkan digit, dan tampilkan sisa percobaan dari `details.remainingAttempts`. |
 | `OTP_MAX_ATTEMPTS_EXCEEDED` | `400` | Salah memasukkan OTP sebanyak 5 kali; OTP dihapus dan akun masuk lockout 15 menit (`details: { remainingAttempts: 0, lockoutSeconds: 900 }`). | Alihkan UI ke tampilan terkunci sementara selama `details.lockoutSeconds`. |
 | `OTP_INVALID` | `400` *(Reserved)* | Terdefinisi di `ErrorCode`; `OtpService` aktif memancarkan `OTP_INVALID_CODE` / `OTP_EXPIRED_OR_NOT_FOUND`. | Tangani sama seperti `OTP_INVALID_CODE`. |
-| `STEP_UP_OTP_REQUIRED` | `400` | Memanggil `POST /auth/change-password` tanpa menyertakan `otp` / `otpCode`. | Buka modal Step-Up OTP dan panggil `POST /api/v1/auth/step-up/request-otp`. |
-| `PRIVILEGED_2FA_REQUIRED` | **`400`** | `OtpAuthService.requestLoginOtp`: akun `VENDOR_OWNER`, `VENDOR_STAFF`, `SUPER_ADMIN`, atau `ADMIN` mencoba login passwordless saat `ENFORCE_PRIVILEGED_2FA=true`. | Alihkan pengguna otomatis ke tab **Login dengan Kata Sandi** (`POST /api/v1/auth/login`) dan tampilkan banner informasi 2FA wajib. |
+| `STEP_UP_OTP_REQUIRED` | `400` | `/auth/change-password` dipanggil tanpa OTP, atau `/auth/password` dipakai oleh akun privileged / customer tanpa sesi segar atau trusted device valid. | Buka modal Step-Up OTP dan panggil `POST /api/v1/auth/step-up/request-otp`. |
+| `PRIVILEGED_2FA_REQUIRED` | **`400`** | `OtpAuthService` menolak login OTP passwordless untuk akun `isPrivilegedAccount()`, serta menolak resend/verifikasi tanpa pre-auth password yang sah; direct password-change tanpa OTP juga ditolak saat enforcement aktif. | Alihkan pengguna otomatis ke tab **Login dengan Kata Sandi** atau modal Step-Up, sesuai alurnya. |
 
 ---
 

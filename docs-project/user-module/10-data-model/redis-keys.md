@@ -4,7 +4,7 @@ module: user-module
 doc_type: reference
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/session/auth-session.store.ts
   - src/modules/auth/auth.service.ts
@@ -29,9 +29,13 @@ Seluruh key disimpan pada **Redis DB 0** dengan pemisah titik dua (`:`) dan emai
 
 | Pola Key | Tipe Data | TTL Bawaan | Owner Service | Kegunaan |
 |---|:---:|:---:|---|---|
-| `auth:session:{userId}:{jti}` | `STRING` (`"1"`) | 30 hari | `AuthSessionStore` | Whitelist aktif per sesi Refresh Token (`jti` unik per login/perangkat) |
+| `auth:session:{userId}:{jti}` | `STRING` (JSON `AuthSessionMetadata`) | 30 hari | `AuthSessionStore` | Whitelist metadata sesi aktif per `jti`, termasuk `app`, `clientType`, `createdAt`, IP, dan User-Agent |
 | `auth:user_sessions:{userId}` | `SET` | 30 hari | `AuthSessionStore` | Kumpulan `jti` aktif milik user (dipakai untuk `revokeAllUserSessions`) |
+| `auth:user_app_sessions:{userId}:{app}` | `SET` | 30 hari | `AuthSessionStore` | Indeks JTI aktif per aplikasi untuk pencabutan sesi B2C web lintas aplikasi saat Vendor logout |
 | `auth:session:rotated:{userId}:{oldJti}` | `STRING` (`newJti`) | 30 detik | `AuthSessionStore` | **Multi-Tab Concurrency Grace Window**; mencegah false-positive reuse detection saat 2 tab refresh bersamaan |
+| `auth:session:prev:{userId}:{newJti}` | `STRING` (`oldJti`) | 30 detik | `AuthSessionStore` | Pemetaan sesi hasil rotasi ke pendahulunya agar revokasi membersihkan grace mapping |
+| `auth:user_rotated:{userId}` | `SET` | 35 detik | `AuthSessionStore` | Indeks JTI lama yang masih berada pada grace window untuk dibersihkan saat pencabutan global |
+| `auth:revoked_before:{userId}` | `STRING` (epoch seconds) | 30 hari | `AuthSessionStore` | Cutoff global untuk menolak access token legacy yang tidak memiliki `sid` |
 | `auth:session:group:{userId}:{jti}` | `STRING` (`groupId`) | 30 hari | `AuthSessionStore` | Referensi JTI ke grup sesi B2C↔B2B Vendor; diwariskan saat refresh rotation |
 | `auth:session_group:{userId}:{groupId}` | `SET` | 30 hari | `AuthSessionStore` | JTI seluruh sesi dan generasi rotasi yang terhubung di satu browser |
 | `auth:user_groups:{userId}` | `SET` | 30 hari | `AuthSessionStore` | Indeks grup aktif agar logout global menghapus semua membership dan referensi |
@@ -41,6 +45,8 @@ Seluruh key disimpan pada **Redis DB 0** dengan pemisah titik dua (`:`) dan emai
 | `otp:reg:{email}` | `STRING` (JSON) | 600 detik (10m) | `AuthSessionStore` | Staging buffer pendaftaran saat `ENABLE_REGISTRATION_OTP=true` |
 
 > **Catatan Legacy**: Key `refresh:{userId}` sudah **usang (*deprecated*)** dan tidak pernah lagi ditulis oleh kode baru; hanya dibersihkan secara defensif saat `revokeAllUserSessions()` dijalankan.
+>
+> **Kompatibilitas Sesi Legacy**: Lua rotation script tetap membaca nilai lama `"1"` sebagai sesi aktif dan menulis metadata JSON ketika sesi tersebut dirotasi.
 
 ### B. OTP, Password Reset & SSO (`OtpService` & `AuthService`)
 
@@ -52,7 +58,7 @@ Seluruh key disimpan pada **Redis DB 0** dengan pemisah titik dua (`:`) dan emai
 | `otp:lockout:{identifier}` | `STRING` | 900 detik (15m) | `OtpService` | Kunci verifikasi OTP setelah 5x salah memasukkan kode (`403 OTP_LOCKED`) |
 | `password_reset:user:{userId}` | `STRING` (`tokenHash`) | 600 detik (10m) | `AuthService` | Memastikan hanya 1 sesi reset password yang aktif (*One-Active-Session Policy*) |
 | `password_reset:verified:{tokenHash}` | `STRING` (JSON) | 600 detik (10m) | `AuthService` | Tiket hasil verifikasi OTP untuk mengeksekusi `POST /auth/reset-password` |
-| `sso:{ticket}` | `STRING` (JSON) | 60 detik | `AuthService` | Tiket handoff sekali pakai (32-byte `base64url`, dibaca lalu dihapus sekuensial via `redis.get` + `redis.del`) |
+| `sso:{ticket}` | `STRING` (JSON) | 60 detik | `AuthService` | Tiket handoff sekali pakai (32-byte `base64url`; payload dapat mengikat sesi sumber dan session group; dikonsumsi dengan Lua GET+DEL atomik) |
 
 > **Penting**: Jangan mencari key bernama `otp:reset:*` atau `critical_otp:*` di Redis — keduanya **tidak ada**. Baik alur Password Recovery maupun Step-Up OTP sama-sama menyimpan OTP di `otp:data:{identifier}:{purpose}`. Untuk detail lengkap key OTP, idempotensi notifikasi, dan kanal Redis Pub/Sub milik `NotificationModule`, lihat [Kunci Redis & Pub/Sub Notification Module](../../notification-module/10-data-model/redis-keys-and-pubsub.md).
 
@@ -81,6 +87,18 @@ Seluruh key disimpan pada **Redis DB 0** dengan pemisah titik dua (`:`) dan emai
   "attempts": 0,
   "purpose": "REGISTRATION",
   "createdAt": 1793102400000
+}
+```
+
+### A1. Metadata Sesi Auth (`auth:session:{userId}:{jti}`)
+
+```json
+{
+  "app": "b2c-storefront",
+  "clientType": "web",
+  "createdAt": 1796630400000,
+  "ipAddress": "180.252.10.15",
+  "userAgent": "Mozilla/5.0 ..."
 }
 ```
 
@@ -169,6 +187,8 @@ Seluruh key disimpan pada **Redis DB 0** dengan pemisah titik dua (`:`) dan emai
 | `validateAndRotateRefreshToken` | **Fail-Closed** (return `false` → `401`) | Refresh token ditolak sampai Redis pulih |
 | `ApiRateLimitGuard` & `MediaUploadRateLimiter` | **Fallback Bounded FIFO In-Memory Map** | Rate limit tetap berjalan secara per-instance di memori |
 | `TrustedDeviceService.verifyDevice` | **Fail-Closed** (return `null`) | Perangkat dianggap belum tepercaya → jatuh ke tantangan 2FA |
+| `AuthSessionStore.isAccessSessionValid` | **Fail-Closed** (return `false`) | Access token ditolak dengan `401` sampai Redis pulih |
+| `AuthSessionStore.hasActiveSession` | **Fail-Closed** (return `false`) | Sesi dianggap tidak aktif |
 | `AuthSessionStore.getLockoutTtl` / `checkRegisterRateLimit` | **Fail-Open** dengan `logger.warn/error` | Registrasi/cek lockout tetap berjalan agar login tidak mati total |
 | `SecurityAuditService.recordEvent` | **Best-Effort** (tetap tulis ke stdout logger) | Audit Redis gagal sementara, tetapi tetap terekam di application log |
 
@@ -181,6 +201,12 @@ Gunakan `SCAN` (bukan `KEYS *`) di environment staging/production agar tidak mem
 ```bash
 # 1. Cek seluruh sesi Refresh Token aktif milik satu user
 redis-cli SMEMBERS "auth:user_sessions:<userId>"
+
+# Indeks sesi aktif per aplikasi (berguna saat investigasi Vendor Single Logout)
+redis-cli SMEMBERS "auth:user_app_sessions:<userId>:b2c-storefront"
+
+# Cutoff revokasi global untuk access token legacy
+redis-cli GET "auth:revoked_before:<userId>"
 
 # 2. Cek apakah email sedang terkena brute-force lockout & sisa waktunya (detik)
 redis-cli TTL "auth:lockout:budi@example.com"

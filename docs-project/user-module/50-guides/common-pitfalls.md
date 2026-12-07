@@ -56,10 +56,10 @@ async getMyProfile(@CurrentUser() user: AuthUser): Promise<ProfileEntity | null>
 }
 ```
 
-## 3. Lupa Menambahkan `isTenantSpecific: true` pada Endpoint Seller Center
+## 3. Salah Menentukan Cakupan Permission Endpoint
 
-- **Bahaya**: Tanpa `isTenantSpecific: true`, `PermissionsGuard` **melewati** Langkah 1 (*Strict Portal Segregation*) dan Langkah 2 (verifikasi `tenant_permissions[shopId]`). Akibatnya, staf Toko A yang memiliki `product:create` di Toko A bisa membuat produk di Toko B lewat fallback Langkah 5 (*any-tenant match*), dan Admin Platform bisa menembus rute merchant!
-- **Standar yang Benar**: Selalu pasang `isTenantSpecific: true` untuk seluruh endpoint yang beroperasi pada konteks toko (`:shopId`).
+- **Bahaya**: Tanpa `isTenantSpecific: true`, guard mengevaluasi permission sebagai izin global. Izin tenant tidak memberi akses ke endpoint global; sebaliknya, jika requirement tenant salah ditandai sebagai global, batas toko tidak akan dievaluasi.
+- **Standar yang Benar**: Selalu pasang `isTenantSpecific: true` untuk operasi dalam konteks toko dan sediakan sumber `shopId` yang didukung. Untuk endpoint administratif platform, gunakan permission global dan `isGlobalOnly: true` bila endpoint khusus staf platform.
 
 ```ts
 // SALAH (Bad) — Rentan cross-tenant leakage & melanggar Strict Portal Segregation

@@ -4,7 +4,7 @@ module: user-module
 doc_type: how-to
 status: stable
 owner: "@frontend-team"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/service/token.service.ts
@@ -220,13 +220,16 @@ sequenceDiagram
 
 Pada Next.js App Router (Next.js 16), komponen `<Link href="/account">` otomatis menembakkan request *prefetch* (`RSC: 1`, `Next-Router-Prefetch: 1`) saat tautan terlihat di layar. Jika pengunjung belum login lalu Edge Middleware membalas request *prefetch* tersebut dengan `307 Redirect` ke `/login`, Next.js dapat menyimpan hasil redirect tersebut di *client router cache* (*segment-cache poisoning*). Akibatnya, sesaat setelah pengguna selesai login, mengklik `/account` masih bisa melempar kembali ke `/login`.
 
-### Solusi Standar Larisin (2 Lapis)
+### Solusi Standar Larisin (3 Lapis)
 
 1. **Edge Middleware (`src/middleware.ts`)**:
    - Anggap pengguna memiliki sesi potensial jika **salah satu** cookie `_at` **ATAU** `_sid` ada (`lrs_b2c_at`, `__Host-lrs_b2c_at`, `lrs_b2c_sid`, `__Host-lrs_b2c_sid`). Dengan adanya `_sid` (TTL 30 hari di `Path=/`), pengguna yang baru kembali setelah 20 menit (`_at` habis, `_rt` masih hidup) **tidak langsung ditendang ke `/login`** oleh Edge Middleware; halaman tetap dimuat dan klien melakukan silent refresh otomatis.
    - Jika tidak ada cookie sesi dan request merupakan **prefetch RSC**, kembalikan **`HTTP 204 No Content`** dengan header `Cache-Control: no-store` (bukan `307 Redirect`).
 2. **Komponen `<ProtectedLink prefetch={false}>`**:
    - Seluruh tautan menuju rute privat (`/account/*`, `/checkout`, `/cart`) wajib menggunakan `<ProtectedLink>` yang secara eksplisit menonaktifkan prefetch (`prefetch={false}`).
+3. **Auth-route revalidation**:
+   - Jika middleware melihat sesi potensial saat pengguna membuka rute login/register, lakukan `GET /api/v1/auth/session` server-side dengan `cache: 'no-store'`.
+   - Redirect hanya jika probe mengonfirmasi `authenticated: true`; bila probe gagal, lanjutkan request tanpa membuat keputusan logout palsu. Teruskan `Set-Cookie` hasil silent refresh ke response halaman.
 
 ```ts
 // apps/storefront/src/middleware.ts
@@ -348,101 +351,30 @@ self.addEventListener('fetch', (event) => {
 
 ---
 
-## 6. Cross-Tab Synchronization (`BroadcastChannel('larisin-auth')`)
+## 6. Cross-Tab dan Cross-App Session Revocation
 
-Pengguna sering membuka banyak tab Storefront secara bersamaan. Ketika pengguna logout atau berpindah akun di Tab A, Tab B harus segera menyelaraskan state agar tidak menampilkan data akun lama.
+### Storefront B2C
 
-```tsx
-// apps/storefront/src/components/auth/SessionGuardian.tsx
-'use client';
+`SessionGuardian` melakukan revalidation saat boot dan ketika tab kembali aktif. `BroadcastChannel('larisin-auth')` menyelaraskan event `login`, `logout`, dan `profile-updated`; setiap pesan memiliki `senderId` dan tab pengirim mengabaikan echo-nya sendiri.
 
-import { useEffect, useRef } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { useAuthStore } from '@/store/authStore';
-import { probeSession } from '@/services/authService';
-import { toast } from 'sonner';
+Saat socket menerima `auth:session_revoked`, adapter mengirim event browser `larisin:session-revoked`. `Providers` mengonfirmasi lewat `GET /api/v1/auth/session`, membersihkan auth state, menghentikan socket, lalu broadcast logout. Jika alasannya `VENDOR_LOGOUT`, pengguna diberi penjelasan dan route privat diarahkan ke `/login?logged_out=vendor`.
 
-const REVALIDATE_THROTTLE_MS = 30_000;
+### Portal B2B
 
-export function SessionGuardian() {
-  const queryClient = useQueryClient();
-  const lastCheckRef = useRef<number>(0);
+`performB2BLogout()` menghubungi backend terlebih dahulu. Setelah logout lokal, helper membersihkan query cache dan mengirim pesan `logout` melalui `BroadcastChannel('larisin-b2b-auth')`. Pesan berisi `senderId`, dan listener tab lain mengabaikan pesan dari tab pengirim:
 
-  useEffect(() => {
-    const syncSession = async (force = false) => {
-      const now = Date.now();
-      if (!force && now - lastCheckRef.current < REVALIDATE_THROTTLE_MS) return;
-      lastCheckRef.current = now;
+```ts
+channel.postMessage({ type: 'logout', senderId: B2B_AUTH_TAB_ID });
 
-      try {
-        const result = await probeSession();
-        const currentUser = useAuthStore.getState().user;
-
-        if (!result.authenticated || !result.user) {
-          if (currentUser) {
-            useAuthStore.getState().resetSession();
-            queryClient.clear();
-          }
-          return;
-        }
-
-        // Deteksi pergantian akun lintas tab
-        if (currentUser && currentUser.id !== result.user.id) {
-          useAuthStore.getState().resetSession();
-          queryClient.clear();
-          useAuthStore.getState().setSession(result.user);
-          toast.info(`Sesi akun berubah. Data kini ditampilkan untuk ${result.user.email}.`);
-          return;
-        }
-
-        useAuthStore.getState().setSession(result.user);
-      } catch {
-        // Jangan langsung logout pada network glitch sementara
-      }
-    };
-
-    // 1. Verifikasi senyap saat mount pertama (Zero-401 karena memakai GET /auth/session)
-    void syncSession(true);
-
-    // 2. Revalidasi ter-throttle saat tab kembali aktif
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void syncSession(false);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    // 3. Sinkronisasi instan lintas tab via BroadcastChannel
-    const channel =
-      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('larisin-auth') : null;
-    if (channel) {
-      channel.onmessage = (event: MessageEvent<{ type?: string }>) => {
-        if (event.data?.type === 'LOGOUT') {
-          useAuthStore.getState().resetSession();
-          queryClient.clear();
-        } else if (event.data?.type === 'LOGIN' || event.data?.type === 'SESSION_REFRESHED') {
-          void syncSession(true);
-        }
-      };
-    }
-
-    // 4. Tangkap event session-expired dari Axios Single-Flight Interceptor
-    const handleSessionExpired = () => {
-      useAuthStore.getState().resetSession();
-      queryClient.clear();
-    };
-    window.addEventListener('larisin:session-expired', handleSessionExpired);
-
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('larisin:session-expired', handleSessionExpired);
-      channel?.close();
-    };
-  }, [queryClient]);
-
-  return null;
-}
+channel.onmessage = (event) => {
+  const payload = event.data;
+  if (payload?.type === 'logout' && payload.senderId !== B2B_AUTH_TAB_ID) {
+    onLogout();
+  }
+};
 ```
+
+Server-side revocation tetap menjadi otoritas; BroadcastChannel hanya menyegarkan UI antar-tab, sedangkan Socket.IO mengirim revocation lintas aplikasi secara real-time.
 
 ---
 

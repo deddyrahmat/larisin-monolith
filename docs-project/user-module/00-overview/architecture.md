@@ -31,7 +31,7 @@ Sebelum menyentuh kode, pahami 5 keputusan desain utama yang menjaga modul User 
 1. **Database-per-Module (Dedicated DB `larisin_users`)**: Meskipun berjalan di dalam satu aplikasi monolith, modul User memiliki database PostgreSQL terpisah (`USER_DATABASE_URL`) dan Prisma Client terpisah (`@prisma/client-user`). Modul lain **DILARANG** melakukan `JOIN` SQL langsung ke tabel `users` — mereka wajib memanggil `USER_CONTRACT` *(catatan transparansi lintas monolith: seluruh modul patuh pada aturan ini kecuali 1 tech-debt legacy di `OrderModule` yang masih mengekspor `OrderPrismaService` untuk `ChatModule`, tercatat di [Order Internal Contracts](../../order-module/30-api-reference/internal-contract-and-events.md))*. Tujuannya agar batas kepemilikan data tegas (*Clean Architecture*) dan modul siap dipisah bila skala trafik menuntut di masa depan.
 2. **HS256 JWT + Refresh Token Rotation (RTR) di Monolith**: Karena verifikasi token terjadi di dalam satu proses monolith (termasuk WebSocket `SocketAuthService`), Access Token di produksi monolith 100% menggunakan kriptografi simetris **HS256** (`JWT_SECRET`, berumur 15 menit) untuk latensi sub-milidetik dan konfigurasi sederhana, dipadukan dengan Refresh Token **HS256** (`JWT_REFRESH_SECRET`, berumur 30 hari) yang dirotasi setiap pembaruan (*RTR*) dengan *30-second multi-tab grace window* di Redis. Lihat detail keputusan di [ADR-0001: Strategi Penandatanganan JWT HS256 (Access & Refresh) & RTR](../90-decisions/ADR-0001-rs256-access-token-hs256-refresh-token.md) *(nama berkas historis `rs256` dipertahankan sesuai aturan immutable filename ADR agar tautan lama tidak rusak)*.
 3. **3-Cookie Model + Isolasi Portal (`b2c-storefront` vs `b2b-portal`)**: Satu pengguna bisa berbelanja di B2C sekaligus mengelola toko di B2B Seller Center tanpa sesi saling menimpa. Backend memisahkan nama cookie (`lrs_b2c_*` vs `lrs_b2b_*`) dan memvalidasi klaim audiens (`aud`: `larisin:storefront` vs `larisin:portal`). Cookie ke-3 (`_sid`) bertindak sebagai penanda sesi ringan bagi Next.js Edge Middleware.
-4. **Hybrid Multi-Tenant RBAC + Strict Portal Segregation**: Seorang `Customer` boleh merangkap peran `Vendor Owner` atau `Vendor Staff` pada satu atau beberapa toko (`tenant_permissions[shopId]`). Namun, **Platform Admin/Staff** (`Super Admin`, `Admin`, `CS`, dll.) **DILARANG KERAS** memiliki toko atau mengakses endpoint tenant (`isTenantSpecific: true`) demi mencegah konflik kepentingan (*Anti-Conflict-of-Interest Policy*). **Catatan perilaku aktual**: `PermissionsGuard` memiliki Langkah 5 **Any-Tenant Fallback** (`Object.values(tenantPermissions)`) yang tereksekusi bila `shopId` tidak dikirim atau pada rute global non-tenant — pahami batasan & gap keamanan P0-nya di [40-security/permission-catalog.md](../40-security/permission-catalog.md).
+4. **Hybrid Multi-Tenant RBAC + Strict Portal Segregation**: Seorang `Customer` boleh merangkap peran `Vendor Owner` atau `Vendor Staff` pada satu atau beberapa toko (`tenant_permissions[shopId]`). Namun, **Platform Admin/Staff** (`Super Admin`, `Admin`, `CS`, dll.) **DILARANG KERAS** mengakses endpoint tenant (`isTenantSpecific: true`). Izin tenant hanya dievaluasi pada requirement tenant-specific dan berdasarkan toko target yang eksplisit atau konteks satu toko yang tidak ambigu; requirement global hanya menggunakan `global_permissions`.
 5. **In-Process Contract Invocation (`USER_CONTRACT` & `AUTH_CONTRACT`)**: Komunikasi sinkron antar-modul dilakukan melalui antarmuka TypeScript via NestJS Dependency Injection (menggantikan gRPC legacy) tanpa overhead serialisasi jaringan.
 
 ---
@@ -118,14 +118,14 @@ flowchart LR
     A["1. Fastify Adapter<br/>(trustProxy, Cookie, Multipart 50MB)"] --> B["2. CORS Middleware<br/>(credentials: true, allowedHeaders)"]
     B --> C["3. ApiRateLimitGuard<br/>(APP_GUARD: 429 + Retry-After)"]
     C --> D["4. Route Auth Guard<br/>(JwtAuthGuard / OptionalJwtAuthGuard<br/>verifikasi HS256 + aud)"]
-    D --> E["5. PermissionsGuard<br/>(Portal Segregation → Tenant → SuperAdmin → Global → Any-Tenant Fallback)"]
+    D --> E["5. PermissionsGuard<br/>(Portal Segregation → Tenant-scoped OR Global-only)"]
     E --> F["6. ValidationPipe<br/>(whitelist + transform -> 400 VALIDATION_ERROR)"]
     F --> G["7. Controller & Service<br/>(Eksekusi Logika Bisnis)"]
     G -->|"Sukses"| H["8a. ResponseInterceptor<br/>(Envelope + x-trace-id + x-response-time)"]
     G -->|"Exception"| I["8b. GlobalExceptionFilter<br/>(Error Envelope + x-trace-id + Retry-After)"]
 ```
 
-> **Tips Debugging Cepat**: Jika request Anda gagal dengan `401`, cek langkah 4 (`JwtAuthGuard` & header `x-client-app`). Jika gagal dengan `403 INSUFFICIENT_PERMISSION`, cek langkah 5 (`PermissionsGuard` & `x-shop-id`). Perhatikan bahwa bila `shopId` tidak dikirim pada rute tenant (atau pada rute non-tenant), `PermissionsGuard` masuk ke **Langkah 5 Any-Tenant Fallback** (`Object.values(tenantPermissions)`) — lihat detail caveat & gap P0 di [Katalog Permission](../40-security/permission-catalog.md) dan [Kontrol Keamanan](../40-security/security-controls.md). Jika field body Anda tiba-tiba hilang di service, cek langkah 6 (`ValidationPipe` dengan `whitelist: true` otomatis membuang properti yang tidak punya dekorator `class-validator` di DTO!).
+> **Tips Debugging Cepat**: Jika request Anda gagal dengan `401`, cek langkah 4 (`JwtAuthGuard` & header `x-client-app`). Jika gagal dengan `403 INSUFFICIENT_PERMISSION`, cek langkah 5 (`PermissionsGuard`), `isTenantSpecific`, permission global/tenant yang diminta, dan sumber `shopId` (`params.shopId`, `body.shopId`, atau `x-shop-id`). Requirement tenant tanpa konteks toko yang aman ditolak; izin tenant tidak pernah menjadi fallback untuk requirement global. Jika field body Anda tiba-tiba hilang di service, cek langkah 6 (`ValidationPipe` dengan `whitelist: true` otomatis membuang properti yang tidak punya dekorator `class-validator` di DTO!).
 
 ---
 
@@ -150,11 +150,12 @@ Modul lain berinteraksi secara sinkron melalui 2 token kontrak resmi (lihat sign
 | `user.registered` | `RegisterService` | `NotificationListener` (`notification.listener.ts`) | Mengirim *Welcome Email* ke pengguna baru |
 | `user.staff_invited` | `UserContractImpl.assignUserRoleToTenant()` (`user-contract.impl.ts:238`) & `VendorStaffService` | `NotificationListener` (`notification.listener.ts`) | Mengirim email undangan aktivasi staff toko |
 | `security.alert` | `SecurityAuditService.recordEvent()` (saat `BLOCKED` / lockout dicatat) | `NotificationListener` | Mengirim peringatan keamanan akun ke email pengguna |
-| `user.created`, `user.updated`, `user.status_updated`, `user.deleted` `[Orphan — Belum Ada Listener]` | `UserService` & `RegisterService` | Belum ada `@OnEvent` listener aktif di codebase saat ini | Disediakan sebagai hook event domain untuk ekstensi modul masa depan |
+| `user.created`, `user.updated` | `UserService` & `RegisterService` | Belum ada listener auth lifecycle | Disediakan sebagai hook event domain untuk ekstensi modul masa depan |
+| `user.status_updated`, `user.deleted` | `UserService` | `AuthLifecycleListener` | Menunggu revokasi seluruh sesi Redis dan trusted device untuk akun nonaktif/dihapus, lalu memancarkan `auth.sessions_revoked` |
 
 > [!WARNING] Implementation Note
 > 1. Event `auth.otp_requested` masih memiliki listener `@OnEvent('auth.otp_requested')` yang bersifat *dormant* di `NotificationListener`, namun **tidak pernah dipancarkan** oleh kode Auth saat ini karena `OtpService` memanggil `NotificationService` secara langsung (lihat [Kontrak DI Internal & Event Notification Module](../../notification-module/30-api-reference/internal-di-and-events.md)).
-> 2. Event `user.status_updated` dan `user.deleted` saat ini belum memiliki listener untuk mencabut sesi Redis secara otomatis saat admin menonaktifkan/menghapus akun.
+> 2. Revokasi dari `AuthLifecycleListener` berjalan sinkron terhadap operasi service melalui `emitAsync`; karena `EventEmitter2` bersifat in-process dan tidak durable, proses crash sebelum listener selesai tetap memerlukan observability dan penanganan operasional.
 
 ---
 
@@ -163,7 +164,7 @@ Modul lain berinteraksi secara sinkron melalui 2 token kontrak resmi (lihat sign
 | Komponen Infrastruktur | Perilaku Saat Mengalami Gangguan | Dampak Operasional |
 |---|---|---|
 | **PostgreSQL (`larisin_users`)** | **Fail-Closed**: Login, registrasi, `/auth/me`, profil, alamat, dan wishlist mengembalikan `500 INTERNAL_SERVER_ERROR`. | Endpoint wilayah (`GET /regions/*`) tetap melayani request dari *In-Memory Master Cache* selama cache sudah terisi (*warm*). |
-| **Redis DB 0** | **Hybrid Fail-Safe**: Validasi Refresh Token Rotation (`validateAndRotateRefreshToken`) bersifat **fail-closed** (`false` → `401`). `ApiRateLimitGuard` & `MediaUploadRateLimiter` otomatis **fallback ke bounded FIFO in-memory store**. Cek lockout & audit log bersifat *best-effort* dengan log warning. | Login/endpoint terproteksi yang masih punya Access Token valid tetap jalan (karena verifikasi HS256 stateless), namun pembaruan sesi (`/auth/refresh`) dan OTP akan tertahan hingga Redis pulih. |
+| **Redis DB 0** | **Hybrid Fail-Safe**: Validasi sesi Access/Refresh Token bersifat **fail-closed**; sesi aktif tidak dapat diverifikasi saat Redis gagal. `ApiRateLimitGuard` & `MediaUploadRateLimiter` otomatis **fallback ke bounded FIFO in-memory store**. Cek lockout & audit log bersifat *best-effort* dengan log warning. | Endpoint terlindungi yang membutuhkan sesi menolak akses hingga Redis pulih; OTP dan pembaruan sesi juga tertahan. |
 | **File Gateway (`:8001`)** | **Fail-Closed untuk Upload**: `POST /media/upload/profile-avatar` mengembalikan error, namun `PATCH /profile/me` tetap berjalan normal untuk update teks biodata. | Pengguna tidak kehilangan foto lama saat unggahan gagal (*orphan-safe*). |
 
 ---

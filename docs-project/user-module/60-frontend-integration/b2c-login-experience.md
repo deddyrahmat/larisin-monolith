@@ -4,7 +4,7 @@ module: user-module
 doc_type: how-to
 status: stable
 owner: "@frontend-team"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/service/password-auth.service.ts
@@ -572,7 +572,29 @@ export function OtpVerifyForm({
 
 ---
 
-## 6. Kriteria Penerimaan (Acceptance Criteria)
+## 6. Registrasi Otomatis, Pemulihan Kata Sandi, dan Security Center
+
+### Registrasi Seamless
+
+- Respons registrasi sukses dengan `autoLoggedIn: true` menulis state user dari `data.user` dan melanjutkan ke redirect tervalidasi. Web memakai cookie HttpOnly; token mentah tidak disimpan di browser state atau localStorage.
+- Jika OTP registrasi diaktifkan server-side, verifikasi sukses juga dapat mengembalikan `autoLoggedIn: true`; UI hanya menetapkan sesi bila flag dan profil user tersedia.
+
+### Reset Password Tanpa Token di URL
+
+- Setelah OTP reset diverifikasi, simpan `resetToken` dan email secara ephemeral di `sessionStorage` dengan TTL 10 menit (`resetSessionStorage.ts`).
+- Jika token diterima melalui fallback hash, konsumsi dari `#token=...`, simpan ke `sessionStorage`, lalu bersihkan fragment dari address bar.
+- Jangan menaruh token reset pada query string. Pra-validasi memakai `POST /api/v1/auth/reset-password/verify` dengan JSON body `{ token }`; eksekusi reset juga mengirim token dalam body `POST /api/v1/auth/reset-password`.
+- Setelah reset berhasil, bersihkan reset session dan auth state, broadcast logout, lalu minta pengguna login kembali.
+
+### Security Center
+
+- Rute `/account/security` mengelompokkan perangkat tepercaya, riwayat audit keamanan, dan logout semua sesi menggunakan hooks/service terpisah.
+- Aksi revocation yang berisiko meminta konfirmasi melalui dialog aksesibel; jangan memakai `window.confirm()`.
+- Setelah password berubah atau sesi dicabut, bersihkan state lokal dan ikuti redirect login yang ditetapkan flow.
+
+---
+
+## 7. Kriteria Penerimaan (Acceptance Criteria)
 
 - Tab *switcher* Kata Sandi ↔ Kode OTP mempertahankan isian email yang sudah diketik tanpa reset.
 - Respons `200 OK` dengan `requiresOtp: true` pada `POST /api/v1/auth/login` otomatis membuka layar 2FA tanpa menulis sesi prematur.

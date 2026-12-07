@@ -4,7 +4,7 @@ module: user-module
 doc_type: api-reference
 status: active
 owner: Core Platform / User & Identity Engineering
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/user/controller/admin-users.controller.ts
   - src/modules/user/controller/user.controller.ts
@@ -16,7 +16,7 @@ source_of_truth:
 
 # Referensi API Manajemen Pengguna & Admin (`/api/v1/admin/users` & `/api/v1/users`)
 
-Dokumen ini mencakup **8 endpoint** untuk manajemen akun pengguna dan staf platform pada `AdminUsersController` (3 endpoint) dan `UserController` (5 endpoint).
+Dokumen ini mencakup **8 endpoint** untuk manajemen akun pengguna dan staf platform pada `AdminUsersController` (3 endpoint) dan `UserController` (5 endpoint). Endpoint administratif memakai permission global; klaim `tenant_permissions` vendor tidak memberi akses ke API manajemen pengguna.
 
 ## Peta Cepat Endpoint
 
@@ -25,7 +25,7 @@ Dokumen ini mencakup **8 endpoint** untuk manajemen akun pengguna dan staf platf
 | 1 | `GET` | `/api/v1/admin/users` | `JwtAuthGuard` + `PermissionsGuard` (`user:read` atau `user:manage`) | `200 OK` |
 | 2 | `PUT` | `/api/v1/admin/users/:id/status` | `JwtAuthGuard` + `PermissionsGuard` (`user:update` atau `user:manage`) | `200 OK` |
 | 3 | `POST` | `/api/v1/admin/users/staff` | `JwtAuthGuard` + `PermissionsGuard` (`user:create` atau `user:manage`) | `201 Created` |
-| 4 | `POST` | `/api/v1/users` | **Publik (Tanpa Guard — lihat Implementation Note)** | `201 Created` |
+| 4 | `POST` | `/api/v1/users` | `JwtAuthGuard` + `PermissionsGuard` (`user:create` atau `user:manage`) | `201 Created` |
 | 5 | `GET` | `/api/v1/users` | `JwtAuthGuard` + `PermissionsGuard` (`user:read` atau `user:manage`) | `200 OK` |
 | 6 | `GET` | `/api/v1/users/:id` | `JwtAuthGuard` + `PermissionsGuard` (`user:read` atau `user:manage`) | `200 OK` |
 | 7 | `PATCH` | `/api/v1/users/:id` | `JwtAuthGuard` + `PermissionsGuard` (`user:update` atau `user:manage`) | `200 OK` |
@@ -124,7 +124,7 @@ curl -X GET "http://localhost:8010/api/v1/admin/users?page=1&limit=20&isStaff=tr
 
 ### 1.2 Ubah Status Aktif / Suspend Pengguna (`PUT /api/v1/admin/users/:id/status`)
 
-Mengaktifkan kembali atau menangguhkan (*suspend*) akun pengguna dengan mengubah kolom `isActive`, lalu memancarkan event `user.status_updated` `[Orphan — Belum Ada Listener]`.
+Mengaktifkan kembali atau menangguhkan (*suspend*) akun pengguna dengan mengubah kolom `isActive`. Saat akun dinonaktifkan, `AuthLifecycleListener` mencabut seluruh sesi dan trusted device lalu memancarkan `auth.sessions_revoked`.
 
 **Metadata Endpoint:**
 
@@ -172,8 +172,7 @@ curl -X PUT http://localhost:8010/api/v1/admin/users/usr_clx9reg0001/status \
 }
 ```
 
-> [!WARNING] Implementation Note
-> `UserService.updateStatus()` memancarkan event `user.status_updated`, namun saat ini **belum ada listener `@OnEvent('user.status_updated')`** yang secara otomatis mencabut Refresh Token milik pengguna di Redis (`auth:session:{userId}:*`). Pengguna yang di-suspend akan langsung gagal saat login baru atau saat melakukan `POST /auth/refresh` (karena `AuthClaimsService.loadUserWithClaims` mensyaratkan `isActive: true`), tetapi Access Token JWT yang sudah beredar tetap valid sampai masa berlakunya (maksimal 15 menit) berakhir.
+`UserService.updateStatus()` menunggu penyelesaian event `user.status_updated`. Untuk status nonaktif, `AuthLifecycleListener` mencabut sesi Redis dan trusted device sebelum request dianggap selesai; kegagalan revokasi dicatat dan diteruskan sebagai error.
 
 **Kemungkinan Error:**
 
@@ -264,13 +263,10 @@ curl -X POST http://localhost:8010/api/v1/admin/users/staff \
 
 ### 2.1 Buat Pengguna Langsung (`POST /api/v1/users`)
 
-Membuat pengguna baru dengan peran bawaan `Customer` dan memancarkan event `user.created` `[Orphan — Belum Ada Listener]`.
+Membuat pengguna baru dengan peran bawaan `Customer`. Endpoint ini hanya untuk provisioning internal dan memerlukan autentikasi serta izin `user:create` atau `user:manage`.
 
-> [!WARNING] Implementation Note
-> Endpoint `POST /api/v1/users` pada `UserController` saat ini **tidak memiliki `@UseGuards(JwtAuthGuard, PermissionsGuard)`** (terbuka secara publik) dan **tidak** menjalankan rate limit pendaftaran per IP maupun alur verifikasi OTP seperti `POST /api/v1/auth/register`.
-> - Untuk pendaftaran pelanggan dari Storefront/Mobile, **selalu gunakan `POST /api/v1/auth/register`**.
-> - Untuk pembuatan akun internal dari Admin Panel, **selalu gunakan `POST /api/v1/admin/users/staff`**.
-> - Pengamanan atau penghapusan endpoint ini dicatat sebagai *security technical debt*.
+> [!IMPORTANT] Batas Penggunaan
+> Untuk pendaftaran pelanggan dari Storefront/Mobile, gunakan `POST /api/v1/auth/register` agar mengikuti rate limit dan kebijakan verifikasi registrasi. `POST /api/v1/users` merupakan endpoint provisioning terproteksi; pembuatan staf platform tetap menggunakan `POST /api/v1/admin/users/staff`.
 
 **Validasi Request Body (`CreateUserDto`):**
 
@@ -278,13 +274,15 @@ Membuat pengguna baru dengan peran bawaan `Customer` dan memancarkan event `user
 | :--- | :--- | :--- | :--- |
 | `email` | `string` | Ya | Format email valid, maksimal 255 karakter, otomatis dinormalisasi (`normalizeEmail`). |
 | `name` | `string` | Ya | String, panjang 2–100 karakter. |
-| `password` | `string` | Ya | String, panjang 8–128 karakter, wajib huruf besar, huruf kecil, dan angka atau simbol. |
+| `password` | `string` | Ya | String, panjang 8–72 karakter dan maksimal 72 byte UTF-8, wajib huruf besar, huruf kecil, dan angka atau simbol. |
 
 **Contoh cURL:**
 
 ```bash
 curl -X POST http://localhost:8010/api/v1/users \
   -H "Content-Type: application/json" \
+  -H "X-Client-App: b2b-portal" \
+  -b b2b-cookies.txt \
   -d '{
     "email": "andi.customer@example.com",
     "name": "Andi Customer",
@@ -463,7 +461,7 @@ curl -X PATCH http://localhost:8010/api/v1/users/usr_clx9reg0001 \
 
 ### 2.5 Hapus Pengguna / Soft Delete (`DELETE /api/v1/users/:id`)
 
-Melakukan **soft delete** dengan mengisi `deletedAt = new Date()` dan `isActive = false`, lalu memancarkan event `user.deleted` `[Orphan — Belum Ada Listener]`.
+Melakukan **soft delete** dengan mengisi `deletedAt = new Date()` dan `isActive = false`, lalu menunggu event `user.deleted` untuk revokasi sesi serta trusted device.
 
 **Metadata Endpoint:**
 
@@ -498,8 +496,8 @@ curl -X DELETE http://localhost:8010/api/v1/users/usr_clx9reg0001 \
 }
 ```
 
-> [!WARNING] Implementation Note
-> Sama seperti `PUT /api/v1/admin/users/:id/status`, saat ini **belum ada listener `@OnEvent('user.deleted')`** yang memanggil `AUTH_CONTRACT.revokeUserSessions(id)` di Redis. Refresh token berikutnya akan tetap ditolak karena query DB mengecek `deletedAt: null`, namun Access Token aktif masih berlaku sampai TTL 15 menit berakhir.
+> [!IMPORTANT] Revokasi Akses
+> `AuthLifecycleListener` mencabut seluruh sesi Redis dan trusted device untuk user yang dihapus, lalu memancarkan event `auth.sessions_revoked` agar sesi lintas aplikasi dapat ditutup.
 
 **Kemungkinan Error:** `401 UNAUTHORIZED`, `403 INSUFFICIENT_PERMISSION`, `404 USER_NOT_FOUND`.
 

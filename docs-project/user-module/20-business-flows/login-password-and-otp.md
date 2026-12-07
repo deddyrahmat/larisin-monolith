@@ -4,7 +4,7 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/service/password-auth.service.ts
   - src/modules/auth/service/otp-auth.service.ts
@@ -27,7 +27,7 @@ Dokumen ini menjelaskan mekanisme autentikasi **Dual-Login** pada Larisin: masuk
 - **Tujuan Bisnis**: Memberikan fleksibilitas masuk bagi pelanggan B2C (kata sandi atau OTP sekali pakai), sambil menegakkan keamanan dua faktor (2FA) bagi akun berhak istimewa (*Privileged Accounts*: Merchant Owner, Staff Toko, Admin Platform) agar pengambilalihan akun dapat dicegah.
 - **Aktor Terlibat**:
   - **Customer**: Dapat login memakai kata sandi atau OTP tanpa kata sandi.
-  - **Akun Privileged (`VENDOR_OWNER`, `VENDOR_STAFF`, `SUPER_ADMIN`, `ADMIN`)**: Jika `ENFORCE_PRIVILEGED_2FA=true`, **dilarang** memakai login OTP tanpa kata sandi (`400 PRIVILEGED_2FA_REQUIRED`) dan wajib melewati verifikasi 2FA saat login kata sandi, kecuali perangkatnya telah terdaftar sebagai *Trusted Device*.
+  - **Akun Privileged (`isPrivilegedAccount()`)**: mencakup Admin/Staf Platform (termasuk `CS`, `STAFF_PROMO`, dan pemilik global permission) serta seluruh akun Vendor Owner/Staff, termasuk role tenant preset/custom. Jika `ENFORCE_PRIVILEGED_2FA=true`, **dilarang** memakai login OTP tanpa kata sandi (`400 PRIVILEGED_2FA_REQUIRED`) dan wajib melewati verifikasi 2FA saat login kata sandi, kecuali perangkatnya telah terdaftar sebagai *Trusted Device*.
   - **Klien Web (`b2c-storefront`, `b2b-portal`)**: Menerima token dalam 3 cookie `HttpOnly` (`Set-Cookie`) tanpa eksposur token di body JSON.
   - **Klien Mobile (`x-client-type: mobile`)**: Menerima `accessToken`, `refreshToken`, `expiresIn: 900`, dan `trustedDevice` di dalam body JSON.
 - **Prakondisi**:
@@ -116,6 +116,7 @@ sequenceDiagram
 
     Client->>Ctrl: POST /api/v1/auth/login-otp/request { email, channel? }
     Ctrl->>OtpAuth: requestLoginOtp(dto, meta)
+    OtpAuth->>OtpAuth: bruteForce.assertNotLocked(email)
     OtpAuth->>Claims: loadUserWithClaimsByEmail(normalizedEmail)
     alt Email Tidak Terdaftar / Nonaktif
         OtpAuth-->>Client: 400 USER_NOT_FOUND
@@ -130,12 +131,13 @@ sequenceDiagram
 
     Client->>Ctrl: POST /api/v1/auth/login-otp/verify { email, otp, trustDevice?, deviceName? }
     Ctrl->>OtpAuth: verifyLoginOtp(dto, app, meta)
-    OtpAuth->>Otp: verifyOtp({ identifier: email, otp, purpose: LOGIN_2FA })
-    par Bersihkan Pre-Auth & Muat Ulang Claims
-        OtpAuth->>OtpAuth: sessionStore.clearPreAuth(email)
-    and
-        OtpAuth->>Claims: loadUserWithClaimsByEmail(email)
+    OtpAuth->>OtpAuth: assertNotLocked & load user claims
+    opt Privileged account with 2FA enforced
+        OtpAuth->>OtpAuth: Require preAuth.passwordVerified && preAuth.userId === user.id
+        OtpAuth-->>Client: 400 PRIVILEGED_2FA_REQUIRED jika preAuth tidak valid
     end
+    OtpAuth->>Otp: verifyOtp({ identifier: email, otp, purpose: LOGIN_2FA })
+    OtpAuth->>OtpAuth: clearPreAuth(email) setelah OTP valid
     par Opsional Trusted Device & Terbitkan Token
         OtpAuth->>OtpAuth: trustedDeviceService.registerDevice (jika trustDevice=true)
     and
@@ -163,7 +165,7 @@ Untuk menjaga latensi login tetap rendah pada trafik e-commerce tinggi, `AuthCla
 
 ### 3.3 Adaptive 2FA & Trusted Device Bypass
 
-- Daftar role yang dianggap **Privileged**: `['VENDOR_OWNER', 'VENDOR_STAFF', 'SUPER_ADMIN', 'ADMIN']`.
+- Predikat privileged bersumber dari `isPrivilegedAccount(primaryRole, global_permissions, tenant_permissions)` di `portal-policy.ts`; jangan menggantinya dengan daftar role hardcoded.
 - Saat `ENFORCE_PRIVILEGED_2FA === 'true'`:
   - **Login Kata Sandi**: Sistem membaca `deviceId` dan `trustedDeviceToken` dengan urutan prioritas:
     1. Body DTO (`loginDto.deviceId`, `loginDto.trustedDeviceToken`), atau
@@ -171,6 +173,7 @@ Untuk menjaga latensi login tetap rendah pada trafik e-commerce tinggi, `AuthCla
     - Jika `TrustedDeviceService.verifyDevice()` valid, tantangan OTP dilewati (**bypass 2FA**), audit `TRUSTED_DEVICE_USED` dicatat, dan sesi langsung diterbitkan.
     - Jika tidak valid/tidak ada, sistem menyimpan `preAuth:{email}` (TTL 300s) + mengirim OTP `LOGIN_2FA` secara paralel, lalu mengembalikan `200 OK` `{ requiresOtp: true, email }`.
   - **Login OTP Tanpa Kata Sandi (`POST /api/v1/auth/login-otp/request`)**: Langsung ditolak dengan **`400 Bad Request`** dan kode error **`PRIVILEGED_2FA_REQUIRED`**.
+  - **Kirim Ulang dan Verifikasi**: `resendLoginOtp` dan `verifyLoginOtp` kembali memeriksa lockout, user aktif, status privileged, serta `preAuth.passwordVerified === true` dan `preAuth.userId === user.id` sebelum privileged account dapat menggunakan OTP.
 
 ### 3.4 Perilaku Web (3-Cookie) vs Mobile (`x-client-type: mobile`)
 
@@ -185,7 +188,7 @@ Boolean(bodyRecord?.refreshToken)
 | Aspek | Klien Web (B2C Storefront / B2B Portal) | Klien Mobile (`x-client-type: mobile`) |
 |---|---|---|
 | Pengiriman Access & Refresh Token | Ditulis ke 3 cookie `HttpOnly` via `AuthCookieService.write()` (`lrs_*_at`, `lrs_*_rt`, `lrs_*_sid`) | Dikembalikan dalam JSON `data.accessToken`, `data.refreshToken`, `data.expiresIn: 900` |
-| Eksposur Token di JSON Body | `accessToken` dan `refreshToken` dihapus sebelum dikirim ke browser | Ada di JSON body untuk disimpan di Keychain / Keystore |
+| Eksposur Token di JSON Body | `accessToken`, `refreshToken`, dan `trustedDevice.rawToken` selalu diredaksi; cookie trusted-device bersifat `HttpOnly` | Token sesi dan `trustedDevice.rawToken` ada di JSON body untuk disimpan di Keychain / Keystore |
 | Cookie `trusted_device` | Ditulis sebagai cookie `HttpOnly` (`${deviceId}:${rawToken}`, 30 hari) jika `trustDevice: true` | Tidak menulis cookie; `data.trustedDevice` mengembalikan `{ deviceId, rawToken, deviceName }` |
 
 ### 3.5 Alias Endpoint Login OTP
@@ -207,17 +210,13 @@ Untuk menjaga kompatibilitas antarmuka klien lama dan baru, `AuthController` men
 | Gagal login kata sandi ke-5 kali | Mengaktifkan kunci `auth:lockout:{email}` selama 900 detik | `403 ACCOUNT_LOCKED_OUT` | Counter `auth:attempts:{email}` dihapus |
 | Akun nonaktif (`isActive=false`) atau *soft-deleted* pada password login | `loadUserWithClaimsByEmail()` mengembalikan `null`; diperlakukan sama seperti kredensial salah | `401 UNAUTHORIZED` | Mencegah enumerasi status akun |
 | Email belum terdaftar saat `login-otp/request` | Ditolak secara eksplisit oleh `OtpAuthService` | `400 USER_NOT_FOUND` | Tidak ada OTP dikirim |
-| Merchant/Admin mencoba `login-otp/request` saat `ENFORCE_PRIVILEGED_2FA=true` | Ditolak sebelum mengirim OTP | `400 PRIVILEGED_2FA_REQUIRED` | Pengguna harus login lewat `POST /auth/login` |
+| Akun privileged meminta, mengirim ulang, atau memverifikasi OTP tanpa alur password `preAuth` valid saat enforcement aktif | Ditolak sebelum OTP/token diterbitkan | `400 PRIVILEGED_2FA_REQUIRED` | Pengguna harus login lewat password dan menyelesaikan 2FA |
 | OTP salah (< 5x) saat `login-otp/verify` | Counter percobaan OTP bertambah di `otp:data:{email}:LOGIN_2FA` | `400 OTP_INVALID_CODE` | `details: { remainingAttempts }` |
-| OTP salah 5x saat `login-otp/verify` | Kunci `otp:lockout:{email}` diset 15 menit | `400 OTP_MAX_ATTEMPTS_EXCEEDED` | Request OTP berikutnya menghasilkan `403 OTP_LOCKED` |
+| OTP salah 5x saat `login-otp/verify` | Kunci `otp:lockout:{email}` diset 15 menit; audit `OTP_LOCKED_OUT` (`BLOCKED`) memicu `security.alert` | `400 OTP_MAX_ATTEMPTS_EXCEEDED` | Request OTP berikutnya menghasilkan `403 OTP_LOCKED` |
 | User dinonaktifkan antara tahap kirim OTP dan `login-otp/verify` | `loadUserWithClaimsByEmail()` mengembalikan `null` setelah OTP valid | `401 UNAUTHORIZED` | Token tidak diterbitkan; `preAuth:{email}` telah dibersihkan |
 | Klien mengirim `trustDevice: true` padahal perangkat sudah tepercaya | `PasswordAuthService` memverifikasi perangkat lama dan memakai ulang kredensial tanpa membuat entri duplikat | `200 OK` | Sliding TTL 30 hari diperpanjang di Redis |
 
-> [!WARNING] Implementation Note: Event `security.alert` Belum Terpicu Otomatis saat Lockout
-> `SecurityAuditService.recordEvent()` memiliki logika untuk memancarkan event `security.alert` apabila menerima `action: 'ACCOUNT_LOCKED_OUT'`, `action: 'LOGIN_PASSWORD_LOCKED'`, atau `status: 'BLOCKED'`. Namun pada implementasi saat ini, `PasswordAuthService` hanya mencatat `LOGIN_PASSWORD_FAILED` (`status: 'FAILED'`), sedangkan `BruteForceProtectionService` dan `OtpService` **belum memanggil `securityAuditService.recordEvent()`** saat ambang batas lockout tercapai. Oleh karena itu, listener `security.alert` saat ini tidak otomatis terpicu dari lockout login maupun lockout OTP.
-
-> [!WARNING] Implementation Note: `verifyLoginOtp` Tidak Memeriksa `preAuth:{email}` untuk Akun Privileged
-> Saat `PasswordAuthService` mendeteksi akun privileged tanpa trusted device, sistem menulis `preAuth:{email}` dan mengirim OTP `LOGIN_2FA`. Ketika `verifyLoginOtp` dipanggil, sistem membersihkan `preAuth:{email}`, namun tidak memblokir verifikasi jika `preAuth` tidak ada — sehingga keamanan bergantung pada validasi `requestLoginOtp` yang menolak menerbitkan OTP `LOGIN_2FA` untuk akun privileged.
+Lockout password dicatat sebagai `ACCOUNT_LOCKED_OUT` (`BLOCKED`) oleh `BruteForceProtectionService`; kegagalan OTP mencapai batas dicatat sebagai `OTP_LOCKED_OUT` (`BLOCKED`) oleh `OtpAuthService`. `SecurityAuditService` memancarkan `security.alert` untuk kedua peristiwa tersebut. Pemeriksaan `preAuth` diterapkan pada request ulang dan verifikasi OTP akun privileged, bukan hanya pada request awal.
 
 ---
 

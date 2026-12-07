@@ -4,7 +4,7 @@ module: user-module
 doc_type: adr
 status: accepted
 owner: "@tech-lead"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/auth.service.ts
@@ -49,18 +49,16 @@ Opsi terpilih: **Opsi 3 (One-Time Redis Ticket melalui URL Hash Fragment `/sso#t
 
 1. **Penerbitan Tiket (`POST /api/v1/auth/sso-handoff`, `JwtAuthGuard`)**:
    - Memeriksa `isPlatformAdminOrStaff(claims.primaryRole, claims.global_permissions)`; jika benar, tolak `403 Forbidden` dengan `error.code = "SELLER_CENTER_NOT_ELIGIBLE"`.
-   - Menghasilkan 32-byte CSPRNG `base64url` token dan menyimpannya ke Redis: `sso:{token}` = `{ userId, target }` dengan TTL **60 detik**.
+   - Mengikat tiket ke `sourceSessionJti` dan `sessionGroupId`, menyimpannya di Redis sebagai `sso:{token}` dengan TTL **60 detik**, serta mencatat `SSO_HANDOFF_INITIATED`.
    - Memvalidasi parameter `next` terhadap `SSO_NEXT_ALLOWLIST = ['/', '/onboarding', '/settings/verification']` (fallback `'/'`).
    - Mengembalikan `redirectUrl` berformat `${SELLER_CENTER_URL || B2B_FRONTEND_URL || 'http://localhost:4000'}/sso#token=${token}&next=${encodeURIComponent(safeNext)}`.
-2. **Penukaran Tiket (`POST /api/v1/auth/sso-verify` dengan `{ ssoToken }` dan header `x-client-app: b2b-portal`)**:
-   - Membaca `sso:{token}` dari Redis dan menghapusnya agar tidak dapat digunakan ulang.
-   - Jika tiket tidak ditemukan atau kedaluwarsa, melempar `401 Unauthorized` dengan `error.code = "INVALID_TOKEN"`.
-   - Memeriksa ulang `isPlatformAdminOrStaff(...)` (penolakan `403 SELLER_CENTER_NOT_ELIGIBLE`).
-   - Menerbitkan pasangan token B2B (`aud: 'larisin:portal'`), menulis cookie HttpOnly `lrs_b2b_at`, `lrs_b2b_rt`, `lrs_b2b_sid`, dan mengembalikan objek `user` tanpa token mentah di body JSON.
-3. **Pembersihan di Browser (`/sso`)**: Frontend B2B segera memanggil `window.history.replaceState(null, '', '/sso')` dan memasang guard `useRef` agar React 18+ StrictMode tidak mengonsumsi tiket dua kali.
-
-> [!WARNING] Implementation Note
-> Pada `AuthService.ssoExchange()` (`src/modules/auth/auth.service.ts` baris 375–376), penghapusan tiket saat ini menggunakan `await this.redis.get(...)` lalu `await this.redis.del(...)` secara berurutan (bukan satu perintah atomik Redis `GETDEL`). Untuk menutup jendela *micro-race* bila dua request identik tiba pada milidetik yang sama, `RedisService` disarankan mengekspos `getdel(key)` pada iterasi hardening berikutnya.
+2. **Penukaran Tiket (`POST /api/v1/auth/sso-verify` dengan `{ ssoToken }`)**:
+   - Controller memaksa `app = 'b2b-portal'`; header `x-client-app` tidak menentukan target cookie.
+   - `AuthService.ssoExchange()` mengonsumsi `sso:{token}` secara atomik menggunakan skrip Lua `GET` + `DEL`.
+   - Tiket tidak valid, kedaluwarsa, malformed, atau sudah digunakan menghasilkan `401 Unauthorized` dengan `error.code = "SSO_TOKEN_INVALID"`.
+   - Memvalidasi kembali `sourceSessionJti` masih aktif dan menolak akun platform dengan `403 SELLER_CENTER_NOT_ELIGIBLE`.
+   - Menerbitkan sesi B2B yang mengikat `sessionGroupId`, mencatat audit `SSO_EXCHANGE_SUCCESS` / `SSO_EXCHANGE_FAILED`, menulis cookie HttpOnly B2B, dan meredaksi token dari JSON response web.
+3. **Pembersihan di Browser (`/sso`)**: Frontend menolak tiket di query string, mengambil tiket dari fragment lalu menghapus URL dengan `history.replaceState`, dan memakai module-scoped single-flight promise agar React StrictMode memakai exchange yang sama. Setelah sukses, `hydrateB2BSessionContext()` memuat konteks toko.
 
 ### Positive Consequences
 
@@ -70,7 +68,7 @@ Opsi terpilih: **Opsi 3 (One-Time Redis Ticket melalui URL Hash Fragment `/sso#t
 
 ### Negative Consequences
 
-- **Sensitif terhadap eksekusi ganda di sisi klien**: Karena tiket bersifat sekali pakai, bug frontend (seperti React StrictMode tanpa `useRef` guard atau reload halaman sebelum `replaceState`) langsung memicu `401 INVALID_TOKEN`.
+- **Sensitif terhadap eksekusi ganda di sisi klien**: Karena tiket bersifat sekali pakai, pemrosesan yang tidak idempoten dapat menghasilkan `401 SSO_TOKEN_INVALID`; module-scoped single-flight menghindari exchange ganda saat React StrictMode.
 - **Memerlukan JavaScript aktif di halaman `/sso`**: Karena URL fragment hanya dapat dibaca di sisi browser (`window.location.hash`), halaman penerima `/sso` tidak bisa memproses penukaran tiket murni di *Server-Side Rendering (SSR)*.
 - **Ketergantungan pada Redis**: Jika Redis tidak tersedia, transisi SSO gagal (meskipun login manual di Portal B2B tetap dapat dipakai sebagai fallback).
 
@@ -90,5 +88,5 @@ Opsi terpilih: **Opsi 3 (One-Time Redis Ticket melalui URL Hash Fragment `/sso#t
 
 ### Opsi 3: One-Time Redis Ticket via URL Hash Fragment (Dipilih)
 
-- **Baik, karena** menjaga kerahasiaan tiket dari log jaringan, mempertahankan isolasi cookie `__Host-` per origin, dan melindungi dari replay serta Open Redirect.
-- **Buruk, karena** membutuhkan penanganan khusus di klien (guard `useRef` StrictMode + `history.replaceState`) dan upgrade kecil `GET`+`DEL` → `GETDEL` atomik di backend.
+- **Baik, karena** menjaga kerahasiaan tiket dari log jaringan, mempertahankan isolasi cookie `__Host-` per origin, dan melindungi dari replay serta Open Redirect. Lua `GET`+`DEL` memastikan konsumsi tiket atomik.
+- **Buruk, karena** membutuhkan penanganan khusus di klien (single-flight StrictMode + `history.replaceState`) dan JavaScript aktif pada halaman penerima.

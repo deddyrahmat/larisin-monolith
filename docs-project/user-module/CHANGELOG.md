@@ -4,7 +4,7 @@ module: user-module
 doc_type: reference
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - docs-project/user-module/README.md
   - docs-project/user-module/MIGRATION-MAP.md
@@ -13,6 +13,35 @@ source_of_truth:
 # Changelog: User Module & IAM
 
 Semua perubahan signifikan pada spesifikasi dokumentasi dan arsitektur `user-module` dicatat dalam berkas ini. Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
+
+---
+
+## [2026.2-LTS] - 2026-12-07
+
+### Added
+
+- Vendor Single Logout B2B → B2C berbasis indeks sesi per aplikasi, pencabutan sesi web B2C yang terhubung, dan event `auth.sessions_revoked` ke klien Socket.IO.
+- Auto-login untuk registrasi Seamless maupun setelah verifikasi OTP; dokumentasi cookie web, redaksi token, serta dukungan `trustDevice` dan `deviceName`.
+- Sinkronisasi frontend Security Center B2C/B2B, label audit, konfirmasi dialog aksesibel, dan penyimpanan token reset sementara.
+
+### Changed
+
+- Dokumentasikan arsitektur dual password-change: endpoint `/auth/change-password` mewajibkan OTP, sedangkan `/auth/password` menerapkan kebijakan langsung yang dibatasi untuk akun customer berisiko rendah.
+- Terapkan semantik HTTP RFC 9110 untuk kegagalan `currentPassword` pada `/auth/change-password` dan `/auth/password`: percobaan 1–4 mengembalikan `400 BAD_REQUEST` (`details.remainingAttempts`) tanpa memicu Axios refresh-retry ganda, sedangkan percobaan ke-5 mengembalikan `403 ACCOUNT_LOCKED_OUT` dengan audit lockout.
+- Tingkatkan pra-validasi reset password menjadi `POST /api/v1/auth/reset-password/verify` dengan body `VerifyResetTokenDto` (64 karakter hex) dan selaraskan penuh di klien web B2C serta B2B untuk mencegah kebocoran token pada URL/log.
+- Perbarui kontrak SSO ke konsumsi tiket Lua atomik, pengikatan sesi sumber, pemaksaan konteks aplikasi B2C/B2B, dan kode `SSO_TOKEN_INVALID`.
+- Perbarui alur OTP privileged untuk memeriksa `preAuth`, account lockout, dan `isPrivilegedAccount()`; perbarui isolasi custom tenant role serta event lifecycle akun.
+
+### Security
+
+- Perkuat validasi password hingga 72 karakter dan 72 byte UTF-8; reset password juga mencabut sesi dan trusted device lalu memancarkan `auth.sessions_revoked`.
+- Redaksi token sesi dan trusted-device dari respons web, fail-fast untuk secret autentikasi produksi yang diwajibkan, defensive null-server guard pada `ChatGateway.handleAuthSessionsRevoked()`, dan penyelarasan payload event `security.alert`.
+
+### Fixed
+
+- Hilangkan klaim dokumentasi usang tentang tidak adanya auto-login, konsumsi tiket SSO non-atomik, lockout tanpa event, dan fallback izin lintas tenant.
+- Samakan pesan dan rate-limit reset password untuk akun terdaftar/tidak terdaftar agar tidak membocorkan keberadaan akun.
+- Selaraskan seluruh dokumentasi lintas repositori (`larisin-monolith` & `microfrontend-gadgeton`) ke arsitektur Modular Monolith dan kontrak Auth 2026 tanpa sisa referensi gateway/microservice lama.
 
 ---
 

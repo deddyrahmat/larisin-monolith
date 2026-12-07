@@ -4,7 +4,7 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/main.ts
   - src/app.module.ts
@@ -19,7 +19,7 @@ source_of_truth:
 
 # User Module & Identity Access Management (IAM)
 
-> **Versi Dokumen**: 2026.1-LTS | **Standar Industri**: E-Commerce Enterprise 2026 (Zero-Trust IAM)
+> **Versi Dokumen**: 2026.2-LTS | **Standar Industri**: E-Commerce Enterprise 2026 (Zero-Trust IAM)
 > **Subsystem**: `src/modules/{auth, user, address, regions, wishlist}` + Avatar Gateway di `src/modules/media`
 > **Base Rute**: `/api/v1/` | **Port Server**: `PORT=8010` (`.env.example`, fallback `8000` di `src/main.ts`)
 > **Database**: PostgreSQL Dedicated DB `larisin_users` (`USER_DATABASE_URL`, Prisma Schema `src/prisma/user/schema.prisma`)
@@ -89,8 +89,8 @@ Cryptography:
   - OTP & Reset/Device Tokens: SHA-256 + crypto.timingSafeEqual
 Inter-Module Communication:
   - Synchronous: USER_CONTRACT (20 methods) & AUTH_CONTRACT (5 methods)
-  - Asynchronous (EventEmitter2 — Aktif dengan Listener): user.registered, user.staff_invited, security.alert
-  - Asynchronous (EventEmitter2 — [Orphan — Belum Ada Listener]): user.created, user.updated, user.deleted, user.status_updated
+  - Asynchronous (EventEmitter2 — Aktif dengan Listener): user.registered, user.staff_invited, user.status_updated (nonaktif), user.deleted, security.alert, auth.sessions_revoked
+  - Asynchronous (EventEmitter2 — [Orphan — Belum Ada Listener]): user.created, user.updated
 Standard Response: ResponseInterceptor & GlobalExceptionFilter
 ```
 

@@ -37,6 +37,7 @@ Saat ini `AuthModule`, `JwtAuthGuard`, dan `TokenService` menggunakan **HS256 si
 > Meskipun `.env.example` masih mencantumkan placeholder lama `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`, implementasi runtime aktif di `src/modules/auth/auth.module.ts` dan `src/modules/auth/jwt-auth.guard.ts` membaca **`JWT_SECRET`** (HS256). Anda tidak perlu membuat file `.pem` RSA untuk menjalankan layanan.
 
 Hasilkan nilai acak 256-bit (64 karakter hex) menggunakan salah satu perintah berikut:
+Di production, `JWT_SECRET` dan `JWT_REFRESH_SECRET` wajib menggunakan nilai berbeda dan masing-masing minimal 32 byte. Startup akan gagal jika salah satu tidak diatur, terlalu pendek, atau sama. Fallback secret bawaan hanya tersedia untuk lingkungan non-production dan tidak boleh digunakan sebagai konfigurasi production.
 
 ### Windows PowerShell (Tanpa OpenSSL)
 

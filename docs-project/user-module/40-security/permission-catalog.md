@@ -42,10 +42,10 @@ Aturan utama yang wajib dipatuhi:
   - Di level **Global**, memiliki `<domain>:manage` atau `<domain>:manage_all` otomatis memenuhi aksi spesifik di domain yang sama (contoh: `user:manage` memenuhi `user:read`, `user:create`, `user:update`, `user:delete`; `order:manage_all` memenuhi `order:read_all`).
   - Di level **Tenant** (`isTenantSpecific: true`), memiliki `<domain>:manage` (contoh: `promotion:manage`, `staff:manage`) atau super-permission tingkat toko `shop:manage` otomatis memenuhi aksi di domain/toko tersebut pada `shopId` yang cocok.
 
-> [!WARNING] Catatan Overlap, Deskripsi Seed & P0 Security Gap Langkah 5
+> [!NOTE] Catatan Overlap & Deskripsi Seed
 > Karena kolom `permissions.name` bersifat `@unique` di PostgreSQL dan `scripts/seed/seed-user.ts` mengeksekusi `upsert` secara berurutan (`[...globalPermissions, ...tenantPermissions]`), dua permission yang overlap (`promotion:manage` dan `report:read`) akan menyimpan deskripsi versi tenant pada tabel `permissions` setelah seeding selesai.
 >
-> **Penting (Perilaku Aktual Runtime vs Desain)**: Secara desain, klaim JWT memisahkan `global_permissions` dan `tenant_permissions[shopId]`. Namun pada implementasi runtime aktual `PermissionsGuard` (`src/core/guards/permissions.guard.ts:108-110`), **Langkah 5 (Any-Tenant Fallback)** tetap menelusuri `Object.values(tenantPermissions)` bahkan pada rute admin global non-tenant. Akibatnya, `Vendor Owner` atau `Admin Toko` yang memegang `promotion:manage` atau `report:read` di tokonya saat ini dapat lolos guard pada rute admin global (`/api/v1/admin/banners*`, `/api/v1/vouchers*`, `/api/v1/admin/reports/*`) — sebuah **P0 security gap** yang dilacak di [security-controls.md](./security-controls.md).
+> **Aturan runtime**: Klaim JWT memisahkan `global_permissions` dan `tenant_permissions[shopId]`. `PermissionsGuard` hanya membaca izin tenant untuk requirement `isTenantSpecific: true`; requirement global tidak melakukan fallback ke izin toko. Endpoint global admin sensitif menggunakan `isGlobalOnly: true` untuk membatasi akses ke Platform Admin/Staff.
 
 ## 2. Katalog Global Permissions (39 Izin Platform)
 
@@ -212,8 +212,8 @@ flowchart TD
 
 Urutan resolusi `shopId` pada Langkah 2 (`extractShopId`, `src/core/guards/permissions.guard.ts:113-121`) **hanya** memeriksa: `request.params.shopId` → `request.body.shopId` → header `x-shop-id` (`request.query.shopId` dan header `x-tenant-id` **tidak** diperiksa). Jika endpoint mencantumkan beberapa requirement (`@RequirePermissions(reqA, reqB)`), `PermissionsGuard` menggunakan logika **OR** (`requirements.some(...)`).
 
-> [!WARNING] Implementation Note — Perilaku Aktual Langkah 5 & Raw Exceptions
-> 1. **Fallback Any-Tenant Tanpa Fail-Closed (`permissions.guard.ts:80-90,108-110`)**: Apabila rute dengan `isTenantSpecific: true` dipanggil tanpa `shopId` (atau dikirim via `query.shopId`/`x-tenant-id`), guard **tidak fail-closed** melainkan jatuh ke Langkah 5 (`Object.values(tenantPermissions)`). Selain itu, karena Langkah 5 juga tereksekusi pada rute admin global non-tenant, permission overlap (`promotion:manage` dan `report:read`) membuat `Vendor Owner` / `Admin Toko` dapat lolos guard pada `/api/v1/admin/banners*`, `/api/v1/vouchers*`, dan `/api/v1/admin/reports/*` (**P0 security gap** yang dilacak di [security-controls.md](./security-controls.md)).
+> [!WARNING] Implementation Note — Konteks Tenant & Raw Exceptions
+> 1. `extractShopId()` membaca `params.shopId`, `body.shopId`, dan header `x-shop-id`; ia tidak membaca `query.shopId` atau `x-tenant-id`. Tanpa nilai request, guard hanya menggunakan `user.shopId` yang terdaftar atau satu-satunya tenant pada klaim; jika konteks tetap ambigu, akses ditolak.
 > 2. **Raw NestJS Exceptions di `RolesService`**: Beberapa error di `src/modules/user/service/roles.service.ts` (`createRole`, `updateRolePermissions`, `assignRoleToUser`) saat ini masih melempar `BadRequestException` dan `NotFoundException` bawaan NestJS alih-alih `BadRequestAppException` / `NotFoundAppException`. `GlobalExceptionFilter` tetap membungkusnya ke error envelope standar, namun nilai `error.code` jatuh ke fallback HTTP status (`VALIDATION_ERROR` atau `NOT_FOUND`) alih-alih kode domain spesifik seperti `ROLE_NOT_FOUND`.
 
 ## Referensi Terkait

@@ -4,7 +4,7 @@ module: user-module
 doc_type: how-to
 status: stable
 owner: "@frontend-team"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/auth.service.ts
@@ -32,6 +32,7 @@ Operasi sensitif tidak membebani pengguna dengan OTP pada navigasi harian, tetap
 | Operasi Sensitif | Endpoint Request OTP | Endpoint Eksekusi | Error Pemicu / Catatan |
 |---|---|---|---|
 | Ganti Kata Sandi (B2C & B2B) | `POST /api/v1/auth/step-up/request-otp` (alias `POST /api/v1/auth/password/otp`) | `POST /api/v1/auth/change-password` (`{ currentPassword, newPassword, otp }` atau `otpCode`) | Jika `otp` / `otpCode` kosong, backend melempar **`400 STEP_UP_OTP_REQUIRED`**. Sukses mengganti password otomatis mencabut seluruh sesi Redis (`revokeAllSessions`). |
+| Ganti Kata Sandi Direct Hardened (customer non-privileged) | Opsional; hanya dibutuhkan bila sesi tidak segar/perangkat tidak tepercaya | `POST /api/v1/auth/password` | Tanpa OTP hanya dengan sesi ≤ 900 detik atau Trusted Device valid; akun privileged tetap wajib OTP. Kedua mode mencabut semua sesi/perangkat dan mengirim `auth.sessions_revoked`. |
 | Penarikan Saldo Toko (Vendor) | `POST /api/v1/wallets/withdrawals/otp/send` (`{ shopId }`) | `POST /api/v1/wallets/withdrawals` (`{ shopId, amount, shopBankAccountId, otpCode }`) | Memakai `OtpPurpose.WITHDRAWAL` (TTL 300s). |
 | Tambah Rekening Bank Toko (Vendor) | Otomatis dikirim saat `POST /api/v1/vendors/:shopId/bank-accounts` | `POST /api/v1/vendors/:shopId/bank-accounts/:id/verify-otp` (`{ otp }`) | Di produksi (`NODE_ENV=production`), rekening masuk status `ACTIVE` dengan *cooling-off* **48 jam** sebelum promosi ke `READY`. Di non-produksi langsung `READY` (`freezePeriodHours: 0`). |
 
@@ -75,7 +76,6 @@ export function attachStepUpOtpInterceptor(
 
       const requestOtp = async () => {
         const res = await api.post('/api/v1/auth/step-up/request-otp', {
-          purpose: 'CRITICAL_OPERATION',
           channel: 'EMAIL',
         });
         return {
@@ -188,6 +188,8 @@ Untuk mencegah ketidaksinkronan antara tombol yang tampil di UI dan keputusan `4
 
 export interface AuthClaimsUser {
   primaryRole?: string | null;
+  role?: string | null;
+  shopId?: string | null;
   global_permissions?: string[] | null;
   tenant_permissions?: Record<string, string[]> | null;
 }
@@ -195,17 +197,26 @@ export interface AuthClaimsUser {
 export interface PermissionRequirement {
   action: string;
   isTenantSpecific?: boolean;
+  isGlobalOnly?: boolean;
 }
 
-// Mirror 100% dari src/core/auth/portal-policy.ts
-const NON_PLATFORM_ROLES = new Set([
-  'CUSTOMER',
+const VENDOR_ROLES = new Set([
   'VENDOR',
   'VENDOR_OWNER',
   'VENDOR_STAFF',
+  'ADMIN_TOKO',
+  'OPERASIONAL_GUDANG',
+  'LAYANAN_PELANGGAN',
+  'KEUANGAN_TOKO',
+]);
+
+// Mirror dari src/core/auth/portal-policy.ts
+const NON_PLATFORM_ROLES = new Set([
+  'CUSTOMER',
   'USER',
   'GUEST',
   '',
+  ...VENDOR_ROLES,
 ]);
 
 export function normalizeRoleName(role?: string | null): string {
@@ -232,7 +243,7 @@ export function isSuperAdminRole(primaryRole?: string | null): boolean {
 }
 
 /**
- * Evaluasi izin tunggal dengan 5 langkah yang identik 100% dengan PermissionsGuard backend.
+ * Evaluasi izin tunggal yang fail-closed dan selaras dengan PermissionsGuard backend.
  */
 export function checkSinglePermission(
   user: AuthClaimsUser | null | undefined,
@@ -241,8 +252,8 @@ export function checkSinglePermission(
 ): boolean {
   if (!user) return false;
 
-  const { action, isTenantSpecific } = requirement;
-  const effectiveRole = user.primaryRole ?? '';
+  const { action, isTenantSpecific, isGlobalOnly } = requirement;
+  const effectiveRole = user.primaryRole || user.role || '';
   const globalPerms = user.global_permissions ?? [];
   const tenantPerms = user.tenant_permissions ?? {};
 
@@ -254,9 +265,30 @@ export function checkSinglePermission(
 
   const [domain] = action.split(':');
 
-  // Langkah 2: Pemeriksaan izin spesifik toko jika isTenantSpecific dan shopId tersedia
-  if (isTenantSpecific && activeShopId) {
-    const perms = tenantPerms[activeShopId] ?? [];
+  // Global-only routes never authorize from tenant permissions.
+  if (isGlobalOnly) {
+    if (isSuperAdminRole(effectiveRole)) return true;
+    if (!isPlatformAdminOrStaff(effectiveRole, globalPerms)) return false;
+    if (globalPerms.includes(action)) return true;
+    return Boolean(
+      domain &&
+        (globalPerms.includes(`${domain}:manage`) ||
+          globalPerms.includes(`${domain}:manage_all`)),
+    );
+  }
+
+  // Tenant access is scoped to the active or unambiguous single shop.
+  if (isTenantSpecific) {
+    const shopIds = Object.keys(tenantPerms);
+    const shopId =
+      activeShopId ||
+      (user.shopId && Object.prototype.hasOwnProperty.call(tenantPerms, user.shopId)
+        ? user.shopId
+        : shopIds.length === 1
+          ? shopIds[0]
+          : null);
+    if (!shopId) return false;
+    const perms = tenantPerms[shopId] ?? [];
     if (perms.includes(action)) return true;
     if (domain && (perms.includes(`${domain}:manage`) || perms.includes('shop:manage'))) {
       return true;
@@ -264,7 +296,7 @@ export function checkSinglePermission(
     return false;
   }
 
-  // Langkah 3: Bypass Super Admin (hanya berlaku setelah lolos Langkah 1!)
+  // Global requirements use only global permissions.
   if (isSuperAdminRole(effectiveRole)) {
     return true;
   }
@@ -278,10 +310,7 @@ export function checkSinglePermission(
     return true;
   }
 
-  // Langkah 5: Fallback lintas tenant mana pun
-  return Object.values(tenantPerms).some(
-    (perms) => perms.includes(action) || Boolean(domain && perms.includes(`${domain}:manage`)),
-  );
+  return false;
 }
 
 /**

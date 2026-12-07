@@ -4,7 +4,7 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/session/trusted-device.service.ts
   - src/modules/auth/session/auth-cookie.service.ts
@@ -30,6 +30,7 @@ Dokumen ini menjelaskan mekanisme fitur *"Ingat Perangkat Ini Selama 30 Hari"* (
   - **Sistem (`TrustedDeviceService`, `AuthCookieService`)**: Mengelola pendaftaran, verifikasi konstan, *sliding TTL*, daftar perangkat (*lazy cleanup*), dan pencabutan.
 - **Prakondisi**:
   - Untuk mendaftarkan perangkat: klien mengirim `trustDevice: true` (dan opsional `deviceName`) pada salah satu endpoint berikut:
+    - `POST /api/v1/auth/register`
     - `POST /api/v1/auth/login`
     - `POST /api/v1/auth/login-otp/verify` (alias `verify-login-otp`)
     - `POST /api/v1/auth/verify-otp` (mode registrasi OTP)
@@ -128,12 +129,15 @@ Atribut cookie `trusted_device` (`AuthCookieService.writeTrustedDevice`):
 
 - **Cabut 1 Perangkat (`DELETE /api/v1/auth/trusted-devices/:deviceId`)**:
   - Menjalankan pipeline `DEL device:trusted:{userId}:{deviceId}` dan `SREM device:user_devices:{userId} {deviceId}`.
+  - Jika perangkat yang dicabut adalah perangkat saat ini, cookie `trusted_device` pada response ikut dihapus.
   - Mencatat audit `TRUSTED_DEVICE_REVOKED` dengan `details: { deviceId }`.
 - **Cabut Semua Perangkat (`DELETE /api/v1/auth/trusted-devices`)**:
   - Membaca semua anggota `SMEMBERS device:user_devices:{userId}`, lalu menghapus setiap `device:trusted:{userId}:{devId}` serta set `device:user_devices:{userId}` dalam 1 pipeline.
+  - Cookie `trusted_device` pada response ikut dihapus.
   - Mencatat audit `TRUSTED_DEVICE_REVOKED` dengan `details: { scope: 'ALL_DEVICES' }`.
 - **Global Logout (`POST /api/v1/auth/logout` dengan `{ scope: 'all' }`)**:
-  - Menghapus cookie `trusted_device` pada browser (`AuthCookieService.clearTrustedDevice`), tetapi tidak menghapus daftar perangkat di Redis kecuali pengguna memanggil `DELETE /auth/trusted-devices`.
+  - Mencabut seluruh trusted device di Redis dan menghapus cookie `trusted_device`.
+- **Perubahan/reset password dan lifecycle akun**: `changePassword`, `resetPassword`, `user.status_updated` (nonaktif), dan `user.deleted` mencabut trusted device di Redis; endpoint password juga menghapus cookie browser pada response.
 
 ---
 

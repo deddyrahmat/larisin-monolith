@@ -4,7 +4,7 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/session/auth-claims.service.ts
   - src/modules/auth/auth.service.ts
@@ -111,14 +111,14 @@ Untuk memperoleh detail toko (nama toko, logo, status verifikasi KYC), frontend 
 
 ### 3.2 Prioritas Resolusi `primaryRole` (`AuthClaimsService.buildFromUser`)
 
-Ketika pengguna memiliki lebih dari satu baris `UserRole` (misalnya global `Customer` sekaligus tenant `Vendor Owner`), `AuthClaimsService` menentukan `primaryRole` berdasarkan urutan prioritas statis berikut:
+`AuthClaimsService.buildFromUser()` terlebih dahulu memisahkan role dan permission global dari tenant-scoped role; izin role tenant tidak pernah masuk ke `global_permissions`. Bila akun tidak memiliki global Platform role/permission tetapi memiliki tenant access, ia ditandai sebagai Vendor berdasarkan role tenant:
 
 ```text
-SUPER_ADMIN > ADMIN > CS > STAFF_PROMO > VENDOR_OWNER > VENDOR_STAFF > CUSTOMER
+tenant role VENDOR_OWNER -> primaryRole VENDOR_OWNER
+tenant role apa pun selain VENDOR_OWNER (preset atau custom) -> primaryRole VENDOR_STAFF
 ```
 
-- Jika tidak ada yang cocok di daftar prioritas tetapi user memiliki role selain `CUSTOMER` (misalnya role kustom toko seperti `Admin Gudang`), sistem memilih role non-customer pertama.
-- Jika masih `CUSTOMER`, sistem melakukan fallback ke kolom `user.role` di database apabila nilainya bukan `CUSTOMER`.
+Jika ada Platform role/permission global, prioritas `SUPER_ADMIN > ADMIN > CS > STAFF_PROMO` menentukan `primaryRole` dan `tenant_permissions` dikosongkan. Tanpa akses tenant, service memakai role global yang tersedia atau fallback `user.role`.
 
 ### 3.3 Multi-Shop Staff Switching (`x-shop-id`)
 
@@ -129,9 +129,9 @@ Seorang pengguna dapat bekerja di beberapa toko sekaligus (misalnya `Vendor Owne
 
 ### 3.4 Matriks Keputusan Dual-Role & Strict Portal Segregation
 
-Kebijakan tunggal di `src/core/auth/portal-policy.ts` mendefinisikan `isPlatformAdminOrStaff(primaryRole, globalPermissions)` bernilai `true` apabila:
+Kebijakan tunggal di `src/core/auth/portal-policy.ts` menormalkan preset dan custom tenant role melalui role sintetis `VENDOR_STAFF`. `VENDOR_ROLES` mencakup `VENDOR`, `VENDOR_OWNER`, `VENDOR_STAFF`, `ADMIN_TOKO`, `OPERASIONAL_GUDANG`, `LAYANAN_PELANGGAN`, dan `KEUANGAN_TOKO`. `isPlatformAdminOrStaff(primaryRole, globalPermissions)` bernilai `true` apabila:
 
-- `primaryRole` (dinormalisasi huruf besar) **bukan** termasuk `['CUSTOMER', 'VENDOR', 'VENDOR_OWNER', 'VENDOR_STAFF', 'USER', 'GUEST', '']`, **ATAU**
+- `primaryRole` (dinormalisasi huruf besar) bukan customer/vendor/non-platform role, **ATAU**
 - array `global_permissions` memiliki minimal 1 elemen (`globalPermissions.length > 0`).
 
 | Tipe Pengguna | B2C Storefront (`b2c-storefront`) | B2B Seller Center (`b2b-portal`) | Admin Panel (Global Endpoints) | `tenant_permissions` di JWT | Boleh Diberi Role Toko? |

@@ -65,12 +65,10 @@ Opsi terpilih: **Opsi 3 (Hybrid Multi-Tenant RBAC + Strict Portal Segregation)**
 
 ### Negative Consequences
 
-- **P0 Security Gap pada Langkah 5 Any-Tenant Fallback (`src/core/guards/permissions.guard.ts:80-90,108-110`)**:
-  1. Jika rute `isTenantSpecific: true` dipanggil **tanpa** `shopId` di `params.shopId`, `body.shopId`, atau `headers['x-shop-id']` (termasuk bila klien mengirim lewat `query.shopId` atau `x-tenant-id` yang tidak dibaca `extractShopId()`), guard **tidak fail-closed** melainkan jatuh ke Langkah 5 (`Object.values(tenantPermissions)`), sehingga meloloskan pengguna jika memegang izin di *salah satu* tokonya.
-  2. Karena Langkah 5 juga dijalankan pada rute admin global non-tenant, 2 nama permission yang overlap antara global dan tenant (`promotion:manage` dan `report:read`) saat ini memungkinkan `Vendor Owner` / `Admin Toko` lolos guard pada rute admin global (`/api/v1/admin/banners*`, `/api/v1/vouchers*`, `/api/v1/admin/reports/*`). Gap P0 ini dilacak untuk perbaikan segera di [Kontrol Keamanan (`security-controls.md`)](../40-security/security-controls.md).
+- **Any-Tenant Fallback (resolved)**: Implementasi `PermissionsGuard` kini menolak requirement tenant saat konteks toko tidak tersedia atau ambigu dan tidak menggunakan `tenant_permissions` sebagai fallback untuk requirement global. Endpoint platform-only juga menggunakan `isGlobalOnly`; regresi ini dicakup oleh `permissions.guard.spec.ts`.
 - **Staleness klaim izin hingga 15 menit**: Perubahan role atau pencabutan izin staf toko di database tidak langsung membatalkan klaim pada Access Token yang sudah beredar sampai token 15 menit tersebut kedaluwarsa atau klien memanggil `POST /api/v1/auth/refresh` (yang membaca ulang klaim segar dari database).
 - **Pertumbuhan ukuran payload JWT bagi pengguna multi-toko**: Jika satu pengguna menjadi staf di puluhan toko sekaligus, dictionary `tenant_permissions` di dalam JWT akan membesar dan memperbesar header cookie HTTP.
-- **Kompleksitas sinkronisasi frontend**: Helper `hasPermission()` di frontend wajib menjaga urutan 5 langkah evaluasi yang sama persis dengan `PermissionsGuard` agar tampilan UI tidak meleset dari respons `403` backend.
+- **Kompleksitas sinkronisasi frontend**: Helper `hasPermission()` di frontend wajib menjaga pemisahan tenant/global dan perilaku default-deny yang sama dengan `PermissionsGuard` agar tampilan UI tidak meleset dari respons `403` backend.
 
 ---
 

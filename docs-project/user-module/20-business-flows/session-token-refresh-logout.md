@@ -4,7 +4,7 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/service/token.service.ts
   - src/modules/auth/session/auth-session.store.ts
@@ -32,8 +32,9 @@ Dokumen ini menjelaskan arsitektur manajemen sesi pada Larisin: struktur **Dual-
 - **Prakondisi**:
   - Pengguna telah terautentikasi (melalui login kata sandi, login OTP, atau SSO exchange).
   - Secret penandatanganan dikonfigurasi di environment:
-    - `JWT_SECRET` (fallback dev: `'larisin-default-jwt-secret-2026'`) untuk Access Token.
-    - `JWT_REFRESH_SECRET` (fallback dev: `'larisin-default-refresh-secret-2026'`) untuk Refresh Token.
+    - `JWT_SECRET` untuk Access Token.
+    - `JWT_REFRESH_SECRET` untuk Refresh Token.
+    - Di production, keduanya wajib tersedia, berbeda, dan masing-masing minimal 32 byte; aplikasi gagal saat startup bila konfigurasi tidak valid. Fallback pengembangan hanya tersedia di luar production.
   - Header `x-client-app` menentukan konteks aplikasi (`resolveClientApp`):
     - `'b2c-storefront'` (default): `aud = 'larisin:storefront'`, prefix cookie `lrs_b2c`.
     - `'b2b-portal'`: `aud = 'larisin:portal'`, prefix cookie `lrs_b2b`.
@@ -129,6 +130,32 @@ sequenceDiagram
 
 ---
 
+### 2.3 Vendor Single Logout B2B → B2C
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Vendor as Vendor
+    participant B2B as VendorHeader / B2B Portal
+    participant API as AuthController
+    participant Store as AuthSessionStore (Redis)
+    participant Events as EventEmitter2 / ChatGateway
+    participant B2C as Storefront SessionGuardian
+
+    Vendor->>B2B: Klik Logout
+    B2B->>API: POST /api/v1/auth/logout { scope: "current" } (b2b-portal)
+    API->>Store: Revoke sesi B2B & sesi grup terkait
+    API->>Store: Jika vendor web, revoke sesi B2C web (mobile tidak dicabut)
+    API-->>B2B: Clear cookie B2B + B2C; hasil revokedB2cSessions
+    API->>Events: Emit auth.sessions_revoked (VENDOR_LOGOUT)
+    Events-->>B2C: Socket.IO auth:session_revoked
+    B2C->>API: GET /api/v1/auth/session untuk konfirmasi/revokasi cookie
+    B2C->>B2C: Reset auth state, hancurkan socket, BroadcastChannel logout
+    B2C-->>Vendor: Redirect route privat ke /login?logged_out=vendor
+```
+
+Server logout adalah sumber otoritatif pencabutan; Socket.IO mempercepat pembaruan UI. Jika event tidak diterima, revalidasi sesi saat aplikasi aktif tetap mengoreksi state.
+
 ## 3. Tahapan Eksekusi & Aturan Bisnis
 
 ### 3.1 Struktur Token HS256
@@ -170,11 +197,11 @@ Urutan ekstraksi token pada endpoint terproteksi:
 Endpoint menggunakan `OptionalJwtAuthGuard`; cookie aplikasi tetap dibersihkan untuk logout `current` idempoten dan probe sesi yang sudah tidak terautentikasi tetap mengembalikan `200 OK`.
 
 - Body opsional divalidasi oleh `LogoutDto`: `{ "scope": "current" | "all", "refreshToken"?: string }`; `refreshToken` maksimal 2048 karakter.
-- Identitas refresh token hanya dipakai jika signature/audience valid dan cocok dengan Access Token (bila ada). `scope: 'current'` mencabut sesi `jti` serta seluruh anggota `sessionGroupId` B2C↔B2B Vendor secara atomik, termasuk key grace rotasi; tanpa sesi teridentifikasi, tetap membersihkan cookie aktif dan memberi respons idempoten.
+- Identitas refresh token hanya dipakai jika signature/audience valid dan cocok dengan Access Token (bila ada). `scope: 'current'` mencabut sesi `jti` serta seluruh anggota `sessionGroupId` B2C↔B2B Vendor secara atomik, termasuk key grace rotasi. Untuk logout dari sesi web B2B milik vendor, backend juga mencabut sesi B2C **web** (bukan sesi mobile); tanpa sesi teridentifikasi, tetap membersihkan cookie aktif dan memberi respons idempoten.
 - Saat browser memiliki cookie aplikasi pasangan, backend hanya memasukkan `jti` pasangan setelah token terverifikasi memiliki `userId` yang sama. Cookie aplikasi pasangan dibersihkan hanya bila identitasnya cocok; sesi akun berbeda dan sesi Mobile tidak ikut terpengaruh.
 - `scope: 'all'` memerlukan Access Token valid dengan sesi aktif atau refresh token terverifikasi yang masih aktif. Tanpa salah satu bukti itu, endpoint mengembalikan `401 UNAUTHORIZED`, tidak mengubah cookie, dan tidak mengklaim logout berhasil.
 - Logout semua mencabut seluruh sesi Redis dan trusted-device records, menetapkan `auth:revoked_before:{userId}` selama 30 hari, serta menghapus cookie B2C, B2B, dan `trusted_device`.
-- Respons sukses memakai envelope umum: `{ success: true, message, data: { scope, ... } }`. Scope `current` menyertakan `{ scope: "current", revokedSession, revokedLinkedSessions }`; scope `all` menyertakan `{ scope: "all", revokedAllSessions: true, revokedTrustedDevices: true }`.
+- Respons sukses memakai envelope umum: `{ success: true, message, data: { scope, ... } }`. Scope `current` menyertakan `{ scope: "current", revokedSession, revokedLinkedSessions, revokedB2cSessions }`; scope `all` menyertakan `{ scope: "all", revokedAllSessions: true, revokedTrustedDevices: true }`.
 
 ---
 
@@ -215,12 +242,18 @@ Endpoint menggunakan `OptionalJwtAuthGuard`; cookie aplikasi tetap dibersihkan u
 ## 6. Observability, Audit & Domain Events
 
 - **Security Audit Log (`SecurityAuditService`)**:
-  - `LOGOUT` (`SUCCESS`): Dicatat saat `POST /api/v1/auth/logout` dengan `details: { scope, app, revokedSession, revokedLinkedSessions }`.
+  - `LOGOUT` (`SUCCESS`): Dicatat saat `POST /api/v1/auth/logout` dengan scope, app, sesi terkait yang dicabut, dan jumlah sesi B2C web yang dicabut.
+  - `VENDOR_CROSS_APP_LOGOUT` (`SUCCESS`): Dicatat ketika vendor logout dari sesi web B2B dan sesi B2C web ikut dicabut.
 - **Log Aplikasi Penting (`Logger`)**:
   - `[TOKEN ROTATION GRACE]` (`debug`): Menandakan permintaan refresh konkuren ditangani oleh grace window 30 detik.
   - `[TOKEN THEFT DETECTION]` (`warn`): Menandakan refresh token lama dipakai ulang di luar grace window dan memicu pencabutan seluruh sesi user.
 - **Domain Events**:
-  - Tidak ada event `EventEmitter2` yang dipancarkan oleh rotasi token maupun logout.
+  - `auth.sessions_revoked` dipancarkan saat global logout, vendor cross-app logout, perubahan/reset password, atau lifecycle akun; `ChatGateway` meneruskannya sebagai `auth:session_revoked` ke sesi Socket.IO terkait.
+  - Rotasi token normal tidak memancarkan event revocation.
+- **Frontend synchronization**:
+  - B2C `SessionGuardian` menangani event revocation, memanggil `GET /api/v1/auth/session`, membersihkan auth state, menghentikan socket, dan broadcast logout ke tab lain. Untuk `VENDOR_LOGOUT`, route privat diarahkan ke `/login?logged_out=vendor`.
+  - B2B `performB2BLogout()` mengirim logout ke server sebelum membersihkan state, lalu mengirim `logout` melalui `BroadcastChannel('larisin-b2b-auth')` dengan `senderId` agar tab pengirim tidak memproses event-nya sendiri.
+  - B2C Edge Middleware memanggil `GET /api/v1/auth/session` tanpa cache ketika sesi potensial mengakses auth route, meneruskan cookie hasil refresh, serta menggunakan 204 untuk prefetch agar redirect auth tidak masuk router cache.
 - **Sinyal Monitoring Produksi**:
   - Alert pada log `[TOKEN THEFT DETECTION]` untuk investigasi potensi pencurian token atau bug *single-flight refresh* di frontend.
   - Tingkat error `401 SESSION_AUDIENCE_MISMATCH` untuk mendeteksi salah konfigurasi header `x-client-app` pada BFF / reverse proxy.

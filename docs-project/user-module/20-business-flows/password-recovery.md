@@ -4,7 +4,7 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/auth.service.ts
   - src/modules/auth/auth.controller.ts
@@ -27,7 +27,7 @@ Dokumen ini menjelaskan alur pemulihan kata sandi (*Forgot Password → Verify O
 - **Prakondisi**:
   - Akun terdaftar, aktif (`isActive === true`), dan tidak dihapus (`deletedAt === null`).
   - Email pengguna tidak sedang terkena *OTP Lockout* (`otp:lockout:{email}`), *OTP Cooldown* 60 detik (`otp:cooldown:{email}`), atau batas 5 permintaan/jam (`otp:hourly:{email}`).
-  - Kata sandi baru wajib memenuhi kriteria kompleksitas: minimal 8 karakter, mengandung huruf besar (`A-Z`), huruf kecil (`a-z`), serta angka atau simbol (`\d` atau `\W`).
+  - Kata sandi baru wajib memenuhi kriteria kompleksitas: 8–72 karakter, maksimal 72 byte UTF-8, mengandung huruf besar (`A-Z`), huruf kecil (`a-z`), serta angka atau simbol (`\d` atau `\W`).
 
 ### Daftar 5 Endpoint Pemulihan Kata Sandi
 
@@ -36,7 +36,7 @@ Dokumen ini menjelaskan alur pemulihan kata sandi (*Forgot Password → Verify O
 | 1 | `POST /api/v1/auth/forgot-password` | — | Meminta 6 digit OTP reset kata sandi |
 | 2 | `POST /api/v1/auth/reset-password/verify-otp` | `POST /api/v1/auth/forgot-password/verify-otp` | Menukar 6 digit OTP dengan `resetToken` sekali pakai |
 | 3 | `POST /api/v1/auth/reset-password/resend-otp` | `POST /api/v1/auth/forgot-password/resend-otp` | Mengirim ulang 6 digit OTP reset kata sandi |
-| 4 | `GET /api/v1/auth/reset-password/verify?token=...` | — | Validasi awal `resetToken` oleh halaman UI sebelum form ditampilkan |
+| 4 | `POST /api/v1/auth/reset-password/verify` | — | Validasi awal `resetToken` melalui request body sebelum form ditampilkan |
 | 5 | `POST /api/v1/auth/reset-password` | — | Menyimpan kata sandi baru (`{ token, password, email? }`) dan mencabut seluruh sesi |
 
 ---
@@ -84,8 +84,8 @@ sequenceDiagram
     Ctrl-->>User: 200 OK { resetToken: rawToken, email: maskedEmail }
 
     opt Validasi Halaman Form Reset di Frontend
-        User->>Ctrl: GET /api/v1/auth/reset-password/verify?token={rawToken}
-        Ctrl->>Auth: verifyResetToken(token)
+        User->>Ctrl: POST /api/v1/auth/reset-password/verify { token: rawToken }
+        Ctrl->>Auth: verifyResetToken(dto.token)
         Auth->>Redis: GET password_reset:verified:{tokenHash}
         Ctrl-->>User: 200 OK { valid: true, email: maskedEmail }
     end
@@ -94,9 +94,10 @@ sequenceDiagram
     Ctrl->>Auth: resetPassword(dto, ip, userAgent)
     Auth->>Redis: GET password_reset:verified:{tokenHash}
     Auth->>Auth: Validasi kompleksitas password & kecocokan opsional dto.email
+    Auth->>Redis: DEL password_reset:verified:{tokenHash} (hanya deletedCount=1 berlanjut)
     Auth->>DB: UPDATE users SET password = bcrypt(password, 10)
-    Auth->>Redis: DEL password_reset:verified:{tokenHash} & DEL password_reset:user:{userId}
-    Auth->>Tok: clearPreAuth(email) & revokeAllSessions(user.id)
+    Auth->>Redis: DEL password_reset:user:{userId} & revokeAllSessions(user.id)
+    Auth->>Auth: Revoke trusted devices & emit auth.sessions_revoked
     Ctrl-->>User: 200 OK { message: "Kata sandi berhasil diperbarui..." }
 ```
 
@@ -116,15 +117,11 @@ sequenceDiagram
    - Jika user aktif, memanggil `otpService.sendOtp({ identifier: normalizedEmail, purpose: OtpPurpose.PASSWORD_RESET, name: user.name, channel: dto.channel })`. `OtpService` menyimpan hash OTP di `otp:data:{email}:PASSWORD_RESET` (TTL **300 detik / 5 menit**) dan langsung mengirim email melalui `NotificationService.createAndDispatch()`.
    - Mencatat audit `PASSWORD_RESET_REQUESTED` (`SUCCESS`).
 
-> [!WARNING] Implementation Note: Sedikit Perbedaan Teks `message` pada Anti-User Enumeration
-> Meskipun `forgotPassword()` (baris 457–497 `auth.service.ts`) dan `resendResetPasswordOtp()` (baris 574–594) mengembalikan HTTP `200 OK` baik saat email terdaftar maupun tidak, teks `message` saat ini **berbeda tipis**:
-> - Email tidak terdaftar/nonaktif: `"Jika alamat email Anda terdaftar di platform kami, kode OTP verifikasi telah dikirimkan ke email Anda."`
-> - Email terdaftar & aktif: `"Kode OTP verifikasi reset kata sandi telah dikirim ke email {email}. Berlaku selama 5 menit."`
-> Selain itu, `verifyResetPasswordOtp()` mengembalikan `400 USER_NOT_FOUND` jika email tidak ada. Untuk anti-enumeration yang 100% identik, teks `message` pada kedua cabang `forgotPassword` dan `resendResetPasswordOtp` perlu diseragamkan di masa mendatang.
+Permintaan untuk email terdaftar maupun tidak terdaftar menggunakan pesan generik yang sama. Kedua endpoint menerapkan cooldown 60 detik dan menaikkan counter hourly secara simetris; email yang tidak dikenal tidak menerima email, tetapi respons publik tidak mengungkap status akun. Verifikasi OTP untuk email tidak dikenal juga menghasilkan `OTP_EXPIRED_OR_NOT_FOUND`, bukan `USER_NOT_FOUND`.
 
 ### 3.2 Verifikasi OTP & One-Active-Session Policy (`POST /api/v1/auth/reset-password/verify-otp`)
 
-1. Memeriksa user aktif di PostgreSQL (`400 USER_NOT_FOUND` jika tidak ditemukan/nonaktif).
+1. Memeriksa user aktif di PostgreSQL. Jika tidak ditemukan/nonaktif, mengembalikan `400 OTP_EXPIRED_OR_NOT_FOUND` agar keberadaan akun tidak dapat dienumerasi.
 2. Memverifikasi OTP 6-digit melalui `otpService.verifyOtp({ identifier, otp, purpose: PASSWORD_RESET })`.
 3. **One-Active-Session Policy**: Membaca `password_reset:user:{userId}`. Jika sebelumnya pengguna sudah pernah memverifikasi OTP dan memiliki `oldHash` aktif, key `password_reset:verified:{oldHash}` langsung dihapus agar hanya 1 tiket reset yang sah pada satu waktu.
 4. Membuat `rawToken = randomBytes(32).toString('hex')` (64 karakter hex), lalu menghitung `tokenHash = sha256(rawToken + OTP_SECRET_SALT)`.
@@ -133,9 +130,9 @@ sequenceDiagram
    - `password_reset:user:{userId}` → `tokenHash`
 6. Mengembalikan `200 OK` dengan `data: { resetToken: rawToken, email: maskedEmail }` (format masking: `bu***o@example.com`).
 
-### 3.3 Pra-Validasi Token (`GET /api/v1/auth/reset-password/verify?token=...`)
+### 3.3 Pra-Validasi Token (`POST /api/v1/auth/reset-password/verify`)
 
-Dipakai oleh halaman frontend ketika pengguna masuk ke layar "Buat Kata Sandi Baru" agar UI bisa langsung menampilkan pesan kedaluwarsa sebelum pengguna mengetik kata sandi:
+Dipakai oleh halaman frontend ketika pengguna masuk ke layar "Buat Kata Sandi Baru" agar UI bisa langsung menampilkan pesan kedaluwarsa sebelum pengguna mengetik kata sandi. Token dikirim di JSON body, bukan query string, untuk mencegah kebocoran ke URL, access log, atau telemetry URL:
 
 - Menghitung `tokenHash = sha256(token.trim() + OTP_SECRET_SALT)` dan mengecek keberadaan `password_reset:verified:{tokenHash}` (tanpa menghapusnya).
 - Mengembalikan `{ valid: true, email: maskedEmail }` atau melempar `400 BAD_REQUEST`.
@@ -157,16 +154,19 @@ Perhatikan nama field pada `ResetPasswordDto` (`src/modules/auth/dto/password.dt
 
 Langkah eksekusi:
 
-1. Validasi kompleksitas `dto.password` (min 8 karakter, huruf besar, huruf kecil, angka/simbol).
+1. Validasi kompleksitas `dto.password` (8–72 karakter, maksimal 72 byte UTF-8, huruf besar, huruf kecil, angka/simbol).
 2. Lookup `password_reset:verified:{tokenHash}` di Redis. Jika tidak ada → `400 BAD_REQUEST`.
 3. Jika `dto.email` disertakan dan tidak sama dengan `payload.email` → `400 BAD_REQUEST`.
-4. Hash kata sandi baru dengan `bcryptjs.hash(dto.password, 10)` dan perbarui `users.password` di PostgreSQL.
-5. **Pencabutan Sesi Menyeluruh**:
-   - `DEL password_reset:verified:{tokenHash}`
+4. Membaca reset token, memvalidasi user aktif, lalu menjalankan `DEL password_reset:verified:{tokenHash}`. Hanya request dengan `deletedCount === 1` yang boleh melanjutkan; request paralel yang kalah ditolak.
+5. Hash kata sandi baru dengan `bcryptjs.hash(dto.password, 10)` dan perbarui `users.password` di PostgreSQL.
+6. **Pencabutan Sesi Menyeluruh**:
    - `DEL password_reset:user:{userId}`
    - `sessionStore.clearPreAuth(payload.email)`
-   - `tokenService.revokeAllSessions(user.id)` (mencabut seluruh refresh token di semua perangkat)
-6. Mencatat audit `PASSWORD_RESET_SUCCESS` (`SUCCESS`).
+   - `tokenService.revokeAllSessions(user.id)` dan `trustedDeviceService.revokeAllDevices(user.id)`.
+   - Memancarkan `auth.sessions_revoked` untuk memberi tahu klien B2C/B2B bahwa sesi telah dicabut.
+7. Mencatat audit `PASSWORD_RESET_SUCCESS` (`SUCCESS`).
+
+Frontend menyimpan `resetToken` secara sementara di `sessionStorage` (melalui helper `resetSessionStorage`) atau fragment `#token=` bila diperlukan. Jangan menempatkan token reset pada query string.
 
 ---
 
@@ -191,7 +191,7 @@ Langkah eksekusi:
 1. **Verifikasi OTP Berulang di Dua Tab**:
    - Kebijakan *One-Active-Session Policy* (`password_reset:user:{userId}`) memastikan verifikasi OTP yang baru otomatis mencabut `resetToken` sebelumnya.
 2. **Submit Ganda pada `POST /api/v1/auth/reset-password`**:
-   - Pada kode saat ini (`auth.service.ts` baris 674 & 718), pembacaan `redis.get('password_reset:verified:...')` dan penghapusannya `redis.del(...)` dilakukan terpisah sebelum/sesudah update PostgreSQL (belum menggunakan atomik `GETDEL`). Request kedua yang tiba persis di tengah eksekusi bcrypt bisa ikut memproses update password yang sama, lalu tetap membersihkan semua sesi dengan hasil akhir yang konsisten. Namun idealnya penghapusan token dipindahkan ke operasi atomik `GETDEL` di masa depan.
+   - Service membaca payload lalu menggunakan `DEL` dan pemeriksaan `deletedCount` sebelum hashing serta update PostgreSQL. Hanya satu request paralel yang dapat memperoleh `deletedCount === 1`; request lainnya ditolak sebagai token sudah digunakan. Jika update database gagal setelah token dikonsumsi, pengguna perlu mengulang verifikasi OTP.
 
 ---
 
@@ -201,7 +201,8 @@ Langkah eksekusi:
   - `PASSWORD_RESET_REQUESTED` (`SUCCESS`): Dicatat saat OTP reset berhasil dikirim ke akun aktif.
   - `PASSWORD_RESET_SUCCESS` (`SUCCESS`): Dicatat saat kata sandi baru tersimpan dan sesi lama dicabut.
 - **Domain Events**:
-  - Tidak ada event `EventEmitter2` yang dipancarkan (pengiriman email OTP dilakukan langsung dari `OtpService` → `NotificationService.createAndDispatch()`, bukan melalui event `auth.otp_requested`).
+  - Pengiriman email OTP dilakukan langsung dari `OtpService` → `NotificationService.createAndDispatch()`.
+  - Setelah password berhasil direset, event `auth.sessions_revoked` dipancarkan untuk memberi tahu klien B2C/B2B bahwa sesi telah dicabut.
 - **Sinyal Monitoring Produksi**:
   - Pantau lonjakan `400 OTP_HOURLY_LIMIT_EXCEEDED` dan `403 OTP_LOCKED` untuk mendeteksi upaya *OTP bombing*.
 

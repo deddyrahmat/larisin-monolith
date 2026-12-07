@@ -282,7 +282,7 @@ Gunakan matriks berikut sebagai panduan pengujian regresi (manual via Postman/cU
 | | Reserved Role Names | Buat peran kustom toko bernama `Vendor Owner` atau `Super Admin` | `400 BAD_REQUEST` / `409 CONFLICT` |
 | **SSO Handoff** | Customer/Vendor ke Seller Center | `POST /api/v1/auth/sso-handoff` dengan `next: "/onboarding"` | `200 OK`, `redirectUrl` memakai fragment `#token=...&next=%2Fonboarding` |
 | | Open Redirect Prevention | `POST /api/v1/auth/sso-handoff` dengan `next: "https://evil.com"` | `next` otomatis disanitasi ke `/` |
-| | Replay SSO Ticket | Tukar `ssoToken` yang sama 2 kali via `POST /api/v1/auth/sso-exchange` | Panggilan ke-1: `200 OK`; panggilan ke-2: `401 INVALID_TOKEN` |
+| | Replay SSO Handoff | Tukar `ssoToken` yang sama 2 kali via `POST /api/v1/auth/sso-verify` | Panggilan ke-1: `200 OK`; panggilan ke-2: `401 SSO_TOKEN_INVALID` |
 | | Platform Admin SSO block | `admin@larisin.com` memanggil `POST /api/v1/auth/sso-handoff` | `403 SELLER_CENTER_NOT_ELIGIBLE` |
 | **Profil, Media & Rate Limit** | SSRF / XSS URL Avatar | `PATCH /api/v1/profile/me` dengan `profileImage: "javascript:alert(1)"` atau host eksternal tak terdaftar | `400 VALIDATION_ERROR` (ditolak `@IsSafeStorageUrl()`) |
 | | Ukuran Avatar > 5 MB | `POST /api/v1/media/upload/profile-avatar` file 6 MB | `400 MEDIA_TOO_LARGE` |

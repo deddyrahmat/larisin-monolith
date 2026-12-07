@@ -4,7 +4,7 @@ module: user-module
 doc_type: adr
 status: accepted
 owner: "@security-team"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/auth.service.ts
@@ -46,7 +46,7 @@ Sebaliknya, mewajibkan OTP di setiap perpindahan halaman atau setiap operasi har
 
 ## Decision Outcome
 
-Opsi terpilih: **Opsi 3 (Step-Up OTP pada Operasi Kritis + 48-Hour Bank Cooling-Off)**.
+Opsi terpilih: **Opsi 3 (Step-Up OTP pada Operasi Kritis + 48-Hour Bank Cooling-Off)**, dengan keputusan tambahan **Q2: Dual Password-Change Architecture**.
 
 ### Tiga Operasi Kritis Terverifikasi di Kode Berjalan
 
@@ -54,7 +54,7 @@ Opsi terpilih: **Opsi 3 (Step-Up OTP pada Operasi Kritis + 48-Hour Bank Cooling-
    - Memanggil `AuthService.changePassword(userId, dto, requireStepUpOtp = true)`.
    - Jika field `otp` / `otpCode` tidak disertakan, backend mengembalikan `400 Bad Request` dengan `error.code = "STEP_UP_OTP_REQUIRED"`.
    - Klien meminta kode melalui `POST /api/v1/auth/step-up/request-otp` (alias `POST /api/v1/auth/password/otp`), yang menyimpan hash pada kunci Redis `otp:data:{email}:CRITICAL_OPERATION` (TTL 300 detik).
-   - Setelah verifikasi sukses dan password diperbarui, backend langsung mencabut **seluruh sesi aktif** via `tokenService.revokeAllSessions(user.id)` dan mencatat audit event `PASSWORD_CHANGED`.
+   - Setelah verifikasi sukses dan password diperbarui, backend mencabut seluruh sesi aktif dan trusted device, menghapus cookie B2C/B2B, memancarkan `auth.sessions_revoked`, dan mencatat audit `PASSWORD_CHANGED`.
 2. **Penarikan Saldo Toko (`POST /api/v1/wallets/withdrawals`)**:
    - Penjual meminta OTP melalui `POST /api/v1/wallets/withdrawals/otp/send` (`OtpPurpose.WITHDRAWAL`, TTL 300 detik).
    - `WithdrawalService.createWithdrawal()` wajib memverifikasi `otpCode` melalui `OtpService.verifyOtp()` sebelum memproses atau menahan saldo.
@@ -62,8 +62,17 @@ Opsi terpilih: **Opsi 3 (Step-Up OTP pada Operasi Kritis + 48-Hour Bank Cooling-
    - Saat rekening dibuat, status awal adalah `PENDING_VERIFICATION` dan sistem otomatis mengirim `OtpPurpose.WITHDRAWAL` ke email pemilik toko.
    - Saat `BankAccountService.verifyOtp()` berhasil di lingkungan produksi (`NODE_ENV === 'production'`), rekening masuk status `ACTIVE` dengan `activeAt = NOW() + 48 jam` (**48-Hour Cooling-Off Period**) sebelum dapat dipromosikan ke `READY` dan dipilih sebagai rekening utama/pencairan. Di lingkungan non-produksi, `freezePeriodHours = 0` (langsung `READY`) agar pengujian QA lancar.
 
-> [!WARNING] Implementation Note
-> Endpoint legacy `POST /api/v1/auth/password` (`AuthController.changePasswordLegacy`) masih dipertahankan untuk kompatibilitas mundur dengan `requireStepUpOtp = false` (hanya memverifikasi OTP jika dikirimkan). Seluruh klien baru B2C dan B2B wajib menargetkan `POST /api/v1/auth/change-password`. Selain itu, pada `BankAccountController.resendOtp` (`POST /api/v1/vendors/:shopId/bank-accounts/:id/resend-otp`), implementasi controller saat ini masih mengembalikan respons mock tanpa memanggil `OtpService.resendOtp()` — dicatat sebagai utang teknis untuk diselaraskan.
+### Q2 — Dual Password-Change Architecture
+
+| Varian | Kebijakan | Kelebihan | Kekurangan | Use-case ideal |
+|---|---|---|---|---|
+| `POST /api/v1/auth/change-password` — `STEP_UP_OTP` | Selalu memerlukan password lama dan OTP `CRITICAL_OPERATION`; privileged maupun customer mengikuti jalur assurance tinggi. | Proteksi kuat dan deterministik saat mengubah kredensial. | Membutuhkan akses OTP dan menambah friksi. | Vendor, admin, sesi berisiko, atau perubahan password dari Security Center. |
+| `POST /api/v1/auth/password` — `DIRECT_PASSWORD` | Password lama wajib; akun privileged tetap wajib OTP. Customer non-privileged dapat tanpa OTP bila sesi berumur ≤ `PASSWORD_DIRECT_MAX_SESSION_AGE_SEC` (default 900s) atau trusted device valid. Password salah tunduk pada lockout 5x/15 menit. | Cepat untuk customer dengan sesi segar/perangkat tepercaya. | Kebijakan lebih kompleks dan memerlukan notifikasi keamanan. | Penggantian rutin oleh customer non-privileged pada perangkat yang baru diautentikasi. |
+
+Kedua varian menolak penggunaan ulang password saat ini, membatasi password hingga 72 byte UTF-8, mencabut seluruh sesi dan trusted device, membersihkan cookie/pre-auth state, dan memancarkan `auth.sessions_revoked`. Varian direct juga mengirim `security.alert` secara instan.
+
+> [!NOTE] Known Operational Limitation
+> Pada `BankAccountController.resendOtp` (`POST /api/v1/vendors/:shopId/bank-accounts/:id/resend-otp`), implementasi controller saat ini masih mengembalikan respons mock tanpa memanggil `OtpService.resendOtp()` — dicatat sebagai utang teknis terpisah dari keputusan autentikasi ini.
 
 ### Positive Consequences
 

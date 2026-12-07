@@ -4,7 +4,7 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/service/register.service.ts
   - src/modules/auth/dto/register.dto.ts
@@ -32,7 +32,9 @@ Dokumen ini menjelaskan alur pendaftaran akun baru di Larisin secara menyeluruh:
   - Input mematuhi kontrak `RegisterDto`:
     - `email`: format email valid, maks 255 karakter, otomatis dinormalisasi (`normalizeEmail`: trim + lowercase).
     - `name`: string wajib, otomatis di-`trim()`, panjang 2–100 karakter.
-    - `password`: 8–128 karakter, wajib mengandung minimal 1 huruf besar (`A-Z`), 1 huruf kecil (`a-z`), dan 1 angka atau simbol (`\d` atau `\W`).
+    - `password`: 8–72 karakter dan maksimal 72 byte UTF-8, wajib mengandung huruf besar, huruf kecil, serta angka atau simbol.
+    - `trustDevice`: boolean opsional untuk mempercayai perangkat selama 30 hari.
+    - `deviceName`: label perangkat opsional, maksimal 100 karakter.
   - Konfigurasi environment:
     - `ENABLE_REGISTRATION_OTP`: default tidak aktif (`!== 'true'`, artinya **Mode Seamless**). Set `'true'` untuk mengaktifkan **Mode Verifikasi OTP**.
     - `REGISTER_RATE_LIMIT_PER_MINUTE`: default `5` permintaan per menit per IP (`AuthSessionStore.DEFAULT_MAX_REGISTER_PER_MINUTE`).
@@ -70,8 +72,10 @@ sequenceDiagram
             Reg->>DB: $transaction: create User + Profile + UserRole(Customer)
             Reg->>Audit: recordEvent(REGISTER_VERIFIED, SUCCESS)
             Reg->>Event: emit("user.registered") & emit("user.created [Orphan]")
-            Reg-->>Ctrl: { requiresOtp: false, user, message }
-            Ctrl-->>User: 201 Created (ResponseInterceptor Envelope)
+            Reg->>Reg: Build claims, issue session & optional trusted device
+            Reg-->>Ctrl: { requiresOtp: false, autoLoggedIn: true, tokens, user, trustedDevice? }
+            Ctrl->>User: Set 3 HttpOnly session cookies (+ trusted_device jika dipilih)
+            Ctrl-->>User: 201 Created { requiresOtp: false, autoLoggedIn: true, user, trustedDevice? }
         end
     end
 ```
@@ -114,14 +118,16 @@ sequenceDiagram
     Ctrl->>Reg: verifyRegistrationOtp(dto, meta)
     Reg->>Store: getPendingRegistration(email)
     Reg->>Otp: verifyOtp({ identifier: email, otp, purpose: REGISTRATION })
-    Reg->>Store: clearPendingRegistration(email) (DEL otp:reg:{email})
     Reg->>DB: $transaction: create User + Profile + UserRole(Customer)
+    Reg->>Store: clearPendingRegistration(email) setelah transaksi sukses
     opt dto.trustDevice === true
         Reg->>Dev: registerDevice(user.id, meta)
         Note right of Ctrl: Web -> Set-Cookie trusted_device; Mobile -> JSON body
     end
+    Reg->>Reg: Build claims & issue B2C session
     Reg->>Event: emit("user.registered") & emit("user.created [Orphan]")
-    Ctrl-->>User: 200 OK { user, trustedDevice? }
+    Ctrl->>User: Set 3 HttpOnly session cookies (+ trusted_device jika dipilih)
+    Ctrl-->>User: 200 OK { autoLoggedIn: true, user, trustedDevice? }
 ```
 
 ---
@@ -145,7 +151,8 @@ sequenceDiagram
    - **Mode Seamless (Default, `ENABLE_REGISTRATION_OTP !== 'true'`)**:
      - Melakukan hashing kata sandi dengan `bcryptjs.hash(password, 10)`.
      - Menjalankan `createUserInTransaction()` untuk membuat `User` (`role: 'CUSTOMER'`), `Profile` kosong, dan `UserRole` untuk role global `Customer` (`type: 'GLOBAL'`, `tenantId: null`) dalam 1 transaksi Prisma (`$transaction`).
-     - Mencatat audit `REGISTER_VERIFIED` (`SUCCESS`), memancarkan event `user.registered` (didengarkan `NotificationListener`) dan `user.created` `[Orphan — Belum Ada Listener]`, lalu mengembalikan `201 Created` dengan `data: { requiresOtp: false, user }`.
+     - Mencatat audit `REGISTER_VERIFIED` (`SUCCESS`), memancarkan event `user.registered` dan `user.created`, membangun claims, lalu menerbitkan access/refresh token.
+     - Controller menulis 3 cookie sesi `HttpOnly` untuk web (serta cookie trusted device bila dipilih), meredaksi token mentah dari JSON, dan mengembalikan `201 Created` dengan `data: { requiresOtp: false, autoLoggedIn: true, user, trustedDevice? }`. Mobile menerima token pada response body.
    - **Mode OTP (`ENABLE_REGISTRATION_OTP === 'true'`)**:
      - **Urutan Cerdas Anti-CPU-Waste**: `otpService.sendOtp()` dipanggil **lebih dulu** sebelum `bcryptjs.hash()`. Mengapa? Jika pengguna sedang terkena *cooldown* 60 detik, batas 5x/jam, atau *lockout* 15 menit, server langsung menolak tanpa membuang siklus CPU untuk komputasi bcrypt.
      - Setelah OTP terkirim (`otp:data:{email}:REGISTRATION`, TTL `300 detik`), password di-hash dan disimpan ke Redis `otp:reg:{email}` (`{ name, email, passwordHash }`, TTL `600 detik`). **Password mentah (*plaintext*) tidak pernah disimpan di Redis.**
@@ -162,15 +169,16 @@ sequenceDiagram
 
 1. Mengambil buffer pending dari `otp:reg:{email}`. Jika tidak ditemukan, melempar `400 Bad Request` (`OTP_EXPIRED_OR_NOT_FOUND`).
 2. Memverifikasi 6 digit OTP melalui `otpService.verifyOtp({ identifier: email, otp, purpose: REGISTRATION })` dengan perbandingan konstan `crypto.timingSafeEqual` terhadap hash SHA-256 (`otp + OTP_SECRET_SALT`).
-3. Menghapus buffer `otp:reg:{email}` (`clearPendingRegistration`) lalu menjalankan `createUserInTransaction(pending)`.
+3. Menjalankan `createUserInTransaction(pending)`. Buffer pending baru dihapus setelah transaksi akun berhasil; jika transaksi gagal, data pending tetap tersedia sampai TTL untuk pemulihan.
 4. **Registrasi Trusted Device Opsional**:
    - Jika klien mengirim `trustDevice: true`, sistem memanggil `trustedDeviceService.registerDevice(createdUser.id, { deviceId, deviceName, ipAddress, userAgent })`.
    - Pada **Klien Web** (`!isMobile`), `AuthController` menulis cookie `HttpOnly` `trusted_device` (`${deviceId}:${rawToken}`, TTL 30 hari) dan hanya mengembalikan `{ deviceId, deviceName }` di JSON (tanpa `rawToken`).
    - Pada **Klien Mobile** (`x-client-type: mobile` atau `body.clientType === 'mobile'`), `rawToken` dikembalikan di dalam JSON `data.trustedDevice` untuk disimpan di Secure Storage perangkat.
 5. Mencatat audit `REGISTER_VERIFIED` (`SUCCESS`) dan memancarkan event `user.registered` (didengarkan `NotificationListener`) & `user.created` `[Orphan — Belum Ada Listener]`.
+6. Membangun claims dan menerbitkan sesi untuk `b2c-storefront`. Respons web menulis 3 cookie `HttpOnly` dan meredaksi `accessToken`, `refreshToken`, serta `trustedDevice.rawToken`; klien mobile menerima pasangan token di body.
 
-> [!NOTE] Tidak Ada Auto-Login pada Endpoint Registrasi
-> Baik mode *Seamless* (`POST /api/v1/auth/register`) maupun mode *OTP* (`POST /api/v1/auth/verify-otp`) **tidak menerbitkan Access Token atau Refresh Token**. Pengguna diarahkan untuk memanggil `POST /api/v1/auth/login` atau alur login OTP setelah registrasi selesai.
+> [!NOTE] Auto-Login Sesudah Registrasi
+> Mode default menerbitkan sesi pada `POST /api/v1/auth/register`; mode OTP menerbitkan sesi setelah `POST /api/v1/auth/verify-otp`. Browser web menggunakan cookie `HttpOnly`, sedangkan access/refresh token hanya dikembalikan untuk klien mobile.
 
 ### 3.4 Contoh Request & Response (Mode OTP)
 
@@ -225,8 +233,7 @@ Response (`201 Created`, dibungkus oleh `ResponseInterceptor`):
 | `role` global `Customer` belum ter-seed di DB saat `createUserInTransaction` | `User` dan `Profile` tetap dibuat; pembuatan `UserRole` dilewati karena `if (customerRole)` bernilai falsy | `201 Created` / `200 OK` | `AuthClaimsService` tetap fallback ke `primaryRole = 'CUSTOMER'` dari kolom `user.role`, namun pastikan seed RBAC telah dijalankan |
 | Gangguan Redis saat `setPendingRegistration` | `AuthSessionStore` menangkap error dan hanya mencatat log error (tidak melempar exception) | `201 Created` lalu gagal saat `verify-otp` (`400 OTP_EXPIRED_OR_NOT_FOUND`) | Pengguna perlu mengulang registrasi setelah Redis pulih |
 
-> [!WARNING] Implementation Note: Urutan `clearPendingRegistration` Sebelum `createUserInTransaction`
-> Pada `verifyRegistrationOtp` (`src/modules/auth/service/register.service.ts` baris 253–254), `clearPendingRegistration(email)` dipanggil tepat **sebelum** `createUserInTransaction(pending)`. Jika transaksi PostgreSQL gagal karena gangguan koneksi sementara (bukan `P2002`), buffer `otp:reg:{email}` dan kunci OTP telah terhapus sehingga pengguna harus memulai ulang dari `POST /api/v1/auth/register`. Selain itu, event `auth.otp_requested` tidak digunakan pada alur ini; pengiriman email OTP dipanggil langsung ke `OtpService` → `NotificationService`.
+Pengiriman email OTP registrasi dilakukan langsung melalui `OtpService` → `NotificationService`, bukan melalui event `auth.otp_requested`. Buffer registrasi dibersihkan setelah transaksi pembuatan akun berhasil; kegagalan pembersihan dicatat dan buffer akan berakhir melalui TTL.
 
 ---
 
@@ -236,7 +243,7 @@ Response (`201 Created`, dibungkus oleh `ResponseInterceptor`):
    - Dua request paralel bisa sama-sama lolos pengecekan `prisma.user.findUnique()` sebelum salah satunya selesai `INSERT`.
    - **Mitigasi**: Kolom `users.email` memiliki *unique constraint* di PostgreSQL. Request kedua yang mencoba commit di dalam `createUserInTransaction` akan memicu kode error Prisma `P2002`, yang ditangkap oleh `isPrismaUniqueConstraintError(err)` dan dikonversi secara bersih menjadi `400 Bad Request` (`USER_ALREADY_EXISTS`) alih-alih `500 Internal Server Error`.
 2. **Verifikasi OTP Ganda Paralel**:
-   - Pada `OtpService.verifyOtp`, pembacaan `otp:data:{email}:REGISTRATION` dan penghapusannya (`redis.del`) dilakukan secara sekuensial (bukan `GETDEL`). Jika dua request `verify-otp` tiba pada milidetik yang sama, request pertama akan sukses membuat akun dan request kedua akan tertahan oleh unique constraint `P2002` di PostgreSQL (`400 USER_ALREADY_EXISTS`).
+   - `OtpService.verifyOtp` mengonsumsi OTP menggunakan skrip Lua atomik. Hanya satu request paralel yang dapat memverifikasi OTP; request berikutnya ditolak sebagai OTP tidak valid/kedaluwarsa sebelum membuat akun.
 3. **Resend OTP di Tengah Cooldown**:
    - `OtpService.resendOtp()` tidak menghapus `otp:data:*` sebelum pemeriksaan `cooldown` dan `hourly` selesai, sehingga klik ganda tombol "Kirim Ulang" tidak merusak OTP valid yang baru saja diterima pengguna.
 

@@ -71,13 +71,17 @@ flowchart TD
     CheckTenant -- "Cocok" --> Allow
     CheckTenant -- "Tidak Cocok" --> ReqFalse
 
-    Step2 -- "Tidak" --> Step3{"3. isSuperAdminRole (SUPER_ADMIN / ADMIN)?"}
+    Step2 -- "Tidak" --> Step2b{"2. isTenantSpecific && request shopId kosong?"}
+    Step2b -- "Ya" --> InferShop{"Pakai user.shopId terverifikasi atau tepat satu tenant?"}
+    InferShop -- "Tidak" --> ReqFalse
+    InferShop -- "Ya" --> CheckInferredShop["Cek tenant_permissions[shopId]"]
+    CheckInferredShop -- "Cocok" --> Allow
+    CheckInferredShop -- "Tidak Cocok" --> ReqFalse
+    Step2b -- "Bukan tenant-specific" --> Step3{"3. isSuperAdminRole (SUPER_ADMIN / ADMIN)?"}
     Step3 -- "Ya" --> Allow
     Step3 -- "Tidak" --> Step4{"4. Cek global_permissions: action ATAU {domain}:manage ATAU {domain}:manage_all?"}
     Step4 -- "Ya" --> Allow
-    Step4 -- "Tidak" --> Step5{"5. Fallback Any-Tenant: ada shop mana pun punya action ATAU {domain}:manage?"}
-    Step5 -- "Ya" --> Allow
-    Step5 -- "Tidak" --> ReqFalse
+    Step4 -- "Tidak" --> ReqFalse["Tidak ada izin pada cakupan yang sesuai"]
 
     ReqFalse --> AnyMore{"Masih ada requirement lain di @RequirePermissions?"}
     AnyMore -- "Ya" --> LoopReq
@@ -88,7 +92,7 @@ flowchart TD
 
 ## 3. Tahapan Eksekusi & Aturan Bisnis
 
-### 3.1 Urutan Evaluasi 5 Langkah `PermissionsGuard`
+### 3.1 Urutan Evaluasi `PermissionsGuard`
 
 1. **Langkah 1 — Strict Portal Segregation (Prioritas Tertinggi)**:
    - Jika `isTenantSpecific === true` **dan** `isPlatformAdminOrStaff(effectiveRole, user.global_permissions)` bernilai `true` → **langsung ditolak (`false`)**, **bahkan untuk `SUPER_ADMIN` dan `ADMIN`!**
@@ -104,7 +108,7 @@ flowchart TD
      - `${domain}:manage` (misal `'order:manage'`), atau
      - `'shop:manage'` (super-permission pemilik toko pada tenant tersebut).
    - Jika `shopId` ditemukan tetapi izin tidak cocok, guard **langsung `return false`** (tidak jatuh ke pengecekan toko lain!).
-   - **Perilaku saat `shopId` kosong (`permissions.guard.ts:80-90`)**: Jika rute bertanda `isTenantSpecific: true` dipanggil **tanpa** `shopId` di `params.shopId`, `body.shopId`, atau `headers['x-shop-id']`, guard **TIDAK fail-closed** — eksekusi jatuh langsung ke Langkah 3–5 (**Any-Tenant Fallback**).
+   - Jika `shopId` request tidak tersedia, guard hanya menggunakan `user.shopId` yang terdaftar pada klaim atau satu-satunya tenant. Jika tidak ada konteks toko yang aman atau user memiliki beberapa toko tanpa pilihan eksplisit, requirement ditolak.
 3. **Langkah 3 — Bypass `isSuperAdminRole`**:
    - Jika `effectiveRole` adalah `'SUPER_ADMIN'` atau `'ADMIN'` (pada endpoint non-tenant-specific) → langsung diizinkan (`true`).
 4. **Langkah 4 — Pengecekan Global Permissions**:
@@ -112,9 +116,7 @@ flowchart TD
      - `action` persis, atau
      - `${domain}:manage`, atau
      - `${domain}:manage_all`.
-5. **Langkah 5 — Fallback Any-Tenant (`permissions.guard.ts:108-110`)**:
-   - Jika belum cocok, guard memeriksa apakah **salah satu** toko pada `Object.values(tenant_permissions)` memiliki `action` persis atau `${domain}:manage` (catatan: `'shop:manage'` tidak dicek di langkah fallback ini).
-   - **P0 Security Gap yang Diketahui**: Karena Langkah 5 juga tereksekusi pada rute admin global (non-tenant), 2 nama permission yang overlap antara global dan tenant (`promotion:manage` dan `report:read`) membuat `Vendor Owner` / `Admin Toko` dapat lolos guard pada rute admin global seperti `/api/v1/admin/banners*`, `/api/v1/vouchers*`, dan `/api/v1/admin/reports/*`. Lihat pelacakan tech-debt P0 di [Kontrol Keamanan (`security-controls.md`)](../40-security/security-controls.md).
+5. **Default Deny**: Jika permission tidak cocok di cakupan yang benar, requirement ditolak. Permission tenant tidak dapat memberi akses ke endpoint global; endpoint platform-only sebaiknya menandai `isGlobalOnly: true`.
 
 ### 3.2 Semantik `OR` pada Multi-Permission
 
@@ -165,8 +167,8 @@ Karena `PermissionsGuard` bersifat **100% stateless** (membaca `global_permissio
 | `PermissionsGuard` dipasang tanpa `JwtAuthGuard` sehingga `request.user` kosong | Ditolak sebelum evaluasi permission | `403 FORBIDDEN` | Akses diblokir |
 | `SUPER_ADMIN` memanggil endpoint bertanda `isTenantSpecific: true` | Ditolak pada Langkah 1 (*Strict Portal Segregation*) | `403 INSUFFICIENT_PERMISSION` | Mencegah admin platform menyentuh rute khusus seller |
 | Staff Toko A mengirim `x-shop-id: shop-B` | `tenant_permissions['shop-B']` kosong → Langkah 2 mengembalikan `false` | `403 INSUFFICIENT_PERMISSION` | Akses lintas toko (IDOR) dicegah |
-| Endpoint `isTenantSpecific: true` dipanggil **tanpa** `shopId` di `params.shopId`/`body.shopId`/`headers['x-shop-id']` (termasuk jika dikirim via `query.shopId` atau `x-tenant-id`) | `extractShopId()` mengembalikan `undefined`, Langkah 2 dilewati (**tidak fail-closed**), jatuh ke Langkah 5 (*fallback any-tenant*) | Diizinkan jika user punya izin tsb di salah satu tokonya | Controller wajib menempatkan `:shopId` di path/body/header `x-shop-id` atau memvalidasi kepemilikan `shopId` secara eksplisit |
-| `Vendor Owner` / `Admin Toko` mengakses rute admin global berizin overlap (`promotion:manage`, `report:read`) seperti `/api/v1/admin/banners*`, `/api/v1/vouchers*`, `/api/v1/admin/reports/*` | Langkah 1–4 tidak cocok, namun **Langkah 5** mencocokkan `Object.values(tenant_permissions)` | **Lolos guard (`200`/`201`)** — **P0 Security Gap** | Dilacak di [security-controls.md](../40-security/security-controls.md); hindari nama izin overlap atau blokir Langkah 5 pada rute non-tenant |
+| Endpoint `isTenantSpecific: true` dipanggil tanpa `shopId` yang eksplisit | Guard menggunakan klaim `user.shopId` terdaftar atau satu-satunya tenant; jika tidak, menolak akses | `403 INSUFFICIENT_PERMISSION` untuk konteks ambigu/tidak tersedia | Controller sebaiknya tetap mengirim `shopId` melalui path, body, atau header `x-shop-id` |
+| Vendor mengakses route global dengan permission yang hanya ada di `tenant_permissions` | Requirement global hanya memeriksa `global_permissions`; tidak ada fallback antar-tenant | `403 INSUFFICIENT_PERMISSION` | Pisahkan requirement tenant dan global dengan `isTenantSpecific` / `isGlobalOnly` yang tepat |
 | Pembuatan peran kustom memakai nama reserved system role | Ditolak oleh `UserContractImpl.createTenantCustomRole()` | `409 CONFLICT` | Role tidak dibuat |
 | Mengubah izin peran `isSystem: true` lewat `RolesService` | Ditolak oleh `updateRolePermissions()` | `400 BAD_REQUEST` | Role sistem tetap utuh |
 | Mengirim nama permission tidak dikenal ke `RolesService.createRole` / `updateRolePermissions` | Ditolak sebelum transaksi DB | `400 BAD_REQUEST` | Tidak ada perubahan DB |

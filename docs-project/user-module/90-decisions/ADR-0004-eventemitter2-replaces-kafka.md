@@ -53,10 +53,10 @@ Domain events pada sub-sistem User & Auth (`user.registered`, `user.created`, `u
 
 - **Non-durable (tidak persisten di memori)**: Semua event yang sedang diproses oleh listener asinkron akan **hilang permanen** apabila pod/proses Node.js mengalami *crash*, OOM kill, atau *restart* saat deployment. Tidak ada *dead-letter queue (DLQ)* maupun mekanisme *automatic retry* bawaan.
 - **Single-instance only (tidak terdistribusi)**: Event yang dipancarkan oleh Replica A hanya diterima oleh listener di dalam Replica A, tidak dapat didistribusikan ke worker khusus di instance lain.
-- **Silent gap jika tidak ada listener**: Jika sebuah event dipancarkan tanpa ada subscriber yang terdaftar — seperti `user.status_updated` yang saat ini belum memiliki listener untuk memanggil `revokeAllSessions()` saat user disuspend — `EventEmitter2` tidak memunculkan error apa pun.
+- **Silent gap jika tidak ada listener**: Jika sebuah event dipancarkan tanpa ada subscriber yang terdaftar, `EventEmitter2` tidak memunculkan error. Event `user.status_updated` dan `user.deleted` kini ditangani `AuthLifecycleListener` melalui `emitAsync`; pencabutan sesi/trusted device selesai sebelum operasi service kembali, dan error diteruskan ke pemanggil.
 
 > [!WARNING] Implementation Note
-> Saat ini `user.status_updated` dipancarkan oleh `UserService` ketika status aktif pengguna diubah, tetapi belum ada listener yang secara otomatis mencabut sesi Redis (`AuthSessionStore.revokeAllUserSessions`) ketika akun disuspend. Lihat catatan teknis pada dokumentasi bisnis dan security controls.
+> `AuthLifecycleListener` mencabut sesi Redis (`AuthSessionStore.revokeAllUserSessions`) dan trusted device ketika akun dinonaktifkan atau dihapus. Karena event tetap in-process dan tidak durable, proses yang mati sebelum listener selesai dapat tetap memerlukan pemulihan operasional.
 
 ### Revisit Triggers (Pemicu Migrasi ke BullMQ / Redis Streams)
 

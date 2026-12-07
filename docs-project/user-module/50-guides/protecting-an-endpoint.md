@@ -132,7 +132,7 @@ Untuk seluruh endpoint operasional toko, **wajib** menyertakan `isTenantSpecific
 2. `request.body.shopId`
 3. Header `x-shop-id`
 
-> **Perhatian Penting untuk Junior Developer**: `extractShopId()` **TIDAK** membaca `request.query.shopId` maupun header `x-tenant-id`. Jika rute `isTenantSpecific: true` dipanggil **tanpa** `shopId` di 3 sumber di atas, `PermissionsGuard` (`permissions.guard.ts:80-90`) **TIDAK fail-closed** melainkan jatuh ke **Langkah 5 Any-Tenant Fallback** (`Object.values(tenantPermissions)`), yang meloloskan pengguna jika ia memiliki izin tersebut di *salah satu* tokonya. Oleh karena itu, selalu letakkan `:shopId` di path parameter atau validasi kepemilikan `shopId` secara eksplisit di controller/service!
+> **Perhatian Penting untuk Junior Developer**: `extractShopId()` membaca `request.params.shopId`, `request.body.shopId`, dan header `x-shop-id`, bukan `request.query.shopId` atau `x-tenant-id`. Tanpa nilai request, guard hanya menggunakan klaim `user.shopId` terverifikasi atau konteks satu toko yang tidak ambigu; bila tidak ada atau ambigu, akses ditolak. Selalu gunakan sumber konteks yang didukung atau validasi kepemilikan toko di controller/service.
 
 Gunakan `@CurrentActor()` (`ActorContext`) jika Anda juga membutuhkan metadata audit siap pakai (`userId`, `email`, `name`, `roleName`, `shopId`, `isOwner`, `ipAddress` anti-spoofing, `userAgent`, `traceId`).
 
@@ -178,9 +178,9 @@ export class ShopProductsController {
 }
 ```
 
-> [!WARNING] Strict Portal Segregation & P0 Caveat Langkah 5 `PermissionsGuard`
+> [!IMPORTANT] Strict Portal Segregation & Pemisahan Permission
 > 1. **Admin Platform Diblokir Total di Rute Tenant**: Pada rute dengan `isTenantSpecific: true`, `PermissionsGuard` memeriksa `isPlatformAdminOrStaff(effectiveRole, user.global_permissions)` **pada langkah pertama**. Akun Admin/Staf Platform — **termasuk `SUPER_ADMIN`** — akan selalu ditolak dengan `403 INSUFFICIENT_PERMISSION`. Jangan pernah membuat bypass untuk `SUPER_ADMIN` di rute Seller Center; buat rute terpisah di bawah `/admin/*` dengan Global Permission (misal `product:manage_all`).
-> 2. **Waspadai Permission Overlap pada Rute Global Admin (P0 Gap)**: Karena Langkah 5 (`permissions.guard.ts:108-110`) menelusuri `Object.values(tenantPermissions)` juga pada rute non-tenant, permission overlap (`promotion:manage`, `report:read`) saat ini memungkinkan `Vendor Owner` / `Admin Toko` lolos guard pada rute admin global (`/api/v1/admin/banners*`, `/api/v1/vouchers*`, `/api/v1/admin/reports/*`). Untuk rute admin global baru, **utamakan izin eksklusif platform berakhiran `_all`** (seperti `report:read_all`, `order:read_all`) dan pantau perbaikan P0 di [Kontrol Keamanan](../40-security/security-controls.md).
+> 2. **Rute global hanya memakai izin global**: Jangan mengandalkan `tenant_permissions` untuk requirement yang tidak ditandai `isTenantSpecific`. Untuk endpoint administratif yang hanya boleh diakses staf platform, tambahkan `isGlobalOnly: true` dan gunakan izin global (misalnya `report:read_all`, `order:read_all`).
 
 ## 5. Resep 5 — Anti-IDOR Ownership Check (Resource Milik Sendiri)
 

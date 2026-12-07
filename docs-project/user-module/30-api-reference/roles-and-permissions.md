@@ -36,7 +36,7 @@ Sebagai konteks penting saat menguji izin pada seluruh API Larisin, `Permissions
 2. **Evaluasi Tenant**: Jika `isTenantSpecific: true` dan `shopId` ditemukan (dari `params.shopId`, `body.shopId`, atau header `X-Shop-Id`), memeriksa `tenant_permissions[shopId]` terhadap exact match, `${domain}:manage`, atau `shop:manage`.
 3. **Bypass Super Admin**: Jika `isSuperAdminRole(primaryRole)` (`SUPER_ADMIN` atau `ADMIN`), akses **diizinkan** (untuk endpoint non-tenant-specific).
 4. **Evaluasi Global**: Memeriksa `global_permissions` terhadap exact match, `${domain}:manage`, atau `${domain}:manage_all`.
-5. **Fallback Any-Tenant**: Memeriksa apakah salah satu tenant pada `tenant_permissions` memiliki exact match atau `${domain}:manage`.
+5. **Default Deny**: Jika requirement tenant/global tidak cocok pada cakupan yang sesuai, akses ditolak; izin dari toko lain tidak menjadi fallback untuk requirement global.
 
 > [!WARNING] Implementation Note
 > `RolesService` (`src/modules/user/service/roles.service.ts`) saat ini melempar raw NestJS `BadRequestException` dan `NotFoundException` (belum bermigrasi ke `BadRequestAppException` / `NotFoundAppException`). Karena `GlobalExceptionFilter.resolveErrorCode()` memprioritaskan `payload.error` dari exception bawaan NestJS, respons error dari `RolesService` saat ini mengembalikan `error.code: "Bad Request"` (HTTP `400`) atau `error.code: "Not Found"` (HTTP `404`), bukan enum `ErrorCode.BAD_REQUEST` / `ErrorCode.ROLE_NOT_FOUND` / `ErrorCode.USER_NOT_FOUND`. Klien disarankan memeriksa `statusCode` dan `message` di samping `error.code` untuk endpoint RBAC ini.

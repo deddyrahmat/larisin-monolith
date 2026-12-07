@@ -4,7 +4,7 @@ module: user-module
 doc_type: api-reference
 status: active
 owner: Core Platform / User & Identity Engineering
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/user/contract/user.contract.ts
   - src/modules/user/contract/user-contract.impl.ts
@@ -165,7 +165,7 @@ export interface LockoutStatus {
 | 5 | `registerCustomer(dto: RegisterDto, meta?: ClientRequestMeta): Promise<RegisterResult>` | `RegisterService.register()` | Mendaftarkan akun pelanggan baru secara programatik dengan seluruh proteksi rate-limit dan transaksi atomik. |
 
 > [!NOTE] Status Pemakaian `AUTH_CONTRACT`
-> `AUTH_CONTRACT` sudah diekspor penuh oleh `AuthModule`, namun saat ini belum di-inject secara aktif oleh modul domain lain. Gunakan token ini bila Anda perlu menambahkan listener revokasi sesi pada event `user.status_updated` / `user.deleted` atau autentikasi gateway internal.
+> `AUTH_CONTRACT` diekspor oleh `AuthModule` untuk pemanggilan antar-modul. Revokasi akses lifecycle akun saat ini ditangani langsung oleh `AuthLifecycleListener`, bukan melalui `AUTH_CONTRACT`.
 
 ---
 
@@ -179,9 +179,29 @@ export interface LockoutStatus {
 | `user.staff_invited` | `UserContractImpl.assignUserRoleToTenant()` & `VendorStaffService` | Lihat skema di bawah (dua variasi payload) | `NotificationListener.handleStaffInvited` → kirim `USER_STAFF_INVITATION` (`EMAIL`) |
 | `user.created` `[Orphan — Belum Ada Listener]` | `RegisterService` & `UserService` (`create`, `createVerifiedUser`, `createStaff`) | `{ userId, email, name, timestamp }` *(plus `firstName`, `role` bila dari `RegisterService`)* | Belum ada listener aktif ([Katalog Notifikasi Lintas Modul](../../notification-module/20-business-flows/cross-module-notification-catalog.md)) |
 | `user.updated` `[Orphan — Belum Ada Listener]` | `UserService.update()` | `{ userId, email, name, timestamp }` | Belum ada listener aktif |
-| `user.deleted` `[Orphan — Belum Ada Listener]` | `UserService.remove()` | `{ userId, timestamp }` | Belum ada listener aktif *(lihat Implementation Note)* |
-| `user.status_updated` `[Orphan — Belum Ada Listener]` | `UserService.updateStatus()` | `{ userId, isActive, timestamp }` | Belum ada listener aktif *(lihat Implementation Note)* |
+| `user.deleted` | `UserService.remove()` | `{ userId, timestamp }` | `AuthLifecycleListener.handleUserDeleted` mencabut sesi dan trusted device, lalu memancarkan `auth.sessions_revoked` |
+| `user.status_updated` | `UserService.updateStatus()` | `{ userId, isActive, timestamp }` | `AuthLifecycleListener.handleUserStatusUpdated` mencabut akses saat `isActive === false`, lalu memancarkan `auth.sessions_revoked` |
+| `auth.sessions_revoked` | `AuthService` dan `AuthLifecycleListener` | `{ userId, reason, revokedApps, timestamp }` | `ChatGateway.handleAuthSessionsRevoked` mengirim `auth:session_revoked` ke room app terkait dan memutus socket setelah 100 ms |
 | `security.alert` | `SecurityAuditService.recordEvent()` *(saat `ACCOUNT_LOCKED_OUT`, `LOGIN_PASSWORD_LOCKED`, atau `status === 'BLOCKED'`)* | `{ type: 'ACCOUNT_SECURITY_ALERT', email, userId, action, reason, ipAddress, userAgent, timestamp }` | `NotificationListener.handleSecurityAlert` → kirim `USER_SECURITY_ALERT` (`EMAIL` + `IN_APP`, prioritas `CRITICAL`) |
+
+### Payload `auth.sessions_revoked`
+
+```ts
+export interface AuthSessionsRevokedEvent {
+  userId: string;
+  reason:
+    | 'VENDOR_LOGOUT'
+    | 'GLOBAL_LOGOUT'
+    | 'PASSWORD_CHANGED'
+    | 'PASSWORD_RESET'
+    | 'USER_DISABLED'
+    | 'USER_DELETED';
+  revokedApps: Array<'b2c-storefront' | 'b2b-portal'>;
+  timestamp: string;
+}
+```
+
+`ChatGateway` hanya mengirim event ke room `user:{userId}:app:{app}` yang tercantum pada `revokedApps`, kemudian memutus socket room tersebut. Operasi user nonaktif/hapus menunggu listener lifecycle (`emitAsync`) agar kegagalan pencabutan tidak disamarkan sebagai sukses.
 
 ### Skema Payload Terverifikasi
 

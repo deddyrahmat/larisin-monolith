@@ -4,7 +4,7 @@ module: user-module
 doc_type: api-reference
 status: active
 owner: Core Platform / User & Identity Engineering
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-07
 source_of_truth:
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/auth.service.ts
@@ -53,9 +53,9 @@ Dokumen ini mendokumentasikan secara lengkap seluruh **25 handler method** (**31
 | 15 | `POST` | `/api/v1/auth/forgot-password` | — | Publik | `200 OK` |
 | 16 | `POST` | `/api/v1/auth/reset-password/verify-otp` | `/api/v1/auth/forgot-password/verify-otp` | Publik | `200 OK` |
 | 17 | `POST` | `/api/v1/auth/reset-password/resend-otp` | `/api/v1/auth/forgot-password/resend-otp` | Publik | `200 OK` |
-| 18 | `GET` | `/api/v1/auth/reset-password/verify` | — | Publik | `200 OK` |
+| 18 | `POST` | `/api/v1/auth/reset-password/verify` | — | Publik | `200 OK` |
 | 19 | `POST` | `/api/v1/auth/reset-password` | — | Publik | `200 OK` |
-| 20 | `GET` | `/api/v1/auth/security-audit` | — | `JwtAuthGuard` | `200 OK` |
+| 20 | `GET` | `/api/v1/auth/security-audit?limit=20` | — | `JwtAuthGuard` | `200 OK` |
 | 21 | `GET` | `/api/v1/auth/trusted-devices` | — | `JwtAuthGuard` | `200 OK` |
 | 22 | `DELETE` | `/api/v1/auth/trusted-devices/:deviceId` | — | `JwtAuthGuard` | `200 OK` |
 | 23 | `DELETE` | `/api/v1/auth/trusted-devices` | — | `JwtAuthGuard` | `200 OK` |
@@ -74,7 +74,7 @@ Dokumen ini mendokumentasikan secara lengkap seluruh **25 handler method** (**31
 
 Mendaftarkan akun baru dengan peran bawaan `CUSTOMER`. Mendukung dua mode berdasarkan variabel lingkungan `ENABLE_REGISTRATION_OTP`:
 
-- **Default (`ENABLE_REGISTRATION_OTP !== 'true'`)**: *Seamless 1-Click Registration* — akun langsung dibuat di PostgreSQL dalam transaksi atomik bersama profil kosong dan role `Customer`, lalu memancarkan event `user.registered` (didengarkan `NotificationListener`) dan `user.created` `[Orphan — Belum Ada Listener]`.
+- **Default (`ENABLE_REGISTRATION_OTP !== 'true'`)**: *Seamless 1-Click Registration* — akun dibuat bersama profil dan role `Customer`, token sesi diterbitkan; untuk web backend menetapkan cookie sesi HttpOnly dan mengembalikan `autoLoggedIn: true` beserta profil pengguna. Raw access/refresh token tidak disertakan pada respons web.
 - **Mode OTP (`ENABLE_REGISTRATION_OTP === 'true'`)**: menyimpan data pending di Redis (`otp:reg:{email}`, TTL 600 detik) dan mengirim OTP 6 digit (`OtpPurpose.REGISTRATION`, TTL 300 detik).
 
 **Metadata Endpoint:**
@@ -90,6 +90,8 @@ Mendaftarkan akun baru dengan peran bawaan `CUSTOMER`. Mendukung dua mode berdas
 | `email` | `string` | Ya | Format email valid (`@IsEmail`), maksimal 255 karakter, dinormalisasi ke lowercase & trimmed (`normalizeEmail`). |
 | `name` | `string` | Ya | String, otomatis `.trim()`, panjang 2–100 karakter. |
 | `password` | `string` | Ya | Panjang 8–72 karakter dan maksimal 72 byte UTF-8 (batas bcrypt), wajib mengandung huruf besar, huruf kecil, serta angka atau simbol. |
+| `trustDevice` | `boolean` | Tidak | Mendaftarkan perangkat sebagai trusted device setelah registrasi berhasil. |
+| `deviceName` | `string` | Tidak | Nama perangkat opsional, maksimal 100 karakter. |
 
 **Contoh cURL:**
 
@@ -104,21 +106,25 @@ curl -X POST http://localhost:8010/api/v1/auth/register \
   }'
 ```
 
-**Respons Sukses `201 Created` (Mode Default / Seamless):**
+**Respons Sukses `201 Created` (Mode Default / Seamless — set 3 cookie HttpOnly untuk Web; access/refresh token hanya untuk Mobile):**
 
 ```json
 {
   "success": true,
   "statusCode": 201,
-  "message": "Registrasi berhasil. Silakan login untuk melanjutkan.",
+  "message": "Pendaftaran berhasil. Selamat datang di Larisin.",
   "data": {
     "requiresOtp": false,
+    "autoLoggedIn": true,
     "user": {
       "id": "usr_clx9reg0001",
       "email": "budi.santoso@example.com",
       "name": "Budi Santoso",
       "role": "CUSTOMER",
-      "primaryRole": "CUSTOMER"
+      "primaryRole": "CUSTOMER",
+      "avatarUrl": null,
+      "global_permissions": [],
+      "tenant_permissions": {}
     }
   },
   "error": null,
@@ -173,6 +179,7 @@ Menyelesaikan pendaftaran pada mode `ENABLE_REGISTRATION_OTP=true` dengan memver
 **Metadata Endpoint:**
 
 - **Autentikasi**: Publik
+- **Konteks aplikasi**: Hanya `b2c-storefront`; endpoint menolak request dari `b2b-portal`.
 - **Guards**: Global `ApiRateLimitGuard` (`auth_sensitive`: 25 req/60 dtk)
 - **Rate Limit Domain**: Maksimal 5 kali salah OTP → lockout 15 menit (`otp:lockout:{email}`)
 
@@ -201,20 +208,24 @@ curl -X POST http://localhost:8010/api/v1/auth/verify-otp \
   }'
 ```
 
-**Respons Sukses `200 OK` (Web — menulis cookie `trusted_device` bila `trustDevice: true`, menyembunyikan `rawToken`):**
+**Respons Sukses `200 OK` (Web — menulis 3 cookie sesi dan cookie `trusted_device` bila diminta; token sesi dan `trustedDevice.rawToken` tidak dikirim di body):**
 
 ```json
 {
   "success": true,
   "statusCode": 200,
-  "message": "Registrasi berhasil. Silakan login.",
+  "message": "Pendaftaran berhasil. Selamat datang di Larisin.",
   "data": {
+    "requiresOtp": false,
+    "autoLoggedIn": true,
     "user": {
       "id": "usr_clx9reg0001",
       "email": "budi.santoso@example.com",
       "name": "Budi Santoso",
       "role": "CUSTOMER",
-      "primaryRole": "CUSTOMER"
+      "primaryRole": "CUSTOMER",
+      "global_permissions": [],
+      "tenant_permissions": {}
     },
     "trustedDevice": {
       "deviceId": "dev-9f2a10c4-41d2-4d71-8c34-b0827f60d2e1",
@@ -237,15 +248,22 @@ curl -X POST http://localhost:8010/api/v1/auth/verify-otp \
 {
   "success": true,
   "statusCode": 200,
-  "message": "Registrasi berhasil. Silakan login.",
+  "message": "Pendaftaran berhasil. Selamat datang di Larisin.",
   "data": {
+    "requiresOtp": false,
+    "autoLoggedIn": true,
     "user": {
       "id": "usr_clx9reg0001",
       "email": "budi.santoso@example.com",
       "name": "Budi Santoso",
       "role": "CUSTOMER",
-      "primaryRole": "CUSTOMER"
+      "primaryRole": "CUSTOMER",
+      "global_permissions": [],
+      "tenant_permissions": {}
     },
+    "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "refreshToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "expiresIn": 900,
     "trustedDevice": {
       "deviceId": "dev-9f2a10c4-41d2-4d71-8c34-b0827f60d2e1",
       "rawToken": "8f3c9d1a0b2e4f6a8c0d2e4f6a8b0c2d4e6f8a0b2c4d6e8f0a2b4c6d8e0f2a4b",
@@ -376,7 +394,7 @@ curl -X POST http://localhost:8010/api/v1/auth/login \
   }'
 ```
 
-**Respons Sukses `200 OK` (Web — menulis 3 `HttpOnly` cookie: `lrs_b2c_at`, `lrs_b2c_rt`, `lrs_b2c_sid`):**
+**Respons Sukses `200 OK` (Web — menulis 3 `HttpOnly` cookie: `lrs_b2c_at`, `lrs_b2c_rt`, `lrs_b2c_sid`; `accessToken`, `refreshToken`, dan `trustedDevice.rawToken` diredaksi dari JSON):**
 
 ```json
 {
@@ -483,7 +501,7 @@ curl -X POST http://localhost:8010/api/v1/auth/login \
 
 **Rute Alias Legacy**: `POST /api/v1/auth/request-login-otp`
 
-Meminta OTP 6 digit untuk login tanpa kata sandi (*Passwordless Login*). Ditolak bila `ENFORCE_PRIVILEGED_2FA=true` dan pengguna termasuk peran istimewa (`VENDOR_OWNER`, `VENDOR_STAFF`, `SUPER_ADMIN`, `ADMIN`).
+Meminta OTP 6 digit untuk login tanpa kata sandi (*Passwordless Login*). Ditolak bila `ENFORCE_PRIVILEGED_2FA=true` dan `isPrivilegedAccount()` bernilai true (Platform Admin/Staf atau seluruh Vendor Owner/Staff, termasuk role tenant custom).
 
 **Metadata Endpoint:**
 
@@ -547,7 +565,7 @@ curl -X POST http://localhost:8010/api/v1/auth/login-otp/request \
 
 **Rute Alias Legacy**: `POST /api/v1/auth/verify-login-otp`
 
-Memverifikasi OTP 6 digit (`OtpPurpose.LOGIN_2FA`) — digunakan baik untuk alur *Passwordless Login* maupun tahap kedua *Privileged 2FA* — lalu menerbitkan sesi baru (3-Cookie untuk Web atau Token JSON untuk Mobile).
+Memverifikasi OTP 6 digit (`OtpPurpose.LOGIN_2FA`) — digunakan untuk *Passwordless Login* dan tahap kedua *Privileged 2FA* — lalu menerbitkan sesi baru (3-Cookie untuk Web atau Token JSON untuk Mobile). Untuk akun privileged saat enforcement aktif, endpoint mewajibkan `preAuth.passwordVerified === true` dan `preAuth.userId === user.id`; syarat yang sama berlaku pada kirim ulang OTP.
 
 **Metadata Endpoint:**
 
@@ -580,7 +598,7 @@ curl -X POST http://localhost:8010/api/v1/auth/login-otp/verify \
   }'
 ```
 
-**Respons Sukses `200 OK` (Web — menulis 3 cookie `lrs_b2b_*` + `trusted_device` bila `trustDevice: true`):**
+**Respons Sukses `200 OK` (Web — menulis 3 cookie sesi `lrs_b2b_*` dan cookie `trusted_device` bila `trustDevice: true`; token mentah trusted device diredaksi dari JSON):**
 
 ```json
 {
@@ -977,7 +995,7 @@ Body divalidasi oleh `LogoutDto`: `scope` hanya boleh `'current'` atau `'all'`, 
 
 Untuk `scope: 'all'`, backend memerlukan Access Token terautentikasi (termasuk `sid` valid) atau Refresh Token terverifikasi yang sesi Redis-nya masih aktif. Tanpa bukti tersebut, backend mengembalikan `401 UNAUTHORIZED` dan tidak membalas sukses palsu. Identitas refresh token yang berbeda dari Access Token diabaikan sehingga `jti` milik pengguna lain tidak digunakan. Logout semua mencabut seluruh sesi dan trusted-device record, lalu menghapus cookie B2C, B2B, dan `trusted_device`.
 
-Handoff B2C ke Seller Center mengikat sesi B2C aktif dan sesi B2B hasil exchange pada `sessionGroupId` yang disimpan di Redis. Group binding diwariskan pada setiap refresh-token rotation. Logout `current` di B2C atau B2B mencabut grup perangkat/browser tersebut, tetapi tidak mencabut sesi pada perangkat lain. Respons `current` melaporkan `revokedSession` dan jumlah sesi yang benar-benar dicabut melalui `revokedLinkedSessions`.
+Handoff B2C ke Seller Center mengikat sesi B2C aktif dan sesi B2B hasil exchange pada `sessionGroupId` yang disimpan di Redis. Group binding diwariskan pada setiap refresh-token rotation. Logout `current` mencabut sesi yang ditargetkan dan linked sessions; saat Vendor melakukan logout dari web B2B, sesi web B2C pengguna ikut dicabut, sementara sesi mobile tidak ikut dalam revocation tersebut. Respons `current` melaporkan `revokedSession`, `revokedLinkedSessions`, dan `revokedB2cSessions`. Klien web yang terdampak menerima event `auth:session_revoked`.
 
 **Contoh cURL:**
 
@@ -1021,7 +1039,8 @@ curl -X POST http://localhost:8010/api/v1/auth/logout \
   "data": {
     "scope": "current",
     "revokedSession": true,
-    "revokedLinkedSessions": 1
+    "revokedLinkedSessions": 1,
+    "revokedB2cSessions": 0
   },
   "error": null,
   "meta": {
@@ -1053,14 +1072,13 @@ Mengirim kode OTP 6 digit ke email akun yang sedang login untuk otorisasi tindak
 **Metadata Endpoint:**
 
 - **Autentikasi**: Wajib (`JwtAuthGuard`)
-- **Guards**: `JwtAuthGuard`, Global `ApiRateLimitGuard` (`mutation`: 90 req/60 dtk)
+- **Guards**: `JwtAuthGuard`, Global `ApiRateLimitGuard` (`auth_sensitive`: 25 req/60 dtk)
 - **Rate Limit Domain**: Cooldown 60 detik, maksimal 5 OTP/jam per email
 
 **Validasi Request Body (`RequestStepUpOtpDto`, Opsional):**
 
 | Field | Tipe | Wajib | Aturan Validasi |
 | :--- | :--- | :--- | :--- |
-| `purpose` | `string` | Tidak | Jika bernilai `'PASSWORD_RESET'` memakai `OtpPurpose.PASSWORD_RESET`; selain itu default `OtpPurpose.CRITICAL_OPERATION`. |
 | `channel` | `'EMAIL' \| 'WHATSAPP'` | Tidak | Opsional (`@IsIn(['EMAIL', 'WHATSAPP'])`). |
 
 **Contoh cURL:**
@@ -1070,7 +1088,7 @@ curl -X POST http://localhost:8010/api/v1/auth/step-up/request-otp \
   -H "Content-Type: application/json" \
   -H "X-Client-App: b2c-storefront" \
   -b cookies.txt \
-  -d '{ "purpose": "CRITICAL_OPERATION", "channel": "EMAIL" }'
+  -d '{ "channel": "EMAIL" }'
 ```
 
 **Respons Sukses `200 OK`:**
@@ -1116,7 +1134,7 @@ Mengubah kata sandi akun yang sedang login dengan **mewajibkan** verifikasi kata
 **Metadata Endpoint:**
 
 - **Autentikasi**: Wajib (`JwtAuthGuard`)
-- **Guards**: `JwtAuthGuard`, Global `ApiRateLimitGuard` (`mutation`: 90 req/60 dtk)
+- **Guards**: `JwtAuthGuard`, Global `ApiRateLimitGuard` (`auth_sensitive`: 25 req/60 dtk)
 
 **Validasi Request Body (`ChangePasswordDto`):**
 
@@ -1124,7 +1142,7 @@ Mengubah kata sandi akun yang sedang login dengan **mewajibkan** verifikasi kata
 | :--- | :--- | :--- | :--- |
 | `currentPassword` | `string` | Salah satu (`currentPassword` / `oldPassword`) | Kata sandi saat ini. |
 | `oldPassword` | `string` | Salah satu (`currentPassword` / `oldPassword`) | Alias legacy untuk `currentPassword`. |
-| `newPassword` | `string` | Ya | Minimal 8 karakter, wajib kombinasi huruf besar, huruf kecil, serta angka atau simbol. |
+| `newPassword` | `string` | Ya | 8–72 karakter dan maksimal 72 byte UTF-8, wajib kombinasi huruf besar, huruf kecil, serta angka atau simbol; tidak boleh sama dengan password saat ini. |
 | `otp` | `string` | Wajib di `/change-password` (`otp` / `otpCode`) | Tepat 6 digit angka (`/^[0-9]{6}$/`). |
 | `otpCode` | `string` | Alias untuk `otp` | Tepat 6 digit angka (`/^[0-9]{6}$/`). |
 
@@ -1148,8 +1166,13 @@ curl -X POST http://localhost:8010/api/v1/auth/change-password \
 {
   "success": true,
   "statusCode": 200,
-  "message": "Kata sandi akun Anda berhasil diperbarui.",
-  "data": null,
+  "message": "Kata sandi akun Anda berhasil diperbarui. Seluruh sesi aktif telah diakhiri demi keamanan.",
+  "data": {
+    "passwordUpdated": true,
+    "sessionsRevoked": true,
+    "trustedDevicesRevoked": true,
+    "mode": "STEP_UP_OTP"
+  },
   "error": null,
   "meta": {
     "timestamp": "2026-11-23T10:46:00.000Z",
@@ -1165,24 +1188,24 @@ curl -X POST http://localhost:8010/api/v1/auth/change-password \
 | HTTP Status | `error.code` | Kondisi |
 | :--- | :--- | :--- |
 | `400` | `BAD_REQUEST` | `currentPassword`/`oldPassword` kosong, atau `newPassword` tidak memenuhi kompleksitas keamanan. |
-| `400` | `UNAUTHORIZED` | Kata sandi saat ini tidak cocok (dilempar lewat `BadRequestAppException(..., ErrorCode.UNAUTHORIZED)`). |
+| `400` | `BAD_REQUEST` | `currentPassword`/`oldPassword` tidak cocok pada percobaan 1–4; `details.remainingAttempts` menunjukkan sisa percobaan dan respons ini tidak memicu refresh JWT. |
+| `403` | `ACCOUNT_LOCKED_OUT` | Password lama gagal 5 kali dalam 15 menit. |
 | `400` | `STEP_UP_OTP_REQUIRED` | Field `otp` dan `otpCode` tidak dikirim pada `/change-password`. |
 | `400` | `OTP_INVALID_CODE` / `OTP_EXPIRED_OR_NOT_FOUND` | Kode Step-Up OTP salah atau kedaluwarsa. |
 | `401` | `UNAUTHORIZED` | Sesi tidak valid atau pengguna nonaktif. |
 
 ---
 
-### 4.3 Ubah Kata Sandi Legacy Non-OTP (`POST /api/v1/auth/password`)
+### 4.3 Ubah Kata Sandi Direct Hardened (`POST /api/v1/auth/password`)
 
-Endpoint kompatibilitas legacy untuk mengubah kata sandi tanpa mewajibkan Step-Up OTP (`requireStepUpOtp = false`). Bila klien tetap menyertakan `otp` atau `otpCode`, backend tetap memverifikasinya. Sama seperti `/change-password`, endpoint ini tetap mencabut seluruh sesi aktif di Redis setelah kata sandi diperbarui.
+Endpoint direct berfriksi rendah dengan kontrol risiko; ini bukan bypass autentikasi. Password lama selalu wajib. Tanpa OTP, hanya akun non-privileged yang dapat melanjutkan dengan sesi maksimal `PASSWORD_DIRECT_MAX_SESSION_AGE_SEC` (default 900 detik) atau trusted device valid. Akun privileged tetap memerlukan OTP `CRITICAL_OPERATION`; bila OTP diberikan, endpoint beroperasi dalam mode `STEP_UP_OTP`.
 
-> [!WARNING] Implementation Note
-> Gunakan `POST /api/v1/auth/change-password` untuk seluruh integrasi UI baru agar terlindungi Step-Up 2FA. Endpoint `POST /api/v1/auth/password` dipertahankan sementara demi kompatibilitas klien lama.
+Kedua endpoint menolak password baru yang sama dengan password saat ini. Keduanya mencabut semua sesi dan trusted device, menghapus cookie B2C/B2B/`trusted_device`, mengirim `auth.sessions_revoked`, dan mencatat `PASSWORD_CHANGED`. Mode direct juga mengirim `security.alert`.
 
 **Metadata Endpoint:**
 
 - **Autentikasi**: Wajib (`JwtAuthGuard`)
-- **Guards**: `JwtAuthGuard`, Global `ApiRateLimitGuard` (`mutation`: 90 req/60 dtk)
+- **Guards**: `JwtAuthGuard`, Global `ApiRateLimitGuard` (`auth_sensitive`: 25 req/60 dtk)
 
 **Validasi Request Body (`ChangePasswordDto`):**
 
@@ -1207,8 +1230,13 @@ curl -X POST http://localhost:8010/api/v1/auth/password \
 {
   "success": true,
   "statusCode": 200,
-  "message": "Kata sandi akun Anda berhasil diperbarui.",
-  "data": null,
+  "message": "Kata sandi akun Anda berhasil diperbarui. Seluruh sesi aktif telah diakhiri demi keamanan.",
+  "data": {
+    "passwordUpdated": true,
+    "sessionsRevoked": true,
+    "trustedDevicesRevoked": true,
+    "mode": "DIRECT_PASSWORD"
+  },
   "error": null,
   "meta": {
     "timestamp": "2026-11-23T10:47:00.000Z",
@@ -1219,13 +1247,18 @@ curl -X POST http://localhost:8010/api/v1/auth/password \
 }
 ```
 
-**Kemungkinan Error:** Sama seperti `POST /api/v1/auth/change-password`, kecuali tidak akan mengembalikan `STEP_UP_OTP_REQUIRED`.
+**Kemungkinan Error:** Mencakup error pada `/auth/change-password` serta `400 STEP_UP_OTP_REQUIRED` bila akun privileged tidak mengirim OTP atau customer tidak memiliki sesi segar / trusted device valid.
+
+| Varian | Keuntungan | Kekurangan | Use-case ideal |
+|---|---|---|---|
+| `/auth/change-password` (OTP wajib) | Assurance tinggi untuk semua akun | Memerlukan akses OTP | Akun privileged atau perubahan berisiko tinggi |
+| `/auth/password` (direct hardened) | Friksi rendah untuk customer non-privileged dengan sesi segar/perangkat tepercaya | Tetap membutuhkan password lama dan kontrol lockout | Penggantian rutin customer pada sesi yang baru diverifikasi |
 
 ---
 
 ## 5. Pemulihan Kata Sandi (Forgot & Reset Password)
 
-Alur 3 langkah terverifikasi: `POST /forgot-password` → `POST /reset-password/verify-otp` (mendapat `resetToken` berlaku 10 menit, opsional dicek via `GET /reset-password/verify`) → `POST /reset-password`.
+Alur 3 langkah terverifikasi: `POST /forgot-password` → `POST /reset-password/verify-otp` (mendapat `resetToken` berlaku 10 menit, opsional dicek via `POST /reset-password/verify` dengan body) → `POST /reset-password`.
 
 ### 5.1 Permintaan Lupa Kata Sandi (`POST /api/v1/auth/forgot-password`)
 
@@ -1258,7 +1291,7 @@ curl -X POST http://localhost:8010/api/v1/auth/forgot-password \
 {
   "success": true,
   "statusCode": 200,
-  "message": "Kode OTP verifikasi reset kata sandi telah dikirim ke email budi.santoso@example.com. Berlaku selama 5 menit.",
+  "message": "Jika alamat email Anda terdaftar dan aktif, kode OTP verifikasi 6 digit telah dikirimkan ke email Anda. Berlaku selama 5 menit.",
   "data": {
     "email": "budi.santoso@example.com",
     "requiresOtp": true
@@ -1300,7 +1333,7 @@ Memverifikasi OTP 6 digit `PASSWORD_RESET` dan menerbitkan token kriptografis be
 | Field | Tipe | Wajib | Aturan Validasi |
 | :--- | :--- | :--- | :--- |
 | `email` | `string` | Ya | Format email valid (`@IsEmail`). |
-| `otp` | `string` | Ya | String tepat 6 karakter (`@Length(6, 6)`). |
+| `otp` | `string` | Ya | Tepat 6 digit numerik (`@Length(6, 6)` dan `/^[0-9]{6}$/`). |
 
 **Contoh cURL:**
 
@@ -1341,8 +1374,7 @@ curl -X POST http://localhost:8010/api/v1/auth/reset-password/verify-otp \
 
 | HTTP Status | `error.code` | Kondisi |
 | :--- | :--- | :--- |
-| `400` | `USER_NOT_FOUND` | Pengguna tidak ditemukan atau akun nonaktif. |
-| `400` | `OTP_EXPIRED_OR_NOT_FOUND` | OTP sudah kedaluwarsa. |
+| `400` | `OTP_EXPIRED_OR_NOT_FOUND` | OTP tidak valid/kedaluwarsa atau email tidak terkait akun aktif (respons anti-enumeration). |
 | `400` | `OTP_INVALID_CODE` | Kode OTP tidak sesuai (`details: { remainingAttempts }`). |
 | `400` | `OTP_MAX_ATTEMPTS_EXCEEDED` | Salah 5x → terkunci 15 menit. |
 | `403` | `OTP_LOCKED` | Identitas sedang terkunci OTP. |
@@ -1381,7 +1413,7 @@ curl -X POST http://localhost:8010/api/v1/auth/reset-password/resend-otp \
 {
   "success": true,
   "statusCode": 200,
-  "message": "Kode OTP baru telah dikirim ke email budi.santoso@example.com. Berlaku selama 5 menit.",
+  "message": "Jika alamat email Anda terdaftar dan aktif, kode OTP verifikasi 6 digit telah dikirimkan ke email Anda. Berlaku selama 5 menit.",
   "data": {
     "email": "budi.santoso@example.com"
   },
@@ -1399,7 +1431,7 @@ curl -X POST http://localhost:8010/api/v1/auth/reset-password/resend-otp \
 
 ---
 
-### 5.4 Validasi Sesi Reset Token (`GET /api/v1/auth/reset-password/verify`)
+### 5.4 Validasi Sesi Reset Token (`POST /api/v1/auth/reset-password/verify`)
 
 Memeriksa apakah `resetToken` di URL/state frontend masih aktif di Redis (sebelum menampilkan form kata sandi baru).
 
@@ -1408,16 +1440,18 @@ Memeriksa apakah `resetToken` di URL/state frontend masih aktif di Redis (sebelu
 - **Autentikasi**: Publik
 - **Guards**: Global `ApiRateLimitGuard` (`auth_sensitive`: 25 req/60 dtk)
 
-**Query Parameters:**
+**Request Body:**
 
-| Parameter | Tipe | Wajib | Keterangan |
+| Field | Tipe | Wajib | Keterangan |
 | :--- | :--- | :--- | :--- |
-| `token` | `string` | Ya | Nilai `resetToken` (64 karakter hex) dari `POST /reset-password/verify-otp`. |
+| `token` | `string` | Ya | Nilai `resetToken` (64 karakter hex) dari `POST /reset-password/verify-otp`. Dikirim melalui POST body agar tidak tercatat pada URL/log akses. |
 
 **Contoh cURL:**
 
 ```bash
-curl -X GET "http://localhost:8010/api/v1/auth/reset-password/verify?token=c4f8a2e9b1d3407fa9c28b5e6d1a3f7c9b0e2d4a6f8c1e3b5d7a9c1e3f5b7d9a"
+curl -X POST http://localhost:8010/api/v1/auth/reset-password/verify \
+  -H "Content-Type: application/json" \
+  -d '{"token":"c4f8a2e9b1d3407fa9c28b5e6d1a3f7c9b0e2d4a6f8c1e3b5d7a9c1e3f5b7d9a"}'
 ```
 
 **Respons Sukses `200 OK`:**
@@ -1434,7 +1468,7 @@ curl -X GET "http://localhost:8010/api/v1/auth/reset-password/verify?token=c4f8a
   "error": null,
   "meta": {
     "timestamp": "2026-11-23T10:53:00.000Z",
-    "path": "/api/v1/auth/reset-password/verify?token=c4f8...",
+    "path": "/api/v1/auth/reset-password/verify",
     "requestId": "req-fp-chk",
     "durationMs": 8
   }
@@ -1445,13 +1479,13 @@ curl -X GET "http://localhost:8010/api/v1/auth/reset-password/verify?token=c4f8a
 
 | HTTP Status | `error.code` | Kondisi |
 | :--- | :--- | :--- |
-| `400` | `BAD_REQUEST` | Query `token` kosong, tidak valid, atau sesi reset (10 menit) telah kedaluwarsa. |
+| `400` | `BAD_REQUEST` | Body `token` kosong/tidak valid, atau sesi reset (10 menit) telah kedaluwarsa. |
 
 ---
 
 ### 5.5 Eksekusi Reset Kata Sandi (`POST /api/v1/auth/reset-password`)
 
-Mengganti kata sandi secara atomik di PostgreSQL, menghapus `resetToken` (*one-time use*), membersihkan `preAuth`, mencabut **seluruh sesi Refresh Token aktif** di semua perangkat (`revokeAllSessions`), dan mencatat audit log `PASSWORD_RESET_SUCCESS`.
+Mengganti kata sandi di PostgreSQL, mengonsumsi `resetToken` satu kali (request paralel yang kalah ditolak), membersihkan `preAuth`, mencabut seluruh sesi dan trusted device, memancarkan `auth.sessions_revoked`, dan mencatat audit log `PASSWORD_RESET_SUCCESS`.
 
 **Metadata Endpoint:**
 
@@ -1484,7 +1518,10 @@ curl -X POST http://localhost:8010/api/v1/auth/reset-password \
   "success": true,
   "statusCode": 200,
   "message": "Kata sandi berhasil diperbarui. Silakan masuk menggunakan kata sandi baru Anda.",
-  "data": null,
+  "data": {
+    "passwordUpdated": true,
+    "sessionsRevoked": true
+  },
   "error": null,
   "meta": {
     "timestamp": "2026-11-23T10:54:00.000Z",
@@ -1508,9 +1545,9 @@ Token reset dikonsumsi secara atomik satu kali setelah validasi payload dan sesi
 
 ## 6. Pusat Keamanan: Security Audit & Trusted Devices
 
-### 6.1 Riwayat Aktivitas Keamanan (`GET /api/v1/auth/security-audit`)
+### 6.1 Riwayat Aktivitas Keamanan (`GET /api/v1/auth/security-audit?limit=20`)
 
-Mengambil maksimal **20 aktivitas keamanan terbaru** milik pengguna dari ring buffer Redis (`audit:user:{userId}`, fallback `audit:auth:{email}`, kapasitas 50 item, TTL 30 hari).
+Mengambil hingga **50 aktivitas keamanan terbaru** milik pengguna dari ring buffer Redis (`audit:user:{userId}`, fallback `audit:auth:{email}`, kapasitas 50 item, TTL 30 hari). Parameter `limit` opsional bernilai integer 1–50 dan default-nya 20.
 
 **Metadata Endpoint:**
 
@@ -1520,7 +1557,7 @@ Mengambil maksimal **20 aktivitas keamanan terbaru** milik pengguna dari ring bu
 **Contoh cURL:**
 
 ```bash
-curl -X GET http://localhost:8010/api/v1/auth/security-audit \
+curl -X GET 'http://localhost:8010/api/v1/auth/security-audit?limit=20' \
   -H "X-Client-App: b2c-storefront" \
   -b cookies.txt
 ```
@@ -1564,9 +1601,9 @@ curl -X GET http://localhost:8010/api/v1/auth/security-audit \
 }
 ```
 
-Nilai `action` yang mungkin muncul (`SecurityAuditAction`): `REGISTER_INITIATED`, `REGISTER_VERIFIED`, `OTP_REQUESTED`, `OTP_RESENT`, `OTP_VERIFY_SUCCESS`, `OTP_VERIFY_FAILED`, `ACCOUNT_LOCKED_OUT`, `LOGIN_PASSWORD_SUCCESS`, `LOGIN_PASSWORD_FAILED`, `LOGIN_PASSWORD_LOCKED`, `LOGIN_OTP_SUCCESS`, `TRUSTED_DEVICE_USED`, `TRUSTED_DEVICE_REGISTERED`, `TRUSTED_DEVICE_REVOKED`, `PASSWORD_RESET_REQUESTED`, `PASSWORD_RESET_SUCCESS`, `PASSWORD_CHANGED`, `LOGOUT`.
+Nilai `action` yang mungkin muncul (`SecurityAuditAction`): `REGISTER_INITIATED`, `REGISTER_VERIFIED`, `OTP_REQUESTED`, `OTP_RESENT`, `OTP_VERIFY_SUCCESS`, `OTP_VERIFY_FAILED`, `ACCOUNT_LOCKED_OUT`, `LOGIN_PASSWORD_SUCCESS`, `LOGIN_PASSWORD_FAILED`, `LOGIN_PASSWORD_LOCKED`, `LOGIN_OTP_SUCCESS`, `TRUSTED_DEVICE_USED`, `TRUSTED_DEVICE_REGISTERED`, `TRUSTED_DEVICE_REVOKED`, `PASSWORD_RESET_REQUESTED`, `PASSWORD_RESET_SUCCESS`, `PASSWORD_CHANGED`, `LOGOUT`, `SSO_HANDOFF_INITIATED`, `SSO_EXCHANGE_SUCCESS`, `SSO_EXCHANGE_FAILED`, `OTP_LOCKED_OUT`, `VENDOR_CROSS_APP_LOGOUT`. Respons diurutkan terbaru terlebih dahulu; nilai di luar rentang 1–50 menghasilkan `400 BAD_REQUEST`.
 
-**Kemungkinan Error:** `401 UNAUTHORIZED`, `401 INVALID_TOKEN`, `401 SESSION_AUDIENCE_MISMATCH`.
+**Kemungkinan Error:** `400 BAD_REQUEST` untuk `limit` non-integer atau di luar rentang 1–50; `401 UNAUTHORIZED`, `401 INVALID_TOKEN`, `401 SESSION_AUDIENCE_MISMATCH`.
 
 ---
 
@@ -1624,7 +1661,7 @@ curl -X GET http://localhost:8010/api/v1/auth/trusted-devices \
 
 ### 6.3 Cabut Satu Perangkat Tepercaya (`DELETE /api/v1/auth/trusted-devices/:deviceId`)
 
-Mencabut satu perangkat tertentu milik pengguna dari Redis (`device:trusted:{userId}:{deviceId}`) dan mencatat audit log `TRUSTED_DEVICE_REVOKED`.
+Mencabut satu perangkat tertentu milik pengguna dari Redis (`device:trusted:{userId}:{deviceId}`) dan mencatat audit log `TRUSTED_DEVICE_REVOKED`. Jika `deviceId` cocok dengan perangkat browser saat ini, response juga menghapus cookie `trusted_device`.
 
 **Metadata Endpoint:**
 
@@ -1669,7 +1706,7 @@ curl -X DELETE http://localhost:8010/api/v1/auth/trusted-devices/dev-45e9f1b2 \
 
 ### 6.4 Cabut Seluruh Perangkat Tepercaya (`DELETE /api/v1/auth/trusted-devices`)
 
-Mencabut **semua** perangkat tepercaya milik pengguna secara sekaligus melalui Redis pipeline dan mencatat audit log `TRUSTED_DEVICE_REVOKED` (`details: { scope: "ALL_DEVICES" }`).
+Mencabut **semua** perangkat tepercaya milik pengguna secara sekaligus melalui Redis pipeline, menghapus cookie `trusted_device`, dan mencatat audit log `TRUSTED_DEVICE_REVOKED` (`details: { scope: "ALL_DEVICES" }`).
 
 **Metadata Endpoint:**
 
@@ -1712,7 +1749,7 @@ Memungkinkan pengguna B2C Storefront (Customer / Vendor Owner / Vendor Staff) be
 
 ### 7.1 Membuat Tiket SSO Handoff (`POST /api/v1/auth/sso-handoff`)
 
-Membuat tiket SSO sekali pakai (berlaku 60 detik) dan mengembalikan `redirectUrl` dengan URL fragment `#token=<token>&next=<encodedNext>`.
+Membuat tiket SSO sekali pakai (berlaku 60 detik) dan mengembalikan `redirectUrl` dengan URL fragment `#token=<token>&next=<encodedNext>`. Endpoint hanya menerima konteks aplikasi `b2c-storefront`, memvalidasi `SsoHandoffDto`, mengikat tiket pada `sourceSessionJti` dan `sessionGroupId` bila tersedia, serta mencatat `SSO_HANDOFF_INITIATED`.
 
 - **Allowlist `next`**: hanya `["/", "/onboarding", "/settings/verification"]`. Nilai lain otomatis jatuh ke `"/"` (anti open-redirect).
 - **Strict Portal Segregation**: akun Admin/Staf Platform (`SUPER_ADMIN`, `ADMIN`, `CS`, dll.) langsung ditolak dengan `403 SELLER_CENTER_NOT_ELIGIBLE`.
@@ -1769,20 +1806,21 @@ curl -X POST http://localhost:8010/api/v1/auth/sso-handoff \
 | :--- | :--- | :--- |
 | `401` | `UNAUTHORIZED` / `INVALID_TOKEN` | Sesi pengguna di B2C tidak valid. |
 | `403` | `SELLER_CENTER_NOT_ELIGIBLE` | Akun Admin/Staf Platform dilarang mengakses Seller Center. |
+| `403` | `FORBIDDEN` | Request `sso-handoff` berasal dari konteks aplikasi selain `b2c-storefront`. |
 
 ---
 
 ### 7.2 Menukar Tiket SSO (`POST /api/v1/auth/sso-verify`)
 
-Dipanggil oleh halaman `/sso` di Seller Center untuk menukar `ssoToken` sekali pakai menjadi sesi aktif `b2b-portal` (menulis 3 cookie `lrs_b2b_*`). Tiket segera dihapus dari Redis saat dibaca (*atomic single-use*).
+Dipanggil oleh halaman `/sso` di Seller Center untuk menukar `ssoToken` sekali pakai menjadi sesi aktif `b2b-portal` (menulis 3 cookie `lrs_b2b_*`). Payload divalidasi oleh `SsoVerifyDto`; skrip Lua mengonsumsi tiket dengan GET+DEL atomik. Backend memaksa `app = 'b2b-portal'`, memvalidasi sesi sumber bila terikat, dan mencatat `SSO_EXCHANGE_SUCCESS` atau `SSO_EXCHANGE_FAILED`.
 
-> [!IMPORTANT] Wajib Sertakan Header `X-Client-App: b2b-portal`
-> `AuthService.ssoExchange()` selalu menerbitkan JWT dengan audience `b2b-portal` (`larisin:portal`), sementara `AuthController.ssoVerify()` menulis cookie menggunakan `resolveClientApp(request)`. Oleh karena itu, Seller Center **wajib** mengirim header `X-Client-App: b2b-portal` agar cookie yang ditulis adalah `lrs_b2b_*` (bukan `lrs_b2c_*`).
+> [!IMPORTANT] Konteks B2B Dipaksa oleh Backend
+> `AuthController.ssoVerify()` secara eksplisit menerbitkan dan menulis cookie untuk `b2b-portal`; cookie tidak bergantung pada `X-Client-App`. Frontend sebaiknya tetap mengirim header tersebut agar konfigurasi request konsisten, tetapi keamanan pemisahan cookie tidak bergantung padanya.
 
 **Metadata Endpoint:**
 
 - **Autentikasi**: Publik (membawa `ssoToken` sekali pakai)
-- **Guards**: Global `ApiRateLimitGuard` (`mutation`: 90 req/60 dtk)
+- **Guards**: Global `ApiRateLimitGuard` (`auth_sensitive`: 25 req/60 dtk)
 
 **Request Body:**
 
@@ -1815,6 +1853,8 @@ curl -X POST http://localhost:8010/api/v1/auth/sso-verify \
       "name": "Toko Berkah Owner",
       "sub": "usr_vendor_001",
       "email": "seller@larisin.com",
+      "role": "VENDOR_OWNER",
+      "avatarUrl": null,
       "primaryRole": "VENDOR_OWNER",
       "global_permissions": [],
       "tenant_permissions": {
@@ -1836,9 +1876,11 @@ curl -X POST http://localhost:8010/api/v1/auth/sso-verify \
 
 | HTTP Status | `error.code` | Kondisi |
 | :--- | :--- | :--- |
-| `401` | `INVALID_TOKEN` | Tiket SSO tidak ditemukan, kedaluwarsa (> 60 detik), sudah pernah ditukar, atau format rusak. |
+| `401` | `SSO_TOKEN_INVALID` | Tiket SSO tidak ditemukan, kedaluwarsa, sudah pernah ditukar, atau format rusak. |
+| `401` | `SSO_TOKEN_INVALID` | Sesi sumber SSO sudah dicabut atau tidak valid. |
 | `401` | `UNAUTHORIZED` | Pengguna tidak ditemukan atau akun sedang tidak aktif. |
 | `403` | `SELLER_CENTER_NOT_ELIGIBLE` | Akun Admin/Staf Platform dilarang masuk ke Seller Center. |
+| `400` | `VALIDATION_ERROR` | `ssoToken` tidak lolos validasi DTO. |
 
 ---
 
