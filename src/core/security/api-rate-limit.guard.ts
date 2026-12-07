@@ -72,7 +72,14 @@ export function classifyApiRateLimitTier(
     path.includes('/auth/send-otp') ||
     path.includes('/auth/resend-otp') ||
     path.includes('/auth/refresh') ||
-    path.includes('/auth/sso-handoff')
+    path.includes('/auth/sso-handoff') ||
+    path.includes('/auth/sso-verify') ||
+    path.includes('/auth/change-password') ||
+    path.includes('/auth/step-up') ||
+    path.includes('/auth/request-login-otp') ||
+    path.includes('/auth/verify-login-otp') ||
+    path.includes('/auth/resend-login-otp') ||
+    path.includes('/auth/password')
   ) {
     return 'auth_sensitive';
   }

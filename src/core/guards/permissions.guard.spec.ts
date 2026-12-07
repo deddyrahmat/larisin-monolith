@@ -68,6 +68,22 @@ void describe('PermissionsGuard & PortalPolicy (Strict Portal Segregation)', () 
     assert.equal(guard.canActivate(ctx), true);
   });
 
+  void it('does not use tenant permissions to authorize global routes', () => {
+    const reflector = {
+      getAllAndOverride: () => [{ action: 'report:read' }],
+    } as unknown as Reflector;
+
+    const guard = new PermissionsGuard(reflector);
+    const vendorCtx = createContext({
+      sub: 'usr_vendor_001',
+      primaryRole: 'VENDOR_OWNER',
+      global_permissions: [],
+      tenant_permissions: { shp_vendor_001: ['report:read'] },
+    });
+
+    assert.throws(() => guard.canActivate(vendorCtx), ForbiddenAppException);
+  });
+
   void it('allows VENDOR_OWNER only within their authorized tenant shopId', () => {
     const reflector = {
       getAllAndOverride: () => [{ action: 'product:create', isTenantSpecific: true }],

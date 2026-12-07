@@ -28,9 +28,9 @@ export class AdminReportController {
    * Tab 1: Rekapitulasi Keuangan Per Vendor
    */
   @RequirePermissions(
-    { action: 'report:read_all' },
-    { action: 'wallet:read_all' },
-    { action: 'report:read' },
+    { action: 'report:read_all', isGlobalOnly: true },
+    { action: 'wallet:read_all', isGlobalOnly: true },
+    { action: 'report:read', isGlobalOnly: true },
   )
   @Get('vendors-summary')
   async getVendorsSummary(@Query() query: AdminVendorsSummaryQueryDto) {
@@ -38,9 +38,9 @@ export class AdminReportController {
   }
 
   @RequirePermissions(
-    { action: 'report:export_all' },
-    { action: 'report:read_all' },
-    { action: 'report:read' },
+    { action: 'report:export_all', isGlobalOnly: true },
+    { action: 'report:read_all', isGlobalOnly: true },
+    { action: 'report:read', isGlobalOnly: true },
   )
   @Post('vendors-summary/export')
   async exportVendorsSummary(
@@ -66,9 +66,9 @@ export class AdminReportController {
    * Tab 2: Buku Besar Transaksi (Ledger)
    */
   @RequirePermissions(
-    { action: 'report:read_all' },
-    { action: 'wallet:read_all' },
-    { action: 'report:read' },
+    { action: 'report:read_all', isGlobalOnly: true },
+    { action: 'wallet:read_all', isGlobalOnly: true },
+    { action: 'report:read', isGlobalOnly: true },
   )
   @Get('ledger')
   async getLedger(@Query() query: LedgerReportQueryDto) {
@@ -76,9 +76,9 @@ export class AdminReportController {
   }
 
   @RequirePermissions(
-    { action: 'report:export_all' },
-    { action: 'report:read_all' },
-    { action: 'report:read' },
+    { action: 'report:export_all', isGlobalOnly: true },
+    { action: 'report:read_all', isGlobalOnly: true },
+    { action: 'report:read', isGlobalOnly: true },
   )
   @Post('ledger/export')
   async exportLedger(
@@ -104,9 +104,9 @@ export class AdminReportController {
    * Tab 3: Produk Terlaris (Top Products)
    */
   @RequirePermissions(
-    { action: 'report:read_all' },
-    { action: 'wallet:read_all' },
-    { action: 'report:read' },
+    { action: 'report:read_all', isGlobalOnly: true },
+    { action: 'wallet:read_all', isGlobalOnly: true },
+    { action: 'report:read', isGlobalOnly: true },
   )
   @Get('top-products')
   async getTopProducts(@Query() query: AdminTopProductsQueryDto) {
@@ -114,9 +114,9 @@ export class AdminReportController {
   }
 
   @RequirePermissions(
-    { action: 'report:export_all' },
-    { action: 'report:read_all' },
-    { action: 'report:read' },
+    { action: 'report:export_all', isGlobalOnly: true },
+    { action: 'report:read_all', isGlobalOnly: true },
+    { action: 'report:read', isGlobalOnly: true },
   )
   @Post('top-products/export')
   async exportTopProducts(

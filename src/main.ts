@@ -15,8 +15,13 @@ import { GlobalExceptionFilter } from './core/exceptions/GlobalExceptionFilter.j
 import { SocketIoAdapter } from './core/adapters/socket-io.adapter.js';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyCookie from '@fastify/cookie';
+import {
+  assertProductionAuthSecrets,
+  resolveCookieSecret,
+} from './modules/auth/session/auth-secrets.config.js';
 
 async function bootstrap() {
+  assertProductionAuthSecrets(process.env);
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     new FastifyAdapter({ trustProxy: true }),
@@ -30,7 +35,7 @@ async function bootstrap() {
   });
 
   await app.register(fastifyCookie, {
-    secret: process.env.COOKIE_SECRET || 'larisin-cookie-secret-2026',
+    secret: resolveCookieSecret(process.env.COOKIE_SECRET),
   });
 
   app.setGlobalPrefix('api/v1');

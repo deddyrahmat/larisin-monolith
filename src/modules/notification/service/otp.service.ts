@@ -3,7 +3,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { randomInt, createHash, timingSafeEqual } from 'crypto';
+import { randomInt, createHash } from 'crypto';
 import {
   NotificationCategory,
   NotificationChannel,
@@ -23,6 +23,26 @@ import {
   ForbiddenAppException,
 } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
+import { resolveOtpSecretSalt } from '../../auth/session/auth-secrets.config.js';
+
+const VERIFY_OTP_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local data = cjson.decode(raw)
+if data.otpHash ~= ARGV[1] then
+  data.attempts = (data.attempts or 0) + 1
+  if data.attempts >= 5 then
+    redis.call('DEL', KEYS[1])
+    redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[2]))
+    return -1
+  end
+  local ttl = redis.call('TTL', KEYS[1])
+  if ttl > 0 then redis.call('SET', KEYS[1], cjson.encode(data), 'EX', ttl) end
+  return data.attempts
+end
+redis.call('DEL', KEYS[1], KEYS[3])
+return 5
+`;
 
 @Injectable()
 export class OtpService {
@@ -64,9 +84,7 @@ export class OtpService {
       );
     }
     const otp = randomInt(100000, 1000000).toString();
-    const salt =
-      this.config.get<string>('OTP_SECRET_SALT') ||
-      'larisin-security-otp-salt-2026';
+    const salt = resolveOtpSecretSalt(this.config.get<string>('OTP_SECRET_SALT'));
     const otpHash = createHash('sha256')
       .update(otp + salt)
       .digest('hex');
@@ -90,7 +108,7 @@ export class OtpService {
       channels: [NotificationChannel.EMAIL],
       idempotencyKey: `OTP_DISPATCH:${identifier}:${purpose}:${Date.now()}`,
       title: context.title,
-      body: context.body,
+      body: 'Kode verifikasi telah dikirim. Berlaku selama 5 menit.',
       templateData: {
         name: dto.name,
         firstName: dto.name ? dto.name.split(' ')[0] : 'Pengguna',
@@ -108,7 +126,9 @@ export class OtpService {
       },
       overrideEmail: identifier,
     });
-    this.logger.log(`[DEV/PREVIEW OTP] Sent OTP for ${identifier} (${purpose}): ${otp}`);
+    if (process.env.NODE_ENV !== 'production') {
+      this.logger.log(`[DEV/PREVIEW OTP] Sent OTP for ${identifier} (${purpose}): ${otp}`);
+    }
 
     let userMessage = `Kode OTP verifikasi telah dikirim ke email ${identifier}. Berlaku selama 5 menit.`;
     if (purpose === OtpPurpose.WITHDRAWAL) {
@@ -217,50 +237,42 @@ export class OtpService {
       );
     }
     const dataKey = `otp:data:${identifier}:${purpose}`;
-    const rawData = await this.redis.get(dataKey);
-    if (!rawData) {
+    const salt = resolveOtpSecretSalt(this.config.get<string>('OTP_SECRET_SALT'));
+    const computedHash = createHash('sha256')
+      .update(dto.otp + salt)
+      .digest('hex');
+    const verifyResult = Number(
+      await this.redis.getClient().eval(
+        VERIFY_OTP_SCRIPT,
+        3,
+        dataKey,
+        lockoutKey,
+        `otp:cooldown:${identifier}`,
+        computedHash,
+        '900',
+      ),
+    );
+    if (verifyResult === 0) {
       throw new BadRequestAppException(
         'Kode OTP tidak valid atau telah kedaluwarsa. Silakan minta kode baru.',
         ErrorCode.OTP_EXPIRED_OR_NOT_FOUND,
       );
     }
-    const otpData = JSON.parse(rawData);
-    const salt =
-      this.config.get<string>('OTP_SECRET_SALT') ||
-      'larisin-security-otp-salt-2026';
-    const computedBuffer = Buffer.from(
-      createHash('sha256')
-        .update(dto.otp + salt)
-        .digest('hex'),
-      'hex',
-    );
-    const storedBuffer = Buffer.from(otpData.otpHash, 'hex');
-    const isMatch =
-      computedBuffer.length === storedBuffer.length &&
-      timingSafeEqual(computedBuffer, storedBuffer);
-    if (!isMatch) {
-      otpData.attempts = (otpData.attempts || 0) + 1;
-      if (otpData.attempts >= 5) {
-        await this.redis.del(dataKey);
-        await this.redis.set(lockoutKey, '1', 900);
+    if (verifyResult !== 5) {
+      if (verifyResult === -1) {
         throw new BadRequestAppException(
           'Kode OTP salah. Batas maksimal 5 percobaan terlampaui. Kode OTP dibatalkan demi keamanan.',
           ErrorCode.OTP_MAX_ATTEMPTS_EXCEEDED,
           { remainingAttempts: 0, lockoutSeconds: 900 },
         );
       }
-      const remainingTtl = await this.redis.ttl(dataKey);
-      if (remainingTtl > 0)
-        await this.redis.set(dataKey, JSON.stringify(otpData), remainingTtl);
-      const remainingAttempts = 5 - otpData.attempts;
+      const remainingAttempts = 5 - verifyResult;
       throw new BadRequestAppException(
         `Kode OTP tidak sesuai. Sisa kesempatan mencoba: ${remainingAttempts} kali.`,
         ErrorCode.OTP_INVALID_CODE,
         { remainingAttempts },
       );
     }
-    await this.redis.del(dataKey);
-    await this.redis.del(`otp:cooldown:${identifier}`);
     return {
       success: true,
       isValid: true,

@@ -55,6 +55,15 @@ void describe('ApiRateLimitGuard & GlobalExceptionFilter 429 Standard', () => {
     assert.equal(classifyApiRateLimitTier('OPTIONS', '/api/v1/products'), 'skip');
     assert.equal(classifyApiRateLimitTier('GET', '/api/v1/health'), 'skip');
     assert.equal(classifyApiRateLimitTier('POST', '/api/v1/auth/login'), 'auth_sensitive');
+    for (const path of [
+      '/api/v1/auth/request-login-otp',
+      '/api/v1/auth/verify-login-otp',
+      '/api/v1/auth/resend-login-otp',
+      '/api/v1/auth/password',
+      '/api/v1/auth/password/otp',
+    ]) {
+      assert.equal(classifyApiRateLimitTier('POST', path), 'auth_sensitive');
+    }
     assert.equal(classifyApiRateLimitTier('POST', '/api/v1/vouchers/v1/claim'), 'transactional_write');
     assert.equal(classifyApiRateLimitTier('POST', '/api/v1/orders'), 'transactional_write');
     assert.equal(classifyApiRateLimitTier('POST', '/api/v1/cart/items'), 'mutation');

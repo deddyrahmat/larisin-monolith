@@ -23,6 +23,8 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator.j
 import type { AuthUser } from '../../../common/decorators/current-user.decorator.js';
 import { VendorStaffService } from '../service/vendor-staff.service.js';
 import { AuthCookieService } from '../../auth/session/auth-cookie.service.js';
+import { resolveTrustedClientIp } from '../../../core/http/client-ip.util.js';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   CreateStaffInvitationDto,
   AcceptStaffInvitationDto,
@@ -68,19 +70,24 @@ export class VendorStaffController {
   @HttpCode(HttpStatus.OK)
   async activateInvitation(
     @Body() dto: ActivateStaffInvitationDto,
-    @Req() request: any,
-    @Res({ passthrough: true }) response: any,
+    @Req() request: FastifyRequest,
+    @Res({ passthrough: true }) response: FastifyReply,
   ) {
+    const isMobile = request.headers['x-client-type'] === 'mobile';
+    const resolvedIp = resolveTrustedClientIp(request);
     const meta = {
-      ipAddress: request?.ip || request?.headers?.['x-forwarded-for'],
-      userAgent: request?.headers?.['user-agent'],
+      ipAddress: resolvedIp === 'unknown' ? undefined : resolvedIp,
+      userAgent: request.headers['user-agent'],
+      clientType: isMobile ? ('mobile' as const) : ('web' as const),
     };
     const result = await this.staffService.activateInvitationAndRegister(dto, meta);
-    if (result.tokens && response) {
+    if (result.tokens && !isMobile) {
       this.authCookieService.write(response, 'b2b-portal', {
         accessToken: result.tokens.accessToken,
         refreshToken: result.tokens.refreshToken,
       });
+      const { tokens: _tokens, ...safeResult } = result;
+      return safeResult;
     }
     return result;
   }

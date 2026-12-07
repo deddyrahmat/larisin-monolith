@@ -8,14 +8,22 @@
  * - Vendors & Customers CANNOT access Admin Panel routes or global administrative actions.
  */
 
-const NON_PLATFORM_ROLES = new Set([
-  'CUSTOMER',
+const VENDOR_ROLES = new Set([
   'VENDOR',
   'VENDOR_OWNER',
   'VENDOR_STAFF',
+  'ADMIN_TOKO',
+  'OPERASIONAL_GUDANG',
+  'LAYANAN_PELANGGAN',
+  'KEUANGAN_TOKO',
+]);
+
+const NON_PLATFORM_ROLES = new Set([
+  'CUSTOMER',
   'USER',
   'GUEST',
   '',
+  ...VENDOR_ROLES,
 ]);
 
 export function normalizeRoleName(role?: string | null): string {
@@ -23,6 +31,10 @@ export function normalizeRoleName(role?: string | null): string {
     .trim()
     .toUpperCase()
     .replace(/[\s-]+/g, '_');
+}
+
+export function isVendorRoleName(role?: string | null): boolean {
+  return VENDOR_ROLES.has(normalizeRoleName(role));
 }
 
 export function isPlatformAdminOrStaff(
@@ -39,4 +51,28 @@ export function isPlatformAdminOrStaff(
 export function isSuperAdminRole(primaryRole?: string | null): boolean {
   const normalized = normalizeRoleName(primaryRole);
   return normalized === 'SUPER_ADMIN' || normalized === 'ADMIN';
+}
+
+export function isVendorAccount(
+  primaryRole?: string | null,
+  globalPermissions?: string[] | null,
+  tenantPermissions?: Record<string, string[]> | null,
+): boolean {
+  if (isPlatformAdminOrStaff(primaryRole, globalPermissions)) return false;
+  const normalized = normalizeRoleName(primaryRole);
+  return (
+    VENDOR_ROLES.has(normalized) ||
+    Boolean(tenantPermissions && Object.keys(tenantPermissions).length > 0)
+  );
+}
+
+export function isPrivilegedAccount(
+  primaryRole?: string | null,
+  globalPermissions?: string[] | null,
+  tenantPermissions?: Record<string, string[]> | null,
+): boolean {
+  return (
+    isPlatformAdminOrStaff(primaryRole, globalPermissions) ||
+    isVendorAccount(primaryRole, globalPermissions, tenantPermissions)
+  );
 }

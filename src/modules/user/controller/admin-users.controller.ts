@@ -10,7 +10,10 @@ export class AdminUsersController {
   constructor(private readonly userService: UserService) {}
 
   @Get()
-  @RequirePermissions({ action: 'user:read' }, { action: 'user:manage' })
+  @RequirePermissions(
+    { action: 'user:read', isGlobalOnly: true },
+    { action: 'user:manage', isGlobalOnly: true },
+  )
   findAll(
     @Query('page') page = '1',
     @Query('limit') limit = '20',
@@ -54,13 +57,19 @@ export class AdminUsersController {
   }
 
   @Put(':id/status')
-  @RequirePermissions({ action: 'user:update' }, { action: 'user:manage' })
+  @RequirePermissions(
+    { action: 'user:update', isGlobalOnly: true },
+    { action: 'user:manage', isGlobalOnly: true },
+  )
   updateStatus(@Param('id') id: string, @Body('isActive') isActive: boolean) {
     return this.userService.updateStatus(id, isActive);
   }
 
   @Post('staff')
-  @RequirePermissions({ action: 'user:create' }, { action: 'user:manage' })
+  @RequirePermissions(
+    { action: 'user:create', isGlobalOnly: true },
+    { action: 'user:manage', isGlobalOnly: true },
+  )
   createStaff(@Body() data: { name: string; email: string; password?: string; roleId: string }) {
     return this.userService.createStaff({ ...data, password: data.password || 'Larisin@2026' });
   }

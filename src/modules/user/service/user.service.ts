@@ -185,7 +185,7 @@ export class UserService {
       data: { isActive },
       select: { id: true, email: true, name: true, role: true, isActive: true },
     });
-    this.eventEmitter.emit('user.status_updated', {
+    await this.eventEmitter.emitAsync('user.status_updated', {
       userId: updatedUser.id,
       isActive: updatedUser.isActive,
       timestamp: new Date().toISOString(),
@@ -331,7 +331,7 @@ export class UserService {
       },
     });
 
-    this.eventEmitter.emit('user.deleted', {
+    await this.eventEmitter.emitAsync('user.deleted', {
       userId: id,
       timestamp: new Date().toISOString(),
     });

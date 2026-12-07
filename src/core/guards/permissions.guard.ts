@@ -139,9 +139,7 @@ export class PermissionsGuard implements CanActivate {
       }
     }
 
-    return Object.values(tenantPermissions).some((permissions) =>
-      this.hasTenantAction(permissions, action, domain),
-    );
+    return false;
   }
 
   private hasTenantAction(
