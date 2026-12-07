@@ -457,7 +457,7 @@ Mengambil daftar ulasan publik berstatus `PUBLISHED` untuk satu produk beserta a
 |---|---|---|---|---|
 | `productId` | `string` | **Ya** | — | ID produk. Jika kosong, melempar `400 BAD_REQUEST` (`Query parameter "productId" is required`). |
 | `page` | `integer` | Tidak | `1` | Nomor halaman (`ParseIntPipe`) |
-| `limit` | `integer` | Tidak | `10` | Jumlah ulasan per halaman (`ParseIntPipe`, tanpa batas atas) |
+| `limit` | `integer` | Tidak | `10` | Jumlah ulasan per halaman (`ParseIntPipe`, di-clamp aman `1..50`, fallback `10` jika `< 1`) |
 | `rating` | `number` (`1`–`5`) | Tidak | — | Filter berdasarkan skor bintang spesifik |
 | `withMedia` | `'true'` \| `'false'` | Tidak | `'false'` | Jika `'true'`, hanya menampilkan ulasan yang memiliki minimal 1 `ReviewMedia` |
 | `hasMedia` | `'true'` \| `'false'` | Tidak | `'false'` | Alias dari `withMedia` (aktif jika salah satu bernilai `'true'`) |
@@ -567,8 +567,8 @@ Perhatikan bahwa `ResponseInterceptor` otomatis mengangkat `aggregate` ke `meta.
 > [!WARNING] Implementation Note
 >
 > 1. **`sort=highest` & `sort=lowest` Diabaikan**: Pada `review.controller.ts` baris 106–107, logika pemetaan menulis `(sortBy || (sort === 'helpful' ? 'helpful' : 'latest'))`. Nilai `sort=highest` dan `sort=lowest` **tidak pernah diurutkan berdasarkan `rating desc/asc`** melainkan diam-diam jatuh ke `latest` (`createdAt desc`).
-> 2. **N+1 Query `USER_CONTRACT.getUser` & Unbounded `limit`**: Untuk setiap ulasan non-anonim di halaman hasil, `getProductReviews()` memanggil `this.userContract.getUser(r.userId)` secara paralel via `Promise.all` (1 kueri PostgreSQL ke `larisin_users` per ulasan). Karena `limit` tidak dibatasi, `?limit=1000` dapat langsung memicu 1.000 kueri DB sekaligus dan menguras *connection pool* (`DB_POOL_MAX_USER=3`).
-> 3. **Duplikasi Balasan dalam `comments[]`**: Query Prisma pada baris 680–683 memuat `comments: { where: { isDeleted: false }, include: { replies: { where: { isDeleted: false } } } }` **tanpa** menyertakan `parentId: null` pada filter `comments` tingkat atas. Akibatnya, setiap balasan (*reply*) muncul **dua kali** di JSON: sekali di dalam `parent.replies[]` dan sekali lagi sebagai elemen *top-level* di `comments[]`. Frontend wajib memfilter `comments.filter(c => !c.parentId)` sebelum merender *thread*.
+> 2. **Pagination Clamp & N+1 `USER_CONTRACT.getUser`**: `resolveSafeReviewPagination(page, limit)` membatasi `page >= 1` dan `limit` pada rentang aman `1..50` (default `10`) sehingga query `?limit=1000` tidak lagi menguras *connection pool* saat memanggil `USER_CONTRACT.getUser(r.userId)`.
+> 3. **Top-Level Comments & Deterministic Ordering**: Query Prisma memuat `comments: { where: { isDeleted: false, parentId: null }, orderBy: { createdAt: 'asc' }, include: { replies: { where: { isDeleted: false }, orderBy: { createdAt: 'asc' } } } }`, sehingga balasan (*reply*) tidak lagi terduplikasi sebagai elemen *top-level* di `comments[]`.
 > 4. **Self-Healing Aggregate Saat Baca**: Jika `ProductRatingAggregate` belum ada untuk `productId` tetapi `total > 0`, service menghitung ulang agregat secara *on-the-fly* dan melakukan *fire-and-forget* `upsert` ke DB. Jika `total === 0` dan belum ada agregat, `meta.aggregate` tidak disertakan (`undefined`).
 
 ---
@@ -587,7 +587,7 @@ Varian path-parameter dari daftar ulasan produk publik yang memanggil method `Re
 |---|---|---|---|---|---|
 | `productId` | Path | `string` | **Ya** | — | ID produk |
 | `page` | Query | `integer` | Tidak | `1` | Nomor halaman (`ParseIntPipe`) |
-| `limit` | Query | `integer` | Tidak | `10` | Jumlah ulasan per halaman (`ParseIntPipe`, tanpa batas atas) |
+| `limit` | Query | `integer` | Tidak | `10` | Jumlah ulasan per halaman (`ParseIntPipe`, di-clamp aman `1..50`, fallback `10` jika `< 1`) |
 | `rating` | Query | `number` | Tidak | — | Filter skor bintang `1`–`5` |
 | `withMedia` | Query | `'true'` \| `'false'` | Tidak | `'false'` | Hanya terima `withMedia` (tidak menerima alias `hasMedia`) |
 | `sortBy` | Query | `'latest'` \| `'helpful'` | Tidak | `'latest'` | Hanya terima `sortBy` (tidak menerima alias `sort`) |
@@ -598,7 +598,7 @@ Varian path-parameter dari daftar ulasan produk publik yang memanggil method `Re
 curl -X GET "http://localhost:8010/api/v1/reviews/product/prod_001?page=1&limit=10&sortBy=latest"
 ```
 
-Format response dan seluruh *Implementation Note* (N+1 `USER_CONTRACT`, unbounded `limit`, duplikasi `comments[]`, dan `meta.aggregate`) **identik** dengan [`GET /api/v1/reviews`](#7-get-apiv1reviews).
+Format response dan seluruh *Implementation Note* (`resolveSafeReviewPagination`, `parentId: null` + ordering `comments[]`, dan `meta.aggregate`) **identik** dengan [`GET /api/v1/reviews`](#7-get-apiv1reviews).
 
 ---
 

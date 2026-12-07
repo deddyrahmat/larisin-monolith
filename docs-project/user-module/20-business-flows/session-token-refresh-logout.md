@@ -206,8 +206,9 @@ Endpoint menggunakan `OptionalJwtAuthGuard`; cookie aplikasi tetap dibersihkan u
    - `TokenService.issueTokens()` secara eksplisit melakukan `await this.sessionStore.storeRefreshToken(claims.sub, jti)` sebelum mengembalikan token, sehingga key Redis dijamin sudah ada ketika klien segera melakukan refresh.
 3. **Same-Second Re-Login**:
    - Sesi bertanda `sid` divalidasi dari key sesi aktif/target grace yang diambil atomik dari Redis. Karena itu sesi baru tetap valid walaupun `iat` sama dengan marker revokasi global; hanya token legacy tanpa `sid` yang dibandingkan dengan `auth:revoked_before:{userId}`.
-4. **Linked SSO Logout**:
+4. **Linked SSO Logout & Rotation Grace-Window**:
    - SSO handoff mengikat sesi B2C aktif ke `sessionGroupId`; sesi B2B yang diterbitkan saat exchange dan setiap JTI hasil refresh rotation tetap berada pada grup tersebut. Logout `current` mencabut seluruh anggota grup dalam satu Lua script.
+   - Jika tab B2C merotasi token dalam jendela grace 30 detik saat handoff/exchange berlangsung, `ENSURE_SESSION_GROUP_SCRIPT` meresolusi `auth:session:rotated:{userId}:{jti}` ke JTI pengganti aktif dan `ssoExchange` memverifikasi via `isAccessSessionValid(...)` agar transisi B2C → B2B tidak gagal `401` palsu.
 
 ---
 

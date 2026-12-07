@@ -300,7 +300,7 @@ Mengambil detail satu produk berdasarkan `slug`. Route `/products/slug/:slug` ad
 curl -X GET "http://localhost:8010/api/v1/products/by-slug/headphone-wireless-pro-x"
 ```
 
-**Response (`200 OK`):** `data` berisi satu objek `MappedProduct`.
+**Response (`200 OK`):** `data` berisi satu objek `MappedProduct` dengan `images` dan `variants` terurut deterministik secara menaik (`orderBy: { createdAt: 'asc' }`) untuk konsistensi galeri & pemetaan varian pada B2C Web maupun Mobile PDP.
 
 ---
 
