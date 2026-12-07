@@ -240,6 +240,8 @@ async function runTests() {
     mockTrustedDeviceService as unknown as TrustedDeviceService,
     mockEventEmitter as unknown as EventEmitter2,
     mockConfig as unknown as ConfigService,
+    mockClaimsService as unknown as AuthClaimsService,
+    tokenService,
   );
 
   const authContract = new AuthContractImpl(tokenService, bruteForce, registerService);
