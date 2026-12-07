@@ -2,7 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { UserPrismaService } from '../../user/repository/user-prisma.service.js';
 import { UnauthorizedAppException } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
-import { isPlatformAdminOrStaff } from '../../../core/auth/portal-policy.js';
+import {
+  isPlatformAdminOrStaff,
+  isVendorRoleName,
+  normalizeRoleName,
+} from '../../../core/auth/portal-policy.js';
 
 export interface SessionClaims {
   sub: string;
@@ -109,57 +113,61 @@ export class AuthClaimsService {
   buildFromUser(user: UserWithAuthRelations): SessionClaims {
     const globalPermissions = new Set<string>();
     const tenantPermissions: Record<string, Set<string>> = {};
-    const roles: string[] = [];
+    const globalRoles = new Set<string>();
+    const tenantRoles = new Set<string>();
 
     for (const userRole of user.roles) {
-      const roleNameUpper = userRole.role.name.toUpperCase().replace(/\s+/g, '_');
-      roles.push(roleNameUpper);
+      const roleName = normalizeRoleName(userRole.role.name);
+      if (userRole.tenantId) {
+        if (userRole.role.tenantId && userRole.role.tenantId !== userRole.tenantId) {
+          continue;
+        }
+        tenantRoles.add(roleName);
+      } else if (userRole.role.tenantId) {
+        continue;
+      } else {
+        globalRoles.add(roleName);
+      }
 
       for (const rolePerm of userRole.role.permissions) {
         const permName = rolePerm.permission.name;
         if (userRole.tenantId) {
-          // Multi-tenant security isolation: verify role.tenantId matches userRole.tenantId if role is tenant-specific
-          if (userRole.role.tenantId && userRole.role.tenantId !== userRole.tenantId) {
-            continue; // Mismatched tenant role, do not leak permissions across tenants
-          }
           if (!tenantPermissions[userRole.tenantId]) {
             tenantPermissions[userRole.tenantId] = new Set();
           }
           tenantPermissions[userRole.tenantId].add(permName);
         } else {
-          // If userRole.tenantId is null but role itself has a tenantId, do NOT grant global permission!
-          if (userRole.role.tenantId) {
-            continue;
-          }
           globalPermissions.add(permName);
         }
       }
     }
 
-    // Determine primary role based on priority
-    let primaryRole = 'CUSTOMER';
-    for (const priorityRole of AuthClaimsService.ROLE_PRIORITY) {
-      if (roles.includes(priorityRole)) {
-        primaryRole = priorityRole;
-        break;
-      }
-    }
-
-    // If not matching predefined priority but user has roles, pick first non-customer role
-    if (primaryRole === 'CUSTOMER' && roles.length > 0) {
-      const nonCustomerRole = roles.find((r) => r !== 'CUSTOMER');
-      if (nonCustomerRole) {
-        primaryRole = nonCustomerRole;
-      }
-    }
-
-    // Fallback to user.role in database if defined and not customer
-    if (primaryRole === 'CUSTOMER' && user.role && user.role.toUpperCase() !== 'CUSTOMER') {
-      primaryRole = user.role.toUpperCase().replace(/\s+/g, '_');
-    }
-
     const globalPermsList = Array.from(globalPermissions);
-    const isPlatformStaff = isPlatformAdminOrStaff(primaryRole, globalPermsList);
+    const globalRoleList = Array.from(globalRoles);
+    const tenantRoleList = Array.from(tenantRoles);
+    const isPlatformStaff =
+      globalRoleList.some((role) => isPlatformAdminOrStaff(role, [])) ||
+      globalPermsList.length > 0;
+    const hasTenantAccess =
+      tenantRoleList.length > 0 || Object.keys(tenantPermissions).length > 0;
+
+    let primaryRole = 'CUSTOMER';
+    if (isPlatformStaff) {
+      primaryRole =
+        AuthClaimsService.ROLE_PRIORITY.find((role) => globalRoles.has(role)) ||
+        globalRoleList.find((role) => role !== 'CUSTOMER') ||
+        normalizeRoleName(user.role) ||
+        'CUSTOMER';
+    } else if (hasTenantAccess) {
+      primaryRole = tenantRoles.has('VENDOR_OWNER') ? 'VENDOR_OWNER' : 'VENDOR_STAFF';
+    } else if (user.role && normalizeRoleName(user.role) !== 'CUSTOMER') {
+      const fallbackRole = normalizeRoleName(user.role);
+      primaryRole = isVendorRoleName(fallbackRole)
+        ? fallbackRole === 'VENDOR_OWNER'
+          ? 'VENDOR_OWNER'
+          : 'VENDOR_STAFF'
+        : fallbackRole;
+    }
 
     // Strict Portal Segregation: Platform Admin/Staff MUST NEVER carry tenant vendor permissions
     const formattedTenantPermissions: Record<string, string[]> = {};

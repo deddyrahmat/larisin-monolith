@@ -20,15 +20,18 @@ import { AUTH_CONTRACT } from './contract/auth.contract.js';
 import { AuthContractImpl } from './contract/auth-contract.impl.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { OptionalJwtAuthGuard } from './optional-jwt-auth.guard.js';
+import { resolveAuthSigningSecrets } from './session/auth-secrets.config.js';
+import { AuthLifecycleListener } from './session/auth-lifecycle.listener.js';
 
 @Module({
   imports: [
     forwardRef(() => NotificationModule),
     JwtModule.registerAsync({
       useFactory: (configService: ConfigService) => ({
-        secret:
-          configService.get<string>('JWT_SECRET') ||
-          'larisin-default-jwt-secret-2026',
+        secret: resolveAuthSigningSecrets({
+          accessTokenSecret: configService.get<string>('JWT_SECRET'),
+          refreshTokenSecret: configService.get<string>('JWT_REFRESH_SECRET'),
+        }).accessToken,
         signOptions: {
           expiresIn: '15m',
         },
@@ -51,6 +54,7 @@ import { OptionalJwtAuthGuard } from './optional-jwt-auth.guard.js';
     SocketAuthService,
     TrustedDeviceService,
     SecurityAuditService,
+    AuthLifecycleListener,
     JwtAuthGuard,
     OptionalJwtAuthGuard,
     {

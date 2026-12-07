@@ -1,12 +1,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AuthSessionStore } from '../session/auth-session.store.js';
 import {
+  BadRequestAppException,
   ForbiddenAppException,
   UnauthorizedAppException,
 } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { LockoutStatus } from '../contract/auth.contract.js';
 import { SecurityAuditEvent, SecurityAuditService } from '../session/security-audit.service.js';
+
+export type FailedAttemptMode = 'login' | 'current_password';
+
+export interface FailedAttemptOptions {
+  mode?: FailedAttemptMode;
+}
 
 @Injectable()
 export class BruteForceProtectionService {
@@ -42,7 +49,9 @@ export class BruteForceProtectionService {
   async handleFailedAttempt(
     email: string,
     auditContext?: Pick<SecurityAuditEvent, 'userId' | 'ipAddress' | 'userAgent' | 'details'>,
+    options?: FailedAttemptOptions,
   ): Promise<never> {
+    const mode = options?.mode ?? 'login';
     const result = await this.sessionStore.recordFailure(email);
     if (result.isLocked) {
       void this.securityAuditService
@@ -62,7 +71,9 @@ export class BruteForceProtectionService {
         });
 
       throw new ForbiddenAppException(
-        'Terlalu banyak percobaan login gagal. Akun dibatasi sementara selama 15 menit demi keamanan.',
+        mode === 'current_password'
+          ? 'Terlalu banyak percobaan kata sandi yang gagal. Akun dibatasi sementara selama 15 menit demi keamanan.'
+          : 'Terlalu banyak percobaan login gagal. Akun dibatasi sementara selama 15 menit demi keamanan.',
         ErrorCode.ACCOUNT_LOCKED_OUT,
         {
           remainingSeconds: result.remainingSeconds,
@@ -72,6 +83,14 @@ export class BruteForceProtectionService {
     }
 
     const remainingAttempts = Math.max(0, AuthSessionStore.MAX_LOGIN_ATTEMPTS - result.attempts);
+    if (mode === 'current_password') {
+      throw new BadRequestAppException(
+        `Kata sandi saat ini tidak sesuai. Sisa kesempatan mencoba: ${remainingAttempts} kali.`,
+        ErrorCode.BAD_REQUEST,
+        { remainingAttempts },
+      );
+    }
+
     throw new UnauthorizedAppException(
       `Email atau password salah. Sisa kesempatan mencoba: ${remainingAttempts} kali.`,
       ErrorCode.UNAUTHORIZED,

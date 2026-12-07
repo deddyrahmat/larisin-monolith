@@ -11,12 +11,13 @@ import { AuthClaimsService, SessionClaims } from '../session/auth-claims.service
 import { OtpService } from '../../notification/service/otp.service.js';
 import { OtpPurpose } from '../../notification/dto/otp.dto.js';
 import { ClientAppId } from '../session/client-app.js';
-import { TokenPair } from '../contract/auth.contract.js';
 import { UnauthorizedAppException } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { maskEmail } from '../../../common/utils/email.masker.js';
+import { isPrivilegedAccount } from '../../../core/auth/portal-policy.js';
 
 export interface ClientRequestMeta {
+  clientType?: 'web' | 'mobile';
   ipAddress?: string;
   userAgent?: string;
   deviceId?: string;
@@ -123,12 +124,11 @@ export class PasswordAuthService {
     }
 
     // 3. Adaptive 2FA: Only verify Trusted Device when privileged 2FA is actually enforced
-    const isPrivilegedUser = [
-      'VENDOR_OWNER',
-      'VENDOR_STAFF',
-      'SUPER_ADMIN',
-      'ADMIN',
-    ].includes(claims.primaryRole);
+    const isPrivilegedUser = isPrivilegedAccount(
+      claims.primaryRole,
+      claims.global_permissions,
+      claims.tenant_permissions,
+    );
     const enforce2fa = process.env.ENFORCE_PRIVILEGED_2FA === 'true';
 
     let isDeviceTrusted = false;
@@ -246,7 +246,11 @@ export class PasswordAuthService {
     const [, trustedDevice, tokens] = await Promise.all([
       this.bruteForce.handleSuccess(normalizedEmail),
       trustedDevicePromise,
-      this.tokenService.issueTokens(claims, app),
+      this.tokenService.issueTokens(claims, app, {
+        clientType: meta?.clientType,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      }),
     ]);
 
     void this.securityAuditService

@@ -8,6 +8,7 @@ export interface AuthUser {
   primaryRole: string;
   global_permissions: string[];
   tenant_permissions: Record<string, string[]>;
+  iat?: number;
 }
 
 export const CurrentUser = createParamDecorator(

@@ -7,6 +7,8 @@ import { CLIENT_APPS, ClientAppId } from '../session/client-app.js';
 import { UnauthorizedAppException } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { TokenPair } from '../contract/auth.contract.js';
+import { AuthSessionMetadata } from '../session/auth-session.store.js';
+import { resolveAuthSigningSecrets } from '../session/auth-secrets.config.js';
 
 export interface RefreshTokenPayload {
   sub: string;
@@ -35,10 +37,19 @@ export class TokenService {
     private readonly sessionStore: AuthSessionStore,
   ) {}
 
+  private get refreshTokenSecret(): string {
+    return resolveAuthSigningSecrets().refreshToken;
+  }
+
   async issueTokens(
     claims: SessionClaims,
     app: ClientAppId,
-    options?: { sessionGroupId?: string },
+    options?: {
+      sessionGroupId?: string;
+      clientType?: 'web' | 'mobile';
+      ipAddress?: string;
+      userAgent?: string;
+    },
   ): Promise<TokenPair> {
     const aud = CLIENT_APPS[app].aud;
     const jti = randomBytes(16).toString('hex');
@@ -49,6 +60,13 @@ export class TokenService {
       jti,
       AuthSessionStore.REFRESH_TTL,
       options?.sessionGroupId,
+      {
+        app,
+        clientType: options?.clientType || 'web',
+        createdAt: Date.now(),
+        ipAddress: options?.ipAddress,
+        userAgent: options?.userAgent,
+      } satisfies AuthSessionMetadata,
     );
 
     return {
@@ -59,7 +77,7 @@ export class TokenService {
       refreshToken: this.jwtService.sign(
         { sub: claims.sub, aud, typ: 'refresh', jti },
         {
-          secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+          secret: this.refreshTokenSecret,
           expiresIn: '30d',
         },
       ),
@@ -82,7 +100,7 @@ export class TokenService {
 
     try {
       const payload = await this.jwtService.verifyAsync<RefreshTokenPayload>(refreshToken, {
-        secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+        secret: this.refreshTokenSecret,
       });
 
       if (
@@ -124,7 +142,7 @@ export class TokenService {
     let payload: RefreshTokenPayload;
     try {
       payload = await this.jwtService.verifyAsync<RefreshTokenPayload>(refreshToken, {
-        secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+        secret: this.refreshTokenSecret,
       });
     } catch {
       throw new UnauthorizedAppException(
@@ -146,6 +164,8 @@ export class TokenService {
       payload.sub,
       payload.jti,
       newJti,
+      AuthSessionStore.REFRESH_TTL,
+      app,
     );
 
     if (!isRotated) {
@@ -171,7 +191,7 @@ export class TokenService {
       refreshToken: this.jwtService.sign(
         { sub: claims.sub, aud, typ: 'refresh', jti: newJti },
         {
-          secret: process.env.JWT_REFRESH_SECRET || 'larisin-default-refresh-secret-2026',
+          secret: this.refreshTokenSecret,
           expiresIn: '30d',
         },
       ),
@@ -215,6 +235,14 @@ export class TokenService {
 
   async revokeAllSessions(userId: string): Promise<void> {
     await this.sessionStore.revokeAllUserSessions(userId);
+  }
+
+  async revokeAppSessions(
+    userId: string,
+    app: ClientAppId,
+    options?: { clientType?: 'web' | 'mobile' },
+  ): Promise<string[]> {
+    return this.sessionStore.revokeAppSessions(userId, app, options);
   }
 
   async verifyAccessToken(token: string, app: ClientAppId): Promise<SessionClaims> {

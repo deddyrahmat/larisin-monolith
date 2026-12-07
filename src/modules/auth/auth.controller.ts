@@ -24,17 +24,23 @@ import {
   RequestStepUpOtpDto,
   ResetPasswordDto,
   VerifyResetPasswordOtpDto,
+  VerifyResetTokenDto,
   ResendResetPasswordOtpDto,
 } from './dto/password.dto.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { OptionalJwtAuthGuard } from './optional-jwt-auth.guard.js';
 import { AuthCookieService } from './session/auth-cookie.service.js';
 import { LogoutDto } from './dto/logout.dto.js';
+import { SsoHandoffDto, SsoVerifyDto } from './dto/sso.dto.js';
 import { resolveClientApp } from './session/client-app.js';
 import type { ClientAppId } from './session/client-app.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import type { AuthUser } from '../../common/decorators/current-user.decorator.js';
-import { UnauthorizedAppException } from '../../core/exceptions/app.exception.js';
+import {
+  BadRequestAppException,
+  ForbiddenAppException,
+  UnauthorizedAppException,
+} from '../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../core/exceptions/error-codes.js';
 import type { RefreshTokenIdentity } from './service/token.service.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -49,7 +55,7 @@ function extractClientMeta(
   body?: unknown,
 ): ClientRequestMeta {
   const resolvedIp = resolveTrustedClientIp(request);
-  const ipAddress = resolvedIp === 'unknown' ? '127.0.0.1' : resolvedIp;
+  const ipAddress = resolvedIp === 'unknown' ? undefined : resolvedIp;
   const userAgent = request.headers['user-agent'] as string | undefined;
 
   const cookieDevice = cookieService.readTrustedDevice(request);
@@ -68,7 +74,13 @@ function extractClientMeta(
     (typeof bodyRecord?.trustedDeviceToken === 'string' ? bodyRecord.trustedDeviceToken : undefined) ||
     cookieDevice?.rawToken;
 
-  return { ipAddress, userAgent, deviceId, trustedDeviceToken };
+  return {
+    clientType: isMobileClient(request, body) ? 'mobile' : 'web',
+    ipAddress,
+    userAgent,
+    deviceId,
+    trustedDeviceToken,
+  };
 }
 
 function isMobileClient(request: FastifyRequest, body?: unknown): boolean {
@@ -84,6 +96,31 @@ function isMobileClient(request: FastifyRequest, body?: unknown): boolean {
   );
 }
 
+function sanitizeWebAuthPayload<
+  T extends {
+    accessToken?: unknown;
+    refreshToken?: unknown;
+    trustedDevice?: {
+      deviceId: string;
+      deviceName: string;
+      rawToken: string;
+    };
+  },
+>(result: T) {
+  const { accessToken: _accessToken, refreshToken: _refreshToken, trustedDevice, ...payload } =
+    result;
+
+  return {
+    ...payload,
+    trustedDevice: trustedDevice
+      ? {
+          deviceId: trustedDevice.deviceId,
+          deviceName: trustedDevice.deviceName,
+        }
+      : undefined,
+  };
+}
+
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -96,15 +133,65 @@ export class AuthController {
   async register(
     @Req() request: FastifyRequest,
     @Body() registerDto: RegisterDto,
+    @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const meta = extractClientMeta(request, this.authCookieService, registerDto);
-    const result = await this.authService.register(registerDto, meta);
+    const app = resolveClientApp(request);
+    if (app !== 'b2c-storefront') {
+      throw new ForbiddenAppException(
+        'Pendaftaran mandiri hanya tersedia melalui Marketplace Larisin.',
+        ErrorCode.FORBIDDEN,
+      );
+    }
+    const result = await this.authService.register(registerDto, meta, app);
+    if (!('autoLoggedIn' in result) || !result.autoLoggedIn) {
+      const { message, ...dataPayload } = result;
+      return { success: true, message, data: dataPayload };
+    }
+
     const { message, ...dataPayload } = result;
-    return {
-      success: true,
-      message,
-      data: dataPayload,
-    };
+    if (result.autoLoggedIn) {
+      const isMobile = isMobileClient(request, registerDto);
+      if (isMobile) {
+        return {
+          success: true,
+          message,
+          data: {
+            ...dataPayload,
+            expiresIn: 900,
+          },
+        };
+      }
+      this.authCookieService.write(response, app, {
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+      });
+      if (result.trustedDevice) {
+        this.authCookieService.writeTrustedDevice(
+          response,
+          result.trustedDevice.deviceId,
+          result.trustedDevice.rawToken,
+        );
+      }
+      const webPayload: Record<string, unknown> = {
+        ...dataPayload,
+        user: result.user,
+      };
+      delete webPayload.accessToken;
+      delete webPayload.refreshToken;
+      if (result.trustedDevice) {
+        webPayload.trustedDevice = {
+          deviceId: result.trustedDevice.deviceId,
+          deviceName: result.trustedDevice.deviceName,
+        };
+      }
+      return {
+        success: true,
+        message,
+        data: webPayload,
+      };
+    }
+    return { success: true, message, data: dataPayload };
   }
 
   @Post(['step-up/request-otp', 'password/otp'])
@@ -125,11 +212,21 @@ export class AuthController {
     @CurrentUser() user: AuthUser,
     @Req() request: FastifyRequest,
     @Body() dto: ChangePasswordDto,
+    @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const userId = user.sub || user.id;
     const meta = extractClientMeta(request, this.authCookieService, dto);
     // On /auth/change-password endpoint, enforce Step-Up OTP
-    return this.authService.changePassword(userId, dto, true, meta);
+    const result = await this.authService.changePassword(
+      userId,
+      dto,
+      { mode: 'STEP_UP_OTP' },
+      meta,
+    );
+    this.authCookieService.clear(response, 'b2c-storefront');
+    this.authCookieService.clear(response, 'b2b-portal');
+    this.authCookieService.clearTrustedDevice(response);
+    return result;
   }
 
   @Post('password')
@@ -139,11 +236,20 @@ export class AuthController {
     @CurrentUser() user: AuthUser,
     @Req() request: FastifyRequest,
     @Body() dto: ChangePasswordDto,
+    @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const userId = user.sub || user.id;
     const meta = extractClientMeta(request, this.authCookieService, dto);
-    // Legacy endpoint verifies OTP if provided, otherwise checks current password
-    return this.authService.changePassword(userId, dto, false, meta);
+    const result = await this.authService.changePassword(
+      userId,
+      dto,
+      { mode: 'DIRECT_HARDENED', tokenIssuedAt: user.iat },
+      meta,
+    );
+    this.authCookieService.clear(response, 'b2c-storefront');
+    this.authCookieService.clear(response, 'b2b-portal');
+    this.authCookieService.clearTrustedDevice(response);
+    return result;
   }
 
   @Post('forgot-password')
@@ -168,10 +274,10 @@ export class AuthController {
     return this.authService.resendResetPasswordOtp(dto);
   }
 
-  @Get('reset-password/verify')
+  @Post('reset-password/verify')
   @HttpCode(HttpStatus.OK)
-  async verifyResetToken(@Query('token') token: string) {
-    return this.authService.verifyResetToken(token);
+  async verifyResetToken(@Body() dto: VerifyResetTokenDto) {
+    return this.authService.verifyResetToken(dto.token);
   }
 
   @Post('reset-password')
@@ -179,9 +285,14 @@ export class AuthController {
   async resetPassword(
     @Req() request: FastifyRequest,
     @Body() dto: ResetPasswordDto,
+    @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const meta = extractClientMeta(request, this.authCookieService, dto);
-    return this.authService.resetPassword(dto, meta.ipAddress, meta.userAgent);
+    const result = await this.authService.resetPassword(dto, meta.ipAddress, meta.userAgent);
+    this.authCookieService.clear(response, 'b2c-storefront');
+    this.authCookieService.clear(response, 'b2b-portal');
+    this.authCookieService.clearTrustedDevice(response);
+    return result;
   }
 
   @Post('verify-otp')
@@ -192,9 +303,22 @@ export class AuthController {
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const meta = extractClientMeta(request, this.authCookieService, dto);
-    const result = await this.authService.verifyOtp(dto, meta);
+    const app = resolveClientApp(request);
+    if (app !== 'b2c-storefront') {
+      throw new ForbiddenAppException(
+        'Verifikasi registrasi mandiri hanya tersedia melalui Marketplace Larisin.',
+        ErrorCode.FORBIDDEN,
+      );
+    }
+    const result = await this.authService.verifyOtp(dto, meta, app);
     const isMobile = isMobileClient(request, dto);
 
+    if (!isMobile) {
+      this.authCookieService.write(response, app, {
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+      });
+    }
     if (result.trustedDevice && !isMobile) {
       this.authCookieService.writeTrustedDevice(
         response,
@@ -203,21 +327,27 @@ export class AuthController {
       );
     }
 
-    return {
-      success: true,
-      message: result.message,
-      data: {
-        user: result.user,
-        trustedDevice: isMobile
-          ? result.trustedDevice
-          : result.trustedDevice
-            ? {
-                deviceId: result.trustedDevice.deviceId,
-                deviceName: result.trustedDevice.deviceName,
-              }
-            : undefined,
-      },
+    const { message, ...dataPayload } = result;
+    if (isMobile) {
+      return {
+        success: true,
+        message,
+        data: { ...dataPayload, expiresIn: 900 },
+      };
+    }
+
+    const webPayload: Record<string, unknown> = {
+      requiresOtp: result.requiresOtp,
+      autoLoggedIn: result.autoLoggedIn,
+      user: result.user,
+      trustedDevice: result.trustedDevice
+        ? {
+            deviceId: result.trustedDevice.deviceId,
+            deviceName: result.trustedDevice.deviceName,
+          }
+        : undefined,
     };
+    return { success: true, message, data: webPayload };
   }
 
   @Post('resend-otp')
@@ -290,12 +420,10 @@ export class AuthController {
       };
     }
 
-    const { accessToken: _at, refreshToken: _rt, ...userResult } = result;
-
     return {
       success: true,
       message: 'Login berhasil',
-      data: userResult,
+      data: sanitizeWebAuthPayload(result),
     };
   }
 
@@ -360,19 +488,18 @@ export class AuthController {
       };
     }
 
-    const { accessToken: _at, refreshToken: _rt, ...userResult } = result;
-
     return {
       success: true,
       message: 'Login berhasil diverifikasi',
-      data: userResult,
+      data: sanitizeWebAuthPayload(result),
     };
   }
 
   @Post(['login-otp/resend', 'resend-login-otp'])
   @HttpCode(HttpStatus.OK)
-  async resendLoginOtp(@Body() dto: ResendOtpDto) {
-    const result = await this.authService.resendLoginOtp(dto);
+  async resendLoginOtp(@Req() request: FastifyRequest, @Body() dto: ResendOtpDto) {
+    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const result = await this.authService.resendLoginOtp(dto, meta);
     return {
       success: true,
       message: result.message,
@@ -480,9 +607,19 @@ export class AuthController {
   @Get('security-audit')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  async getSecurityAudit(@CurrentUser() user: AuthUser) {
+  async getSecurityAudit(
+    @CurrentUser() user: AuthUser,
+    @Query('limit') rawLimit?: string,
+  ) {
+    const limit = rawLimit === undefined ? 20 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+      throw new BadRequestAppException(
+        'Parameter limit harus berupa angka antara 1 dan 50.',
+        ErrorCode.BAD_REQUEST,
+      );
+    }
     const userId = user.sub || user.id;
-    return this.authService.getSecurityAudit(userId);
+    return this.authService.getSecurityAudit(userId, limit);
   }
 
   @Get('trusted-devices')
@@ -507,10 +644,15 @@ export class AuthController {
     @CurrentUser() user: AuthUser,
     @Req() request: FastifyRequest,
     @Param('deviceId') deviceId: string,
+    @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const meta = extractClientMeta(request, this.authCookieService);
     const userId = user.sub || user.id;
-    return this.authService.revokeTrustedDevice(userId, deviceId, meta);
+    const result = await this.authService.revokeTrustedDevice(userId, deviceId, meta);
+    if (this.authCookieService.readTrustedDevice(request)?.deviceId === deviceId) {
+      this.authCookieService.clearTrustedDevice(response);
+    }
+    return result;
   }
 
   @Delete('trusted-devices')
@@ -519,10 +661,13 @@ export class AuthController {
   async revokeAllTrustedDevices(
     @CurrentUser() user: AuthUser,
     @Req() request: FastifyRequest,
+    @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const meta = extractClientMeta(request, this.authCookieService);
     const userId = user.sub || user.id;
-    return this.authService.revokeAllTrustedDevices(userId, meta);
+    const result = await this.authService.revokeAllTrustedDevices(userId, meta);
+    this.authCookieService.clearTrustedDevice(response);
+    return result;
   }
 
   @Post('logout')
@@ -594,8 +739,19 @@ export class AuthController {
     }
 
     const logoutResult = userId
-      ? await this.authService.logout(userId, app, scope, targetJtis)
-      : { revokedSession: false, revokedLinkedSessions: 0 };
+      ? await this.authService.logout(
+          userId,
+          app,
+          scope,
+          targetJtis,
+          isMobileClient(request, body) ? 'mobile' : 'web',
+        )
+      : {
+          revokedSession: false,
+          revokedLinkedSessions: 0,
+          revokedB2cSessions: 0,
+          vendorCrossAppLogout: false,
+        };
 
     if (scope === 'all') {
       this.authCookieService.clear(response, 'b2b-portal');
@@ -613,6 +769,9 @@ export class AuthController {
     }
 
     this.authCookieService.clear(response, app);
+    if (logoutResult.vendorCrossAppLogout) {
+      this.authCookieService.clear(response, 'b2c-storefront');
+    }
     if (matchedCounterpart && !isMobileClient(request, body)) {
       this.authCookieService.clear(response, counterpartApp);
     }
@@ -623,6 +782,7 @@ export class AuthController {
         scope: 'current',
         revokedSession: logoutResult.revokedSession,
         revokedLinkedSessions: logoutResult.revokedLinkedSessions,
+        revokedB2cSessions: logoutResult.revokedB2cSessions || 0,
       },
     };
   }
@@ -647,7 +807,11 @@ export class AuthController {
 
       if (!isMobile) {
         this.authCookieService.write(response, app, tokens);
-        return { success: true, message: 'Token berhasil diperbarui' };
+        return {
+          success: true,
+          message: 'Token berhasil diperbarui',
+          data: { refreshed: true },
+        };
       }
 
       return {
@@ -670,9 +834,16 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   async ssoHandoff(
+    @Req() request: FastifyRequest,
     @CurrentUser() user: AuthUser,
-    @Body() body?: { target?: 'seller-center'; next?: string },
+    @Body() body?: SsoHandoffDto,
   ) {
+    if (resolveClientApp(request) !== 'b2c-storefront') {
+      throw new ForbiddenAppException(
+        'SSO handoff hanya diizinkan dari Storefront B2C.',
+        ErrorCode.FORBIDDEN,
+      );
+    }
     const userId = user.sub || user.id;
     const sourceSid = typeof user.sid === 'string' ? user.sid : undefined;
     const result = await this.authService.ssoHandoff(
@@ -692,11 +863,15 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async ssoVerify(
     @Req() request: FastifyRequest,
-    @Body() body: { ssoToken: string },
+    @Body() body: SsoVerifyDto,
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
-    const app = resolveClientApp(request);
-    const result = await this.authService.ssoExchange(body.ssoToken);
+    const app: ClientAppId = 'b2b-portal';
+    const meta = extractClientMeta(request, this.authCookieService);
+    const result = await this.authService.ssoExchange(body.ssoToken, {
+      ...meta,
+      clientType: 'web',
+    });
 
     this.authCookieService.write(response, app, {
       accessToken: result.accessToken,

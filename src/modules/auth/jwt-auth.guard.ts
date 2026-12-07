@@ -11,6 +11,7 @@ import { ErrorCode } from '../../core/exceptions/error-codes.js';
 import { AuthCookieService } from './session/auth-cookie.service.js';
 import { AuthSessionStore } from './session/auth-session.store.js';
 import { resolveClientApp, CLIENT_APPS } from './session/client-app.js';
+import { resolveAuthSigningSecrets } from './session/auth-secrets.config.js';
 
 interface RequestWithUser extends FastifyRequest {
   user?: Record<string, unknown>;
@@ -47,9 +48,10 @@ export class JwtAuthGuard implements CanActivate {
         aud?: string;
         [key: string]: unknown;
       }>(token, {
-        secret:
-          this.configService.get<string>('JWT_SECRET') ||
-          'larisin-default-jwt-secret-2026',
+        secret: resolveAuthSigningSecrets({
+          accessTokenSecret: this.configService.get<string>('JWT_SECRET'),
+          refreshTokenSecret: this.configService.get<string>('JWT_REFRESH_SECRET'),
+        }).accessToken,
       });
 
       // If it's the new style token, check type and audience

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -28,22 +28,29 @@ import { OtpPurpose } from '../notification/dto/otp.dto.js';
 import { OtpService } from '../notification/service/otp.service.js';
 import { RedisService } from '../notification/service/redis.service.js';
 import { AuthClaimsService, SessionClaims } from './session/auth-claims.service.js';
-import { isPlatformAdminOrStaff } from '../../core/auth/portal-policy.js';
+import {
+  isPlatformAdminOrStaff,
+  isVendorAccount,
+  isPrivilegedAccount,
+} from '../../core/auth/portal-policy.js';
 import { ClientAppId } from './session/client-app.js';
 import { TrustedDeviceService } from './session/trusted-device.service.js';
 import { SecurityAuditService } from './session/security-audit.service.js';
 import { AuthSessionStore } from './session/auth-session.store.js';
 import { TokenService } from './service/token.service.js';
+import { BruteForceProtectionService } from './service/brute-force-protection.service.js';
 import type { RefreshTokenIdentity } from './service/token.service.js';
 import { PasswordAuthService, ClientRequestMeta } from './service/password-auth.service.js';
 import { OtpAuthService } from './service/otp-auth.service.js';
 import { RegisterService } from './service/register.service.js';
 import { TokenPair } from './contract/auth.contract.js';
+import { resolveOtpSecretSalt } from './session/auth-secrets.config.js';
 
 export type { ClientRequestMeta };
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private static readonly GENERIC_RESET_OTP_MESSAGE =
     'Jika alamat email Anda terdaftar dan aktif, kode OTP verifikasi 6 digit telah dikirimkan ke email Anda. Berlaku selama 5 menit.';
 
@@ -59,6 +66,7 @@ export class AuthService {
     private readonly securityAuditService: SecurityAuditService,
     private readonly sessionStore: AuthSessionStore,
     private readonly tokenService: TokenService,
+    private readonly bruteForce: BruteForceProtectionService,
     private readonly passwordAuthService: PasswordAuthService,
     private readonly otpAuthService: OtpAuthService,
     private readonly registerService: RegisterService,
@@ -80,14 +88,19 @@ export class AuthService {
     return this.otpAuthService.verifyLoginOtp(dto, app, meta);
   }
 
-  async resendLoginOtp(dto: ResendOtpDto) {
-    return this.otpAuthService.resendLoginOtp(dto);
+  async resendLoginOtp(dto: ResendOtpDto, meta?: ClientRequestMeta) {
+    return this.otpAuthService.resendLoginOtp(dto, meta);
   }
 
   async issueTokens(
     claims: SessionClaims,
     app: ClientAppId,
-    options?: { sessionGroupId?: string },
+    options?: {
+      sessionGroupId?: string;
+      clientType?: 'web' | 'mobile';
+      ipAddress?: string;
+      userAgent?: string;
+    },
   ): Promise<TokenPair> {
     return this.tokenService.issueTokens(claims, app, options);
   }
@@ -116,19 +129,51 @@ export class AuthService {
     app: ClientAppId,
     scope: 'current' | 'all' = 'current',
     jtiOrJtis?: string | string[],
+    clientType: 'web' | 'mobile' = 'web',
   ) {
     let revokedLinkedSessions = 0;
+    let revokedB2cSessions = 0;
+    let vendorCrossAppLogout = false;
     if (scope === 'all') {
       await this.tokenService.revokeAllSessions(userId);
       await this.trustedDeviceService.revokeAllDevices(userId);
+      this.emitSessionsRevoked(userId, 'GLOBAL_LOGOUT', [
+        'b2c-storefront',
+        'b2b-portal',
+      ]);
     } else {
       const targetJtis = [...new Set(
         (Array.isArray(jtiOrJtis) ? jtiOrJtis : [jtiOrJtis]).filter(
           (jti): jti is string => typeof jti === 'string' && jti.length > 0,
         ),
       )];
+      if (app === 'b2b-portal' && clientType === 'web') {
+        const loaded = await this.claimsService.loadUserWithClaims(userId);
+        vendorCrossAppLogout = Boolean(
+          loaded &&
+            isVendorAccount(
+              loaded.claims.primaryRole,
+              loaded.claims.global_permissions,
+              loaded.claims.tenant_permissions,
+            ),
+        );
+        if (vendorCrossAppLogout) {
+          const revokedB2cJtis = await this.tokenService.revokeAppSessions(
+            userId,
+            'b2c-storefront',
+            { clientType: 'web' },
+          );
+          revokedB2cSessions = revokedB2cJtis.length;
+        }
+      }
       for (const jti of targetJtis) {
         revokedLinkedSessions += await this.tokenService.revokeSessionOrGroup(userId, jti);
+      }
+      if (vendorCrossAppLogout) {
+        this.emitSessionsRevoked(userId, 'VENDOR_LOGOUT', [
+          'b2b-portal',
+          'b2c-storefront',
+        ]);
       }
     }
 
@@ -136,6 +181,20 @@ export class AuthService {
       where: { id: userId, deletedAt: null },
       select: { email: true },
     });
+
+    if (vendorCrossAppLogout) {
+      await this.securityAuditService.recordEvent({
+        userId,
+        email: user?.email || 'unknown',
+        action: 'VENDOR_CROSS_APP_LOGOUT',
+        status: 'SUCCESS',
+        details: {
+          sourceApp: app,
+          revokedApps: ['b2b-portal', 'b2c-storefront'],
+          revokedB2cSessions,
+        },
+      });
+    }
 
     await this.securityAuditService.recordEvent({
       userId,
@@ -147,6 +206,7 @@ export class AuthService {
         app,
         revokedSession: revokedLinkedSessions > 0 || scope === 'all',
         revokedLinkedSessions,
+        revokedB2cSessions,
       },
     });
 
@@ -155,6 +215,8 @@ export class AuthService {
       message: `Logout dari ${app} berhasil`,
       revokedSession: revokedLinkedSessions > 0 || scope === 'all',
       revokedLinkedSessions,
+      revokedB2cSessions,
+      vendorCrossAppLogout,
     };
   }
 
@@ -162,8 +224,12 @@ export class AuthService {
   // User Registration (Modular Delegation)
   // ==========================================
 
-  async register(registerDto: RegisterDto, meta?: ClientRequestMeta) {
-    return this.registerService.register(registerDto, meta);
+  async register(
+    registerDto: RegisterDto,
+    meta?: ClientRequestMeta,
+    app: ClientAppId = 'b2c-storefront',
+  ) {
+    return this.registerService.register(registerDto, meta, app);
   }
 
   // ==========================================
@@ -173,13 +239,18 @@ export class AuthService {
   async changePassword(
     userId: string,
     dto: ChangePasswordDto,
-    requireStepUpOtp = false,
+    options: {
+      mode: 'STEP_UP_OTP' | 'DIRECT_HARDENED';
+      tokenIssuedAt?: number;
+    },
     meta?: ClientRequestMeta,
   ) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user || user.deletedAt || !user.isActive) {
+    const loaded = await this.claimsService.loadUserWithClaims(userId);
+    if (!loaded) {
       throw new UnauthorizedAppException('Sesi tidak valid atau user tidak ditemukan', ErrorCode.UNAUTHORIZED);
     }
+    const { user, claims } = loaded;
+    await this.bruteForce.assertNotLocked(user.email);
 
     const oldPass = dto.currentPassword || dto.oldPassword;
     if (!oldPass) {
@@ -188,7 +259,19 @@ export class AuthService {
 
     const isMatch = await bcryptjs.compare(oldPass, user.password);
     if (!isMatch) {
-      throw new BadRequestAppException('Password saat ini tidak sesuai', ErrorCode.UNAUTHORIZED);
+      await this.bruteForce.handleFailedAttempt(user.email, {
+        userId: user.id,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        details: { reason: 'Invalid current password on password change' },
+      }, { mode: 'current_password' });
+    }
+
+    if (dto.newPassword === oldPass) {
+      throw new BadRequestAppException(
+        'Kata sandi baru tidak boleh sama dengan kata sandi saat ini.',
+        ErrorCode.BAD_REQUEST,
+      );
     }
 
     if (
@@ -206,26 +289,69 @@ export class AuthService {
     }
 
     const otpCode = dto.otp || dto.otpCode;
-    if (requireStepUpOtp && !otpCode) {
+    const enforcePrivileged2fa =
+      this.config.get<string>('ENFORCE_PRIVILEGED_2FA') === 'true';
+    const isPrivileged = isPrivilegedAccount(
+      claims.primaryRole,
+      claims.global_permissions,
+      claims.tenant_permissions,
+    );
+    let effectiveMode: 'STEP_UP_OTP' | 'DIRECT_PASSWORD' =
+      options.mode === 'STEP_UP_OTP' || otpCode ? 'STEP_UP_OTP' : 'DIRECT_PASSWORD';
+
+    if (options.mode === 'STEP_UP_OTP' && !otpCode) {
       throw new BadRequestAppException(
         'Kode OTP verifikasi wajib diisi untuk mengubah kata sandi.',
         ErrorCode.STEP_UP_OTP_REQUIRED,
       );
     }
 
-    if (otpCode) {
-      const hasCriticalOtp = await this.redis.get(
-        `otp:data:${user.email.toLowerCase()}:${OtpPurpose.CRITICAL_OPERATION}`,
-      );
-      const targetPurpose = hasCriticalOtp
-        ? OtpPurpose.CRITICAL_OPERATION
-        : OtpPurpose.PASSWORD_RESET;
+    if (!otpCode && options.mode === 'DIRECT_HARDENED') {
+      if (isPrivileged && enforcePrivileged2fa) {
+        throw new BadRequestAppException(
+          'Akun Admin dan Merchant wajib menggunakan verifikasi Step-Up OTP untuk mengubah kata sandi.',
+          ErrorCode.STEP_UP_OTP_REQUIRED,
+        );
+      }
 
+      const maxAgeSeconds = Number(
+        this.config.get<string>('PASSWORD_DIRECT_MAX_SESSION_AGE_SEC') || 900,
+      );
+      const issuedAt = options.tokenIssuedAt;
+      const sessionAgeSeconds =
+        typeof issuedAt === 'number' ? Math.floor(Date.now() / 1000) - issuedAt : Infinity;
+      const isFreshSession =
+        Number.isFinite(maxAgeSeconds) &&
+        maxAgeSeconds > 0 &&
+        sessionAgeSeconds >= 0 &&
+        sessionAgeSeconds <= maxAgeSeconds;
+      const hasTrustedDevice = Boolean(
+        !isFreshSession &&
+          meta?.deviceId &&
+          meta.trustedDeviceToken &&
+          (await this.trustedDeviceService.verifyDevice(
+            user.id,
+            meta.deviceId,
+            meta.trustedDeviceToken,
+            meta.ipAddress,
+          )),
+      );
+
+      if (!isFreshSession && !hasTrustedDevice) {
+        throw new BadRequestAppException(
+          'Demi keamanan, sesi Anda memerlukan verifikasi Step-Up OTP sebelum mengubah kata sandi.',
+          ErrorCode.STEP_UP_OTP_REQUIRED,
+        );
+      }
+    }
+
+    if (otpCode) {
       await this.otpService.verifyOtp({
         identifier: user.email,
         otp: otpCode,
-        purpose: targetPurpose,
+        purpose: OtpPurpose.CRITICAL_OPERATION,
       });
+      effectiveMode = 'STEP_UP_OTP';
     }
 
     const hashedPassword = await bcryptjs.hash(dto.newPassword, 10);
@@ -234,9 +360,14 @@ export class AuthService {
       data: { password: hashedPassword },
     });
 
-    // Enterprise Security 2026: Stateful session invalidation in Redis across all devices
+    await this.bruteForce.handleSuccess(user.email);
     await this.tokenService.revokeAllSessions(user.id);
+    await this.trustedDeviceService.revokeAllDevices(user.id);
     await this.sessionStore.clearPreAuth(user.email);
+    this.emitSessionsRevoked(user.id, 'PASSWORD_CHANGED', [
+      'b2c-storefront',
+      'b2b-portal',
+    ]);
 
     await this.securityAuditService.recordEvent({
       userId: user.id,
@@ -245,11 +376,31 @@ export class AuthService {
       status: 'SUCCESS',
       ipAddress: meta?.ipAddress,
       userAgent: meta?.userAgent,
+      details: { mode: effectiveMode, otpVerified: Boolean(otpCode) },
     });
 
+    if (effectiveMode === 'DIRECT_PASSWORD') {
+      this.eventEmitter.emit('security.alert', {
+        type: 'ACCOUNT_SECURITY_ALERT',
+        userId: user.id,
+        email: user.email,
+        action: 'PASSWORD_CHANGED',
+        reason:
+          'Kata sandi akun Anda diubah tanpa verifikasi OTP. Jika bukan Anda, segera reset kata sandi.',
+        ipAddress: meta?.ipAddress || 'Tidak diketahui',
+        userAgent: meta?.userAgent || 'Tidak diketahui',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
     return {
-      success: true,
-      message: 'Kata sandi akun Anda berhasil diperbarui.',
+      message: 'Kata sandi akun Anda berhasil diperbarui. Seluruh sesi aktif telah diakhiri demi keamanan.',
+      data: {
+        passwordUpdated: true,
+        sessionsRevoked: true,
+        trustedDevicesRevoked: true,
+        mode: effectiveMode,
+      },
     };
   }
 
@@ -259,14 +410,9 @@ export class AuthService {
       throw new UnauthorizedAppException('Sesi tidak valid atau user tidak ditemukan', ErrorCode.UNAUTHORIZED);
     }
 
-    const purpose =
-      dto?.purpose === OtpPurpose.PASSWORD_RESET
-        ? OtpPurpose.PASSWORD_RESET
-        : OtpPurpose.CRITICAL_OPERATION;
-
     const otpResult = await this.otpService.sendOtp({
       identifier: user.email,
-      purpose,
+      purpose: OtpPurpose.CRITICAL_OPERATION,
       name: user.name,
       channel: dto?.channel,
     });
@@ -282,8 +428,12 @@ export class AuthService {
     };
   }
 
-  async verifyOtp(dto: VerifyOtpDto, meta?: ClientRequestMeta) {
-    return this.registerService.verifyRegistrationOtp(dto, meta);
+  async verifyOtp(
+    dto: VerifyOtpDto,
+    meta?: ClientRequestMeta,
+    app: ClientAppId = 'b2c-storefront',
+  ) {
+    return this.registerService.verifyRegistrationOtp(dto, meta, app);
   }
 
   async resendOtp(dto: ResendOtpDto) {
@@ -309,14 +459,14 @@ export class AuthService {
     };
   }
 
-  async getSecurityAudit(userId: string) {
+  async getSecurityAudit(userId: string, limit = 20) {
     const user = await this.prisma.user.findFirst({
       where: { id: userId, deletedAt: null },
     });
     const events = await this.securityAuditService.getRecentActivities(
       userId,
       user?.email,
-      20,
+      limit,
     );
     return {
       events,
@@ -354,8 +504,8 @@ export class AuthService {
       });
     }
     return {
-      success: true,
       message: 'Perangkat berhasil dicabut dari daftar perangkat tepercaya.',
+      data: { revoked: true, deviceId },
     };
   }
 
@@ -376,8 +526,8 @@ export class AuthService {
       });
     }
     return {
-      success: true,
       message: 'Semua perangkat tepercaya berhasil dicabut.',
+      data: { revokedAll: true },
     };
   }
 
@@ -413,6 +563,13 @@ export class AuthService {
       JSON.stringify({ userId, target, sourceSessionJti, sessionGroupId }),
       60,
     );
+    await this.securityAuditService.recordEvent({
+      userId,
+      email: claims.email,
+      action: 'SSO_HANDOFF_INITIATED',
+      status: 'SUCCESS',
+      details: { target },
+    });
     const SSO_NEXT_ALLOWLIST = ['/', '/onboarding', '/settings/verification'];
     const safeNext = SSO_NEXT_ALLOWLIST.includes(next ?? '') ? next : '/';
     const sellerCenterBaseUrl = (
@@ -430,67 +587,108 @@ export class AuthService {
     return this.ssoExchange(ssoToken);
   }
 
-  async ssoExchange(token: string) {
-    const raw = await this.redis.get(`sso:${token}`);
-    if (raw) await this.redis.del(`sso:${token}`);
-    if (!raw) throw new UnauthorizedAppException('Token SSO tidak valid atau sudah dipakai', ErrorCode.INVALID_TOKEN);
-
-    let userId: string;
-    let sourceSessionJti: string | undefined;
-    let sessionGroupId: string | undefined;
+  async ssoExchange(token: string, meta?: ClientRequestMeta) {
+    let auditUserId: string | undefined;
+    let auditEmail = 'unknown';
     try {
-      const parsed = JSON.parse(raw) as {
-        userId?: unknown;
-        sourceSessionJti?: unknown;
-        sessionGroupId?: unknown;
-      };
-      if (typeof parsed.userId !== 'string' || !parsed.userId) {
-        throw new Error('Missing user id');
+      const raw = await this.redis.getClient().eval(
+        "local value = redis.call('GET', KEYS[1]); if value then redis.call('DEL', KEYS[1]); end; return value",
+        1,
+        `sso:${token}`,
+      ) as string | null;
+      if (!raw) {
+        throw new UnauthorizedAppException(
+          'Token SSO tidak valid atau sudah dipakai',
+          ErrorCode.SSO_TOKEN_INVALID,
+        );
       }
-      userId = parsed.userId;
-      sourceSessionJti =
-        typeof parsed.sourceSessionJti === 'string' ? parsed.sourceSessionJti : undefined;
-      sessionGroupId =
-        typeof parsed.sessionGroupId === 'string' ? parsed.sessionGroupId : undefined;
-    } catch {
-      throw new UnauthorizedAppException('Format token tidak valid', ErrorCode.INVALID_TOKEN);
+
+      let userId: string;
+      let sourceSessionJti: string | undefined;
+      let sessionGroupId: string | undefined;
+      try {
+        const parsed = JSON.parse(raw) as {
+          userId?: unknown;
+          sourceSessionJti?: unknown;
+          sessionGroupId?: unknown;
+        };
+        if (typeof parsed.userId !== 'string' || !parsed.userId) {
+          throw new Error('Missing user id');
+        }
+        userId = parsed.userId;
+        sourceSessionJti =
+          typeof parsed.sourceSessionJti === 'string' ? parsed.sourceSessionJti : undefined;
+        sessionGroupId =
+          typeof parsed.sessionGroupId === 'string' ? parsed.sessionGroupId : undefined;
+      } catch {
+        throw new UnauthorizedAppException('Format token tidak valid', ErrorCode.SSO_TOKEN_INVALID);
+      }
+
+      auditUserId = userId;
+      if (
+        sourceSessionJti &&
+        !(await this.tokenService.isAccessSessionValid(userId, sourceSessionJti))
+      ) {
+        throw new UnauthorizedAppException(
+          'Sesi login tidak valid atau telah dicabut.',
+          ErrorCode.SSO_TOKEN_INVALID,
+        );
+      }
+
+      const loaded = await this.claimsService.loadUserWithClaims(userId);
+      if (!loaded) {
+        throw new UnauthorizedAppException(
+          'Pengguna tidak valid atau tidak aktif',
+          ErrorCode.UNAUTHORIZED,
+        );
+      }
+      const { user, claims } = loaded;
+      auditEmail = user.email;
+
+      if (isPlatformAdminOrStaff(claims.primaryRole, claims.global_permissions)) {
+        throw new ForbiddenAppException(
+          'Akun Admin/Staf Platform tidak diperbolehkan mengakses Seller Center atau mengelola toko.',
+          ErrorCode.SELLER_CENTER_NOT_ELIGIBLE,
+        );
+      }
+
+      const tokens = await this.issueTokens(claims, 'b2b-portal', {
+        sessionGroupId,
+        clientType: meta?.clientType || 'web',
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      });
+      await this.securityAuditService.recordEvent({
+        userId,
+        email: auditEmail,
+        action: 'SSO_EXCHANGE_SUCCESS',
+        status: 'SUCCESS',
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        details: { target: 'b2b-portal' },
+      });
+      return {
+        user: {
+          id: user.id,
+          name: user.name,
+          role: claims.primaryRole,
+          avatarUrl: user.profile?.profileImage || null,
+          ...claims,
+        },
+        ...tokens,
+      };
+    } catch (error) {
+      await this.securityAuditService.recordEvent({
+        userId: auditUserId,
+        email: auditEmail,
+        action: 'SSO_EXCHANGE_FAILED',
+        status: 'FAILED',
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        details: { target: 'b2b-portal' },
+      });
+      throw error;
     }
-
-    if (
-      sourceSessionJti &&
-      !(await this.tokenService.isAccessSessionValid(userId, sourceSessionJti))
-    ) {
-      throw new UnauthorizedAppException(
-        'Sesi login tidak valid atau telah dicabut.',
-        ErrorCode.INVALID_TOKEN,
-      );
-    }
-
-    const claims = await this.claimsService.build(userId);
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-
-    if (!user || !user.isActive) {
-      throw new UnauthorizedAppException('Pengguna tidak valid atau tidak aktif', ErrorCode.UNAUTHORIZED);
-    }
-
-    if (isPlatformAdminOrStaff(claims.primaryRole, claims.global_permissions)) {
-      throw new ForbiddenAppException(
-        'Akun Admin/Staf Platform tidak diperbolehkan mengakses Seller Center atau mengelola toko.',
-        ErrorCode.SELLER_CENTER_NOT_ELIGIBLE,
-      );
-    }
-
-    const tokens = await this.issueTokens(claims, 'b2b-portal', {
-      sessionGroupId,
-    });
-    return {
-      user: {
-        id: user.id,
-        name: user.name,
-        ...claims,
-      },
-      ...tokens,
-    };
   }
 
   // ==========================================
@@ -508,7 +706,7 @@ export class AuthService {
 
     // Defensive Anti-User Enumeration (Standar OWASP 2026):
     if (!user || !user.isActive || user.deletedAt) {
-      await this.redis.set(`otp:cooldown:${normalizedEmail}`, '1', 60);
+      await this.recordUnknownResetOtpRequest(normalizedEmail);
       return {
         success: true,
         message: AuthService.GENERIC_RESET_OTP_MESSAGE,
@@ -575,9 +773,7 @@ export class AuthService {
 
     // 3. Generate High-Entropy Cryptographic Token (32-byte CSPRNG)
     const rawToken = randomBytes(32).toString('hex');
-    const salt =
-      this.config.get<string>('OTP_SECRET_SALT') ||
-      'larisin-security-otp-salt-2026';
+    const salt = resolveOtpSecretSalt(this.config.get<string>('OTP_SECRET_SALT'));
     const tokenHash = createHash('sha256')
       .update(rawToken + salt)
       .digest('hex');
@@ -612,7 +808,7 @@ export class AuthService {
 
     // Defensive anti-enumeration
     if (!user || !user.isActive || user.deletedAt) {
-      await this.redis.set(`otp:cooldown:${normalizedEmail}`, '1', 60);
+      await this.recordUnknownResetOtpRequest(normalizedEmail);
       return {
         success: true,
         message: AuthService.GENERIC_RESET_OTP_MESSAGE,
@@ -665,6 +861,15 @@ export class AuthService {
     }
   }
 
+  private async recordUnknownResetOtpRequest(email: string): Promise<void> {
+    await this.redis.set(`otp:cooldown:${email}`, '1', 60);
+    const hourlyKey = `otp:hourly:${email}`;
+    const count = await this.redis.incr(hourlyKey);
+    if (count === 1) {
+      await this.redis.getClient().expire(hourlyKey, 3600);
+    }
+  }
+
   async verifyResetToken(token: string) {
     if (!token || typeof token !== 'string' || token.trim().length === 0) {
       throw new BadRequestAppException(
@@ -673,9 +878,7 @@ export class AuthService {
       );
     }
 
-    const salt =
-      this.config.get<string>('OTP_SECRET_SALT') ||
-      'larisin-security-otp-salt-2026';
+    const salt = resolveOtpSecretSalt(this.config.get<string>('OTP_SECRET_SALT'));
     const tokenHash = createHash('sha256')
       .update(token.trim() + salt)
       .digest('hex');
@@ -727,9 +930,7 @@ export class AuthService {
       );
     }
 
-    const salt =
-      this.config.get<string>('OTP_SECRET_SALT') ||
-      'larisin-security-otp-salt-2026';
+    const salt = resolveOtpSecretSalt(this.config.get<string>('OTP_SECRET_SALT'));
     const tokenHash = createHash('sha256')
       .update(dto.token.trim() + salt)
       .digest('hex');
@@ -790,6 +991,11 @@ export class AuthService {
     await this.redis.del(`password_reset:user:${user.id}`);
     await this.sessionStore.clearPreAuth(payload.email);
     await this.tokenService.revokeAllSessions(user.id);
+    await this.trustedDeviceService.revokeAllDevices(user.id);
+    this.emitSessionsRevoked(user.id, 'PASSWORD_RESET', [
+      'b2c-storefront',
+      'b2b-portal',
+    ]);
 
     await this.securityAuditService.recordEvent({
       userId: user.id,
@@ -801,8 +1007,28 @@ export class AuthService {
     });
 
     return {
-      success: true,
       message: 'Kata sandi berhasil diperbarui. Silakan masuk menggunakan kata sandi baru Anda.',
+      data: { passwordUpdated: true, sessionsRevoked: true },
     };
+  }
+
+  private emitSessionsRevoked(
+    userId: string,
+    reason: string,
+    revokedApps: ClientAppId[],
+  ): void {
+    try {
+      this.eventEmitter.emit('auth.sessions_revoked', {
+        userId,
+        reason,
+        revokedApps,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `Failed to publish session revocation for user ${userId} (${reason}): ${message}`,
+      );
+    }
   }
 }

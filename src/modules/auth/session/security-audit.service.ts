@@ -20,7 +20,12 @@ export type SecurityAuditAction =
   | 'PASSWORD_RESET_REQUESTED'
   | 'PASSWORD_RESET_SUCCESS'
   | 'PASSWORD_CHANGED'
-  | 'LOGOUT';
+  | 'LOGOUT'
+  | 'SSO_HANDOFF_INITIATED'
+  | 'SSO_EXCHANGE_SUCCESS'
+  | 'SSO_EXCHANGE_FAILED'
+  | 'OTP_LOCKED_OUT'
+  | 'VENDOR_CROSS_APP_LOGOUT';
 
 export interface SecurityAuditEvent {
   userId?: string;

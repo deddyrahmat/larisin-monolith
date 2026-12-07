@@ -24,6 +24,14 @@ export interface RegisterRateLimitResult {
   remainingSeconds: number;
 }
 
+export interface AuthSessionMetadata {
+  app: 'b2c-storefront' | 'b2b-portal';
+  clientType: 'web' | 'mobile';
+  createdAt: number;
+  ipAddress?: string;
+  userAgent?: string;
+}
+
 const ROTATE_REFRESH_TOKEN_SCRIPT = `
 local oldKey = KEYS[1]
 local newKey = KEYS[2]
@@ -37,6 +45,24 @@ local newJti = ARGV[3]
 local refreshTtl = tonumber(ARGV[4])
 local graceTtl = tonumber(ARGV[5])
 local rotatedSetTtl = tonumber(ARGV[6])
+local fallbackApp = ARGV[7]
+local fallbackClientType = ARGV[8]
+
+local function writeRotatedSession(sourceRaw)
+  local metadata = {}
+  if sourceRaw and sourceRaw ~= '1' then
+    local ok, parsed = pcall(cjson.decode, sourceRaw)
+    if ok and type(parsed) == 'table' then metadata = parsed end
+  end
+  metadata.app = metadata.app or fallbackApp
+  metadata.clientType = metadata.clientType or fallbackClientType
+  metadata.createdAt = metadata.createdAt or tonumber(ARGV[9])
+  local appKey = 'auth:user_app_sessions:' .. userId .. ':' .. metadata.app
+  redis.call('SET', newKey, cjson.encode(metadata), 'EX', refreshTtl)
+  redis.call('SADD', appKey, newJti)
+  redis.call('SREM', appKey, oldJti)
+  redis.call('EXPIRE', appKey, refreshTtl)
+end
 
 local function preserveSessionGroup(sourceJti)
   local groupId = redis.call('GET', 'auth:session:group:' .. userId .. ':' .. sourceJti)
@@ -51,12 +77,13 @@ local function preserveSessionGroup(sourceJti)
 end
 
 if redis.call('EXISTS', oldKey) == 1 then
+  local sourceRaw = redis.call('GET', oldKey)
   redis.call('DEL', oldKey)
   redis.call('SET', rotatedKey, newJti, 'EX', graceTtl)
   redis.call('SADD', rotatedSetKey, oldJti)
   redis.call('EXPIRE', rotatedSetKey, rotatedSetTtl)
   redis.call('SET', predecessorKey, oldJti, 'EX', graceTtl)
-  redis.call('SET', newKey, '1', 'EX', refreshTtl)
+  writeRotatedSession(sourceRaw)
   redis.call('SADD', userSessionsKey, newJti)
   redis.call('SREM', userSessionsKey, oldJti)
   redis.call('EXPIRE', userSessionsKey, refreshTtl)
@@ -67,7 +94,8 @@ end
 local mappedJti = redis.call('GET', rotatedKey)
 if mappedJti then
   if redis.call('EXISTS', 'auth:session:' .. userId .. ':' .. mappedJti) == 1 then
-    redis.call('SET', newKey, '1', 'EX', refreshTtl)
+    local sourceRaw = redis.call('GET', 'auth:session:' .. userId .. ':' .. mappedJti)
+    writeRotatedSession(sourceRaw)
     redis.call('SADD', userSessionsKey, newJti)
     redis.call('EXPIRE', userSessionsKey, refreshTtl)
     redis.call('SET', predecessorKey, oldJti, 'EX', graceTtl)
@@ -96,6 +124,13 @@ const REVOKE_SESSION_SCRIPT = `
 local userId = ARGV[1]
 local jti = ARGV[2]
 local previousJti = redis.call('GET', KEYS[5])
+local raw = redis.call('GET', KEYS[1])
+if raw and raw ~= '1' then
+  local ok, metadata = pcall(cjson.decode, raw)
+  if ok and metadata.app then
+    redis.call('SREM', 'auth:user_app_sessions:' .. userId .. ':' .. metadata.app, jti)
+  end
+end
 redis.call('DEL', KEYS[1], KEYS[3], KEYS[5])
 redis.call('SREM', KEYS[2], jti)
 redis.call('SREM', KEYS[4], jti)
@@ -131,6 +166,9 @@ for _, jti in ipairs(rotatedIds) do
   redis.call('DEL', 'auth:session:group:' .. userId .. ':' .. jti)
 end
 redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[5])
+redis.call('DEL',
+  'auth:user_app_sessions:' .. userId .. ':b2c-storefront',
+  'auth:user_app_sessions:' .. userId .. ':b2b-portal')
 redis.call('SET', KEYS[4], revokedBefore, 'EX', refreshTtl)
 return 1
 `;
@@ -188,6 +226,13 @@ for _, targetJti in ipairs(targets) do
   local predecessorKey = 'auth:session:prev:' .. userId .. ':' .. targetJti
   local groupRefKey = 'auth:session:group:' .. userId .. ':' .. targetJti
   local previousJti = redis.call('GET', predecessorKey)
+  local raw = redis.call('GET', sessionKey)
+  if raw and raw ~= '1' then
+    local ok, metadata = pcall(cjson.decode, raw)
+    if ok and metadata.app then
+      redis.call('SREM', 'auth:user_app_sessions:' .. userId .. ':' .. metadata.app, targetJti)
+    end
+  end
   if redis.call('EXISTS', sessionKey) == 1 then
     revokedCount = revokedCount + 1
   end
@@ -219,6 +264,56 @@ end
 return { revokedBefore, sessionActive, rotatedTargetActive }
 `;
 
+const REVOKE_APP_SESSIONS_SCRIPT = `
+local userId = ARGV[1]
+local app = ARGV[2]
+local filterClientType = ARGV[3]
+local indexKey = KEYS[1]
+local jtis = redis.call('SMEMBERS', indexKey)
+local revoked = {}
+for _, jti in ipairs(jtis) do
+  local sessionKey = 'auth:session:' .. userId .. ':' .. jti
+  local raw = redis.call('GET', sessionKey)
+  if not raw then
+    redis.call('SREM', indexKey, jti)
+  else
+    local metadata = {}
+    if raw ~= '1' then
+      local ok, parsed = pcall(cjson.decode, raw)
+      if ok and type(parsed) == 'table' then metadata = parsed end
+    end
+    local isMobile = metadata.clientType == 'mobile'
+    if filterClientType == '' or
+      (filterClientType == 'web' and not isMobile) or
+      (filterClientType == 'mobile' and isMobile) then
+      table.insert(revoked, jti)
+      local predecessorKey = 'auth:session:prev:' .. userId .. ':' .. jti
+      local previousJti = redis.call('GET', predecessorKey)
+      local groupRefKey = 'auth:session:group:' .. userId .. ':' .. jti
+      local groupId = redis.call('GET', groupRefKey)
+      redis.call('DEL', sessionKey, predecessorKey, groupRefKey,
+        'auth:session:rotated:' .. userId .. ':' .. jti)
+      redis.call('SREM', 'auth:user_sessions:' .. userId, jti)
+      redis.call('SREM', 'auth:user_rotated:' .. userId, jti)
+      if previousJti then
+        redis.call('DEL', 'auth:session:rotated:' .. userId .. ':' .. previousJti)
+        redis.call('SREM', 'auth:user_rotated:' .. userId, previousJti)
+      end
+      if groupId then
+        local groupKey = 'auth:session_group:' .. userId .. ':' .. groupId
+        redis.call('SREM', groupKey, jti)
+        if redis.call('SCARD', groupKey) == 0 then
+          redis.call('DEL', groupKey)
+          redis.call('SREM', 'auth:user_groups:' .. userId, groupId)
+        end
+      end
+      redis.call('SREM', indexKey, jti)
+    end
+  end
+end
+return revoked
+`;
+
 @Injectable()
 export class AuthSessionStore {
   private readonly logger = new Logger(AuthSessionStore.name);
@@ -248,6 +343,10 @@ export class AuthSessionStore {
 
   private userSessionsKey(userId: string): string {
     return `auth:user_sessions:${userId}`;
+  }
+
+  private userAppSessionsKey(userId: string, app: string): string {
+    return `auth:user_app_sessions:${userId}:${app}`;
   }
 
   private rotatedSetKey(userId: string): string {
@@ -356,16 +455,25 @@ export class AuthSessionStore {
     jti: string,
     ttlSeconds: number = AuthSessionStore.REFRESH_TTL,
     sessionGroupId?: string,
+    metadata?: AuthSessionMetadata,
   ): Promise<void> {
     try {
       const client = this.redis.getClient();
       const sKey = this.sessionKey(userId, jti);
       const uKey = this.userSessionsKey(userId);
+      const sessionMetadata: AuthSessionMetadata = metadata || {
+        app: 'b2c-storefront',
+        clientType: 'web',
+        createdAt: Date.now(),
+      };
+      const appSessionsKey = this.userAppSessionsKey(userId, sessionMetadata.app);
       const pipeline = client
         .pipeline()
-        .set(sKey, '1', 'EX', ttlSeconds)
+        .set(sKey, JSON.stringify(sessionMetadata), 'EX', ttlSeconds)
         .sadd(uKey, jti)
-        .expire(uKey, ttlSeconds);
+        .expire(uKey, ttlSeconds)
+        .sadd(appSessionsKey, jti)
+        .expire(appSessionsKey, ttlSeconds);
       if (sessionGroupId) {
         const groupKey = this.sessionGroupMembersKey(userId, sessionGroupId);
         const groupsKey = this.userGroupsKey(userId);
@@ -429,6 +537,8 @@ export class AuthSessionStore {
     oldJti: string,
     newJti: string,
     ttlSeconds: number = AuthSessionStore.REFRESH_TTL,
+    app: 'b2c-storefront' | 'b2b-portal' = 'b2c-storefront',
+    clientType: 'web' | 'mobile' = 'web',
   ): Promise<boolean> {
     try {
       const client = this.redis.getClient();
@@ -448,6 +558,9 @@ export class AuthSessionStore {
           String(ttlSeconds),
           String(AuthSessionStore.ROTATION_GRACE_TTL),
           String(AuthSessionStore.ROTATION_GRACE_TTL + 5),
+          app,
+          clientType,
+          String(Date.now()),
         ),
       );
 
@@ -513,6 +626,28 @@ export class AuthSessionStore {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`Failed to revoke session group for user ${userId}: ${message}`);
+      throw err;
+    }
+  }
+
+  async revokeAppSessions(
+    userId: string,
+    app: 'b2c-storefront' | 'b2b-portal',
+    options?: { clientType?: 'web' | 'mobile' },
+  ): Promise<string[]> {
+    try {
+      const result = await this.redis.getClient().eval(
+        REVOKE_APP_SESSIONS_SCRIPT,
+        1,
+        this.userAppSessionsKey(userId, app),
+        userId,
+        app,
+        options?.clientType || '',
+      );
+      return Array.isArray(result) ? result.map(String) : [];
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Failed to revoke ${app} sessions for user ${userId}: ${message}`);
       throw err;
     }
   }

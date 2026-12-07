@@ -2,6 +2,8 @@ import {
   IsEmail,
   IsNotEmpty,
   IsString,
+  IsBoolean,
+  IsOptional,
   Matches,
   MaxLength,
   MinLength,
@@ -31,4 +33,13 @@ export class RegisterDto {
     message: 'Password harus mengandung huruf besar, huruf kecil, dan angka/simbol',
   })
   password!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  trustDevice?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  deviceName?: string;
 }

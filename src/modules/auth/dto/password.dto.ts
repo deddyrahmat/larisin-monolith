@@ -3,10 +3,6 @@ import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, Length, Matches, MaxLe
 export class RequestStepUpOtpDto {
   @IsOptional()
   @IsString()
-  purpose?: string;
-
-  @IsOptional()
-  @IsString()
   @IsIn(['EMAIL', 'WHATSAPP'])
   channel?: 'EMAIL' | 'WHATSAPP';
 }
@@ -58,7 +54,16 @@ export class VerifyResetPasswordOtpDto {
   @IsNotEmpty({ message: 'Kode OTP wajib diisi' })
   @IsString()
   @Length(6, 6, { message: 'Kode OTP harus 6 digit angka' })
+  @Matches(/^[0-9]{6}$/, { message: 'Kode OTP harus berupa 6 digit angka' })
   otp!: string;
+}
+
+export class VerifyResetTokenDto {
+  @IsNotEmpty({ message: 'Token reset wajib disertakan' })
+  @IsString()
+  @Length(64, 64, { message: 'Token reset tidak valid' })
+  @Matches(/^[a-f0-9]{64}$/i, { message: 'Token reset tidak valid' })
+  token!: string;
 }
 
 export class ResendResetPasswordOtpDto {

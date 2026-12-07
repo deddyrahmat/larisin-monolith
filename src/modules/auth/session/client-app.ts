@@ -6,6 +6,12 @@ export const CLIENT_APPS = {
 export type ClientAppId = keyof typeof CLIENT_APPS;
 
 export function resolveClientApp(req: { headers: Record<string, unknown> }): ClientAppId {
-  const raw = String(req.headers['x-client-app'] ?? '');
+  const header = req.headers['x-client-app'];
+  const raw =
+    typeof header === 'string'
+      ? header
+      : Array.isArray(header) && typeof header[0] === 'string'
+        ? header[0]
+        : '';
   return (raw in CLIENT_APPS ? raw : 'b2c-storefront') as ClientAppId;
 }

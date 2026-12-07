@@ -10,6 +10,7 @@ import {
 } from '@nestjs/websockets';
 import { Injectable, Logger, UseGuards } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { OnEvent } from '@nestjs/event-emitter';
 import { Server } from 'socket.io';
 import { SocketAuthService } from '../../auth/session/socket-auth.service.js';
 import { ChatMessagingService, type EnrichedMessagePayload } from '../service/chat-messaging.service.js';
@@ -81,7 +82,32 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     if (!socket.userId) return; // bukan socket chat (mis. payment)
     await this.redisService.setOnlineStatus(socket.userId, socket.id);
     await socket.join(`user:${socket.userId}`);
+    const clientApp = socket.data.clientApp;
+    if (clientApp === 'b2c-storefront' || clientApp === 'b2b-portal') {
+      await socket.join(`user:${socket.userId}:app:${clientApp}`);
+    }
     this.logger.log(`[WS] Connected: userId=${socket.userId} socketId=${socket.id}`);
+  }
+
+  @OnEvent('auth.sessions_revoked')
+  handleAuthSessionsRevoked(event: {
+    userId: string;
+    reason: string;
+    revokedApps: Array<'b2c-storefront' | 'b2b-portal'>;
+    timestamp: string;
+  }): void {
+    if (!this.server) return;
+    for (const app of event.revokedApps) {
+      const room = `user:${event.userId}:app:${app}`;
+      this.server.to(room).emit('auth:session_revoked', {
+        reason: event.reason,
+        revokedApps: event.revokedApps,
+        timestamp: event.timestamp,
+      });
+      setTimeout(() => {
+        this.server?.in(room).disconnectSockets(true);
+      }, 100);
+    }
   }
 
   async handleDisconnect(socket: SocketWithUser) {

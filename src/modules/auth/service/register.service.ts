@@ -21,6 +21,9 @@ import {
 import { SecurityAuditService } from '../session/security-audit.service.js';
 import { TrustedDeviceService } from '../session/trusted-device.service.js';
 import { ClientRequestMeta } from './password-auth.service.js';
+import { AuthClaimsService } from '../session/auth-claims.service.js';
+import { TokenService } from './token.service.js';
+import { ClientAppId } from '../session/client-app.js';
 
 export interface RegisteredUserSummary {
   id: string;
@@ -32,7 +35,19 @@ export interface RegisteredUserSummary {
 
 export interface SeamlessRegisterResult {
   requiresOtp: false;
-  user: RegisteredUserSummary;
+  autoLoggedIn: true;
+  user: RegisteredUserSummary & {
+    avatarUrl: string | null;
+    global_permissions: string[];
+    tenant_permissions: Record<string, string[]>;
+  };
+  accessToken: string;
+  refreshToken: string;
+  trustedDevice?: {
+    deviceId: string;
+    rawToken: string;
+    deviceName: string;
+  };
   message: string;
 }
 
@@ -46,7 +61,15 @@ export interface OtpPendingRegisterResult {
 export type RegisterResult = SeamlessRegisterResult | OtpPendingRegisterResult;
 
 export interface VerifyRegistrationOtpResult {
-  user: RegisteredUserSummary;
+  requiresOtp: false;
+  autoLoggedIn: true;
+  user: RegisteredUserSummary & {
+    avatarUrl: string | null;
+    global_permissions: string[];
+    tenant_permissions: Record<string, string[]>;
+  };
+  accessToken: string;
+  refreshToken: string;
   message: string;
   trustedDevice?: {
     deviceId: string;
@@ -76,6 +99,8 @@ export class RegisterService {
     private readonly trustedDeviceService: TrustedDeviceService,
     private readonly eventEmitter: EventEmitter2,
     private readonly config: ConfigService,
+    private readonly claimsService: AuthClaimsService,
+    private readonly tokenService: TokenService,
   ) {}
 
   private isPrismaUniqueConstraintError(err: unknown): boolean {
@@ -108,6 +133,7 @@ export class RegisterService {
   async register(
     registerDto: RegisterDto,
     meta?: ClientRequestMeta,
+    app: ClientAppId = 'b2c-storefront',
   ): Promise<RegisterResult> {
     if (Buffer.byteLength(registerDto.password, 'utf8') > 72) {
       throw new BadRequestAppException(
@@ -216,17 +242,42 @@ export class RegisterService {
     });
 
     this.emitUserRegisteredEvents(createdUser);
+    const claims = await this.claimsService.build(createdUser.id);
+    const [tokens, trustedDevice] = await Promise.all([
+      this.tokenService.issueTokens(claims, app, {
+        clientType: meta?.clientType,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+      }),
+      registerDto.trustDevice
+        ? this.trustedDeviceService.registerDevice(createdUser.id, {
+            deviceId: meta?.deviceId,
+            deviceName: registerDto.deviceName,
+            ipAddress: meta?.ipAddress,
+            userAgent: meta?.userAgent,
+          })
+        : Promise.resolve(undefined),
+    ]);
 
     return {
       requiresOtp: false,
-      user: createdUser,
-      message: 'Registrasi berhasil. Silakan login untuk melanjutkan.',
+      autoLoggedIn: true,
+      user: {
+        ...createdUser,
+        avatarUrl: null,
+        global_permissions: claims.global_permissions,
+        tenant_permissions: claims.tenant_permissions,
+      },
+      ...tokens,
+      trustedDevice,
+      message: 'Pendaftaran berhasil. Selamat datang di Larisin.',
     };
   }
 
   async verifyRegistrationOtp(
     dto: VerifyOtpDto,
     meta?: ClientRequestMeta,
+    app: ClientAppId = 'b2c-storefront',
   ): Promise<VerifyRegistrationOtpResult> {
     const rawEmail = dto.email || dto.identifier;
     if (!rawEmail) {
@@ -248,8 +299,15 @@ export class RegisterService {
       purpose: OtpPurpose.REGISTRATION,
     });
 
-    await this.sessionStore.clearPendingRegistration(email);
     const createdUser = await this.createUserInTransaction(pending);
+    try {
+      await this.sessionStore.clearPendingRegistration(email);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Failed to clear completed registration session for ${email}: ${message}`,
+      );
+    }
 
     let trustedDevice:
       | { deviceId: string; rawToken: string; deviceName: string }
@@ -273,10 +331,24 @@ export class RegisterService {
     });
 
     this.emitUserRegisteredEvents(createdUser);
+    const claims = await this.claimsService.build(createdUser.id);
+    const tokens = await this.tokenService.issueTokens(claims, app, {
+      clientType: meta?.clientType,
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
 
     return {
-      user: createdUser,
-      message: 'Registrasi berhasil. Silakan login.',
+      requiresOtp: false,
+      autoLoggedIn: true,
+      user: {
+        ...createdUser,
+        avatarUrl: null,
+        global_permissions: claims.global_permissions,
+        tenant_permissions: claims.tenant_permissions,
+      },
+      ...tokens,
+      message: 'Pendaftaran berhasil. Selamat datang di Larisin.',
       trustedDevice,
     };
   }

@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { AuthCookieService } from './auth-cookie.service.js';
 import { AuthSessionStore } from './auth-session.store.js';
 import { CLIENT_APPS, ClientAppId } from './client-app.js';
+import { resolveAuthSigningSecrets } from './auth-secrets.config.js';
 
 export type SocketAuthErrorCode =
   | 'UNAUTHORIZED'
@@ -62,7 +63,8 @@ export class SocketAuthService {
    * Memvalidasi token, masa berlaku, typ ('access'), dan audience per clientApp.
    */
   async authenticate(handshake: MinimalHandshake): Promise<SocketPrincipal> {
-    const rawApp = String(handshake.auth?.clientApp ?? '');
+    const app = handshake.auth?.clientApp;
+    const rawApp = typeof app === 'string' ? app : '';
     const clientApp: ClientAppId = rawApp === 'b2b-portal' ? 'b2b-portal' : 'b2c-storefront';
 
     const token = this.extractToken(handshake, clientApp);
@@ -74,9 +76,10 @@ export class SocketAuthService {
       );
     }
 
-    const secret =
-      this.configService.get<string>('JWT_SECRET') ||
-      'larisin-default-jwt-secret-2026';
+    const secret = resolveAuthSigningSecrets({
+      accessTokenSecret: this.configService.get<string>('JWT_SECRET'),
+      refreshTokenSecret: this.configService.get<string>('JWT_REFRESH_SECRET'),
+    }).accessToken;
 
     let payload: SocketTokenPayload;
     try {
