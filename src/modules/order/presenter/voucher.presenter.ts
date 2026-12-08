@@ -1,10 +1,12 @@
 import type { CategorySummaryWithDescendants } from '../../product-catalog/contract/product.contract.js';
 import {
+  buildVoucherTermsSummary,
   computeMaxSubsidyExposure,
   computeVoucherDerivedStatus,
   isVoucherCoreFieldsLocked,
   type VoucherDiscountTypeValue,
   type VoucherLifecycleStatus,
+  type VoucherMinPurchaseBasisValue,
   type VoucherScopeTypeValue,
   type VoucherVisibilityValue,
 } from '../domain/voucher-lifecycle.policy.js';
@@ -19,13 +21,19 @@ export interface PresentedVoucher {
   id: string;
   name: string;
   code: string;
+  /** Optional supplementary admin notes (never auto-stuffed with conflicting discount numbers) */
   description: string;
+  /** Deterministic auto-generated one-line offer summary from scheme (SSOT) */
+  termsSummary: string;
+  discountHeadline: string;
+  discountSubHeadline: string | null;
 
   discountType: VoucherDiscountTypeValue;
   discountAmount: number;
   discountPercent: number | null;
   maxDiscountAmount: number | null;
   minPurchase: number;
+  minPurchaseBasis: VoucherMinPurchaseBasisValue;
 
   visibility: VoucherVisibilityValue;
   scopeType: VoucherScopeTypeValue;
@@ -33,11 +41,20 @@ export interface PresentedVoucher {
   resolvedCategoryIds: string[];
   targetCategories: PresentedVoucherCategory[];
 
+  /** Kuota pakai (redeem quota) — dasar maxSubsidyExposure & status EXHAUSTED */
   quota: number;
+  /** Batas klaim opsional (null = unlimited gaya Shopee) */
+  claimQuota: number | null;
   claimedCount: number;
   usedCount: number;
+  /** Sisa kuota pakai = max(0, quota - usedCount) */
   remainingQuota: number;
+  /** Sisa kuota klaim (null bila unlimited) */
+  remainingClaimQuota: number | null;
+  /** Persentase pemakaian kuota redeem 0..100 (dasar Smart Urgency >= 70%) */
+  usagePercent: number;
   redemptionRate: number;
+  isClaimFull: boolean;
   maxUsagePerUser: number;
 
   isActive: boolean;
@@ -87,13 +104,15 @@ export function presentVoucher(
     id: string;
     name?: string | null;
     code: string;
-    description: string;
+    description?: string | null;
     discountType?: string | null;
     discountAmount: unknown;
     discountPercent?: number | null;
     maxDiscountAmount?: unknown;
     minPurchase: unknown;
+    minPurchaseBasis?: string | null;
     quota: number;
+    claimQuota?: number | null;
     claimedCount?: number | null;
     usedCount?: number | null;
     maxUsagePerUser?: number | null;
@@ -129,6 +148,10 @@ export function presentVoucher(
     raw.visibility === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC';
   const scopeType: VoucherScopeTypeValue =
     raw.scopeType === 'CATEGORY' ? 'CATEGORY' : 'ALL_PRODUCTS';
+  const minPurchaseBasis: VoucherMinPurchaseBasisValue =
+    scopeType === 'CATEGORY' && raw.minPurchaseBasis === 'CART_TOTAL'
+      ? 'CART_TOTAL'
+      : 'ELIGIBLE_ITEMS';
 
   const discountAmount = Number(raw.discountAmount || 0);
   const discountPercent = discountType === 'PERCENTAGE' ? (raw.discountPercent ?? null) : null;
@@ -139,11 +162,26 @@ export function presentVoucher(
   const minPurchase = Number(raw.minPurchase || 0);
 
   const quota = Number(raw.quota || 0);
+  const claimQuota =
+    raw.claimQuota !== undefined && raw.claimQuota !== null ? Number(raw.claimQuota) : null;
   const claimedCount = Number(raw.claimedCount || 0);
   const usedCount = Number(raw.usedCount || 0);
-  const remainingQuota = Math.max(0, quota - claimedCount);
+  const remainingQuota = Math.max(0, quota - usedCount);
+  const remainingClaimQuota =
+    claimQuota !== null ? Math.max(0, claimQuota - claimedCount) : null;
+  const usagePercent =
+    quota > 0 ? Math.min(100, Math.round((usedCount / quota) * 100)) : 100;
   const redemptionRate =
     claimedCount > 0 ? Math.round((usedCount / claimedCount) * 1000) / 10 : 0;
+  const isClaimFull = claimQuota !== null && claimedCount >= claimQuota;
+
+  const summaryBlock = buildVoucherTermsSummary({
+    discountType,
+    discountAmount,
+    discountPercent,
+    maxDiscountAmount,
+    minPurchase,
+  });
 
   const targetCategoryIds = Array.isArray(raw.targetCategoryIds) ? raw.targetCategoryIds : [];
   const targetCategories: PresentedVoucherCategory[] = [];
@@ -172,6 +210,7 @@ export function presentVoucher(
     expiresAt: expiresAtDate,
     endedAt: endedAtDate,
     quota,
+    claimQuota,
     claimedCount,
     usedCount,
   };
@@ -181,22 +220,30 @@ export function presentVoucher(
     id: raw.id,
     name: raw.name?.trim() || `Promo ${raw.code}`,
     code: raw.code,
-    description: raw.description,
+    description: (raw.description ?? '').trim(),
+    termsSummary: summaryBlock.termsSummary,
+    discountHeadline: summaryBlock.discountHeadline,
+    discountSubHeadline: summaryBlock.discountSubHeadline,
     discountType,
     discountAmount,
     discountPercent,
     maxDiscountAmount,
     minPurchase,
+    minPurchaseBasis,
     visibility,
     scopeType,
     targetCategoryIds,
     resolvedCategoryIds: Array.from(resolvedSet),
     targetCategories,
     quota,
+    claimQuota,
     claimedCount,
     usedCount,
     remainingQuota,
+    remainingClaimQuota,
+    usagePercent,
     redemptionRate,
+    isClaimFull,
     maxUsagePerUser: raw.maxUsagePerUser ?? 1,
     isActive: raw.isActive,
     lifecycleStatus,

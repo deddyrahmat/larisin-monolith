@@ -1,6 +1,7 @@
 import { Decimal } from 'decimal.js';
 import type {
   VoucherDiscountTypeValue,
+  VoucherMinPurchaseBasisValue,
   VoucherScopeTypeValue,
 } from './voucher-lifecycle.policy.js';
 
@@ -10,7 +11,9 @@ import type {
  * Clean Architecture constraints:
  * - ZERO `@nestjs/*` imports
  * - ZERO `@prisma/*` imports
- * - Strict relational category matching (O(1) Set lookup across 3-level expanded tree)
+ * - First-Pay, First-Served redeem quota enforcement (`usedCount >= quota`)
+ * - Supports `minPurchaseBasis` (`ELIGIBLE_ITEMS` vs `CART_TOTAL`) while ALWAYS capping
+ *   category voucher discounts to `qualifyingSubtotal` (prevents cross-category subsidy bleed)
  * - Exact `Decimal.js` arithmetic matching checkout accounting (ADR-0003)
  */
 
@@ -22,8 +25,12 @@ export interface VoucherEligibilitySubject {
   discountPercent: number | null;
   maxDiscountAmount: number | string | Decimal | null;
   minPurchase: number | string | Decimal;
+  minPurchaseBasis?: VoucherMinPurchaseBasisValue;
   scopeType: VoucherScopeTypeValue;
   targetCategoryIds: readonly string[];
+  /** Optional redeem quota check (First-Pay, First-Served) */
+  quota?: number;
+  usedCount?: number;
   isActive: boolean;
   startsAt: Date;
   expiresAt: Date;
@@ -45,6 +52,7 @@ export type VoucherEligibilityErrorCode =
   | 'VOUCHER_INACTIVE'
   | 'VOUCHER_NOT_STARTED'
   | 'VOUCHER_EXPIRED'
+  | 'VOUCHER_QUOTA_EXHAUSTED'
   | 'VOUCHER_NOT_ELIGIBLE';
 
 export interface VoucherEligibilityResult {
@@ -52,9 +60,13 @@ export interface VoucherEligibilityResult {
   errorCode?: VoucherEligibilityErrorCode;
   discountAmount: Decimal;
   qualifyingSubtotal: Decimal;
+  cartSubtotal: Decimal;
   minPurchase: Decimal;
+  minPurchaseBasis: VoucherMinPurchaseBasisValue;
   shortfallAmount: Decimal;
   matchedItemCount: number;
+  /** Zero-based indices into `items` that matched voucher eligibility scope */
+  matchedItemIndices: number[];
   categoryDisplayName: string;
   message: string;
 }
@@ -65,11 +77,8 @@ function formatIdr(value: number | Decimal): string {
 }
 
 /**
- * Evaluates whether a cart satisfies voucher status, schedule, relational category scope,
- * and minimum purchase — and computes exact discount in IDR using `Decimal.js`.
- *
- * Note: EXHAUSTED vouchers (`claimedCount >= quota`) remain eligible for buyers who
- * already claimed them, so quota is NOT checked here (only during claim).
+ * Evaluates whether a cart satisfies voucher status, schedule, redeem quota, relational
+ * category scope, and minimum purchase — and computes exact discount in IDR using `Decimal.js`.
  */
 export function evaluateVoucherEligibility(params: {
   voucher: VoucherEligibilitySubject;
@@ -89,6 +98,11 @@ export function evaluateVoucherEligibility(params: {
   } = params;
 
   const minPurchase = new Decimal(voucher.minPurchase || 0);
+  const effectiveBasis: VoucherMinPurchaseBasisValue =
+    voucher.scopeType === 'CATEGORY' && voucher.minPurchaseBasis === 'CART_TOTAL'
+      ? 'CART_TOTAL'
+      : 'ELIGIBLE_ITEMS';
+
   const categoryDisplayName =
     voucher.scopeType === 'CATEGORY' && targetCategoryNames.length > 0
       ? targetCategoryNames.join(', ')
@@ -102,9 +116,12 @@ export function evaluateVoucherEligibility(params: {
       errorCode: 'VOUCHER_INACTIVE',
       discountAmount: new Decimal(0),
       qualifyingSubtotal: new Decimal(0),
+      cartSubtotal: new Decimal(0),
       minPurchase,
+      minPurchaseBasis: effectiveBasis,
       shortfallAmount: new Decimal(0),
       matchedItemCount: 0,
+      matchedItemIndices: [],
       categoryDisplayName,
       message: `Voucher ${voucher.code} sedang tidak aktif atau telah diakhiri.`,
     };
@@ -116,9 +133,12 @@ export function evaluateVoucherEligibility(params: {
       errorCode: 'VOUCHER_EXPIRED',
       discountAmount: new Decimal(0),
       qualifyingSubtotal: new Decimal(0),
+      cartSubtotal: new Decimal(0),
       minPurchase,
+      minPurchaseBasis: effectiveBasis,
       shortfallAmount: new Decimal(0),
       matchedItemCount: 0,
+      matchedItemIndices: [],
       categoryDisplayName,
       message: `Masa berlaku voucher ${voucher.code} telah berakhir.`,
     };
@@ -130,26 +150,53 @@ export function evaluateVoucherEligibility(params: {
       errorCode: 'VOUCHER_NOT_STARTED',
       discountAmount: new Decimal(0),
       qualifyingSubtotal: new Decimal(0),
+      cartSubtotal: new Decimal(0),
       minPurchase,
+      minPurchaseBasis: effectiveBasis,
       shortfallAmount: new Decimal(0),
       matchedItemCount: 0,
+      matchedItemIndices: [],
       categoryDisplayName,
       message: `Voucher ${voucher.code} belum dimulai.`,
     };
   }
 
-  // Compute qualifying subtotal from authoritative items
+  if (
+    voucher.quota !== undefined &&
+    voucher.usedCount !== undefined &&
+    voucher.usedCount >= voucher.quota
+  ) {
+    return {
+      eligible: false,
+      errorCode: 'VOUCHER_QUOTA_EXHAUSTED',
+      discountAmount: new Decimal(0),
+      qualifyingSubtotal: new Decimal(0),
+      cartSubtotal: new Decimal(0),
+      minPurchase,
+      minPurchaseBasis: effectiveBasis,
+      shortfallAmount: new Decimal(0),
+      matchedItemCount: 0,
+      matchedItemIndices: [],
+      categoryDisplayName,
+      message: `Maaf, kuota pemakaian voucher ${voucher.code} sudah habis.`,
+    };
+  }
+
+  // Compute both cartSubtotal and qualifyingSubtotal from authoritative items
+  let cartSubtotal = new Decimal(0);
   let qualifyingSubtotal = new Decimal(0);
-  let matchedItemCount = 0;
+  const matchedItemIndices: number[] = [];
 
   if (items.length > 0) {
-    for (const item of items) {
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx];
       if (!Number.isFinite(item.quantity) || item.quantity <= 0) continue;
       const lineTotal = new Decimal(item.unitPrice || 0).times(item.quantity);
+      cartSubtotal = cartSubtotal.plus(lineTotal);
 
       if (voucher.scopeType === 'ALL_PRODUCTS') {
         qualifyingSubtotal = qualifyingSubtotal.plus(lineTotal);
-        matchedItemCount += 1;
+        matchedItemIndices.push(idx);
       } else {
         const directMatch =
           Boolean(item.categoryId) && resolvedAllowedCategoryIds.has(item.categoryId!);
@@ -158,55 +205,74 @@ export function evaluateVoucherEligibility(params: {
           resolvedAllowedCategoryIds.has(item.parentCategoryId!);
         if (directMatch || parentMatch) {
           qualifyingSubtotal = qualifyingSubtotal.plus(lineTotal);
-          matchedItemCount += 1;
+          matchedItemIndices.push(idx);
         }
       }
     }
   } else if (voucher.scopeType === 'ALL_PRODUCTS' && fallbackSubtotal !== undefined) {
-    qualifyingSubtotal = new Decimal(fallbackSubtotal || 0);
-    matchedItemCount = qualifyingSubtotal.gt(0) ? 1 : 0;
+    const fb = new Decimal(fallbackSubtotal || 0);
+    cartSubtotal = fb;
+    qualifyingSubtotal = fb;
   }
 
+  const matchedItemCount =
+    items.length > 0 ? matchedItemIndices.length : qualifyingSubtotal.gt(0) ? 1 : 0;
+
+  // Always require at least 1 product from target category even when minPurchaseBasis === CART_TOTAL
   if (voucher.scopeType === 'CATEGORY' && matchedItemCount === 0) {
     return {
       eligible: false,
       errorCode: 'VOUCHER_NOT_ELIGIBLE',
       discountAmount: new Decimal(0),
       qualifyingSubtotal: new Decimal(0),
+      cartSubtotal,
       minPurchase,
+      minPurchaseBasis: effectiveBasis,
       shortfallAmount: minPurchase,
       matchedItemCount: 0,
+      matchedItemIndices: [],
       categoryDisplayName,
       message: `Voucher ${voucher.code} hanya berlaku untuk kategori ${categoryDisplayName}.`,
     };
   }
 
-  const shortfallAmount = Decimal.max(0, minPurchase.minus(qualifyingSubtotal));
+  const minPurchaseBaseSubtotal =
+    effectiveBasis === 'CART_TOTAL' ? cartSubtotal : qualifyingSubtotal;
+  const shortfallAmount = Decimal.max(0, minPurchase.minus(minPurchaseBaseSubtotal));
+
   if (shortfallAmount.gt(0)) {
     const scopeHint =
-      voucher.scopeType === 'CATEGORY' ? ` kategori ${categoryDisplayName}` : '';
+      voucher.scopeType === 'CATEGORY'
+        ? effectiveBasis === 'CART_TOTAL'
+          ? ' di keranjang Anda'
+          : ` kategori ${categoryDisplayName}`
+        : '';
     return {
       eligible: false,
       errorCode: 'VOUCHER_NOT_ELIGIBLE',
       discountAmount: new Decimal(0),
       qualifyingSubtotal,
+      cartSubtotal,
       minPurchase,
+      minPurchaseBasis: effectiveBasis,
       shortfallAmount,
       matchedItemCount,
+      matchedItemIndices,
       categoryDisplayName,
-      message: `Tambah belanja produk${scopeHint} senilai ${formatIdr(shortfallAmount)} lagi untuk menggunakan voucher ${voucher.code} (min. ${formatIdr(minPurchase)}).`,
+      message: `Tambah belanja${scopeHint} senilai ${formatIdr(shortfallAmount)} lagi untuk menggunakan voucher ${voucher.code} (min. ${formatIdr(minPurchase)}).`,
     };
   }
 
+  // Discount is ALWAYS calculated & capped against `qualifyingSubtotal` (eligible items only)
   let computedDiscount: Decimal;
   if (voucher.discountType === 'PERCENTAGE') {
     const pct = new Decimal(voucher.discountPercent || 0);
     const rawPercentDiscount = qualifyingSubtotal.times(pct).dividedBy(100).floor();
     const maxCap = new Decimal(voucher.maxDiscountAmount || 0);
-    computedDiscount = Decimal.min(rawPercentDiscount, maxCap, qualifyingSubtotal);
+    computedDiscount = Decimal.min(rawPercentDiscount, maxCap, qualifyingSubtotal.floor());
   } else {
-    const fixed = new Decimal(voucher.discountAmount || 0);
-    computedDiscount = Decimal.min(fixed, qualifyingSubtotal);
+    const fixed = new Decimal(voucher.discountAmount || 0).floor();
+    computedDiscount = Decimal.min(fixed, qualifyingSubtotal.floor());
   }
 
   computedDiscount = Decimal.max(0, computedDiscount);
@@ -215,9 +281,12 @@ export function evaluateVoucherEligibility(params: {
     eligible: true,
     discountAmount: computedDiscount,
     qualifyingSubtotal,
+    cartSubtotal,
     minPurchase,
+    minPurchaseBasis: effectiveBasis,
     shortfallAmount: new Decimal(0),
     matchedItemCount,
+    matchedItemIndices,
     categoryDisplayName,
     message: `Voucher ${voucher.code} memenuhi syarat! Anda hemat ${formatIdr(computedDiscount)}.`,
   };

@@ -1,6 +1,7 @@
 import {
   PrismaClient,
   VoucherDiscountType,
+  VoucherMinPurchaseBasis,
   VoucherScopeType,
   VoucherVisibility,
 } from '@prisma/client-order';
@@ -17,15 +18,17 @@ const prisma = new PrismaClient({ adapter });
 
 const OFFICIAL_VOUCHERS = [
   {
-    name: 'Promo Gadget Hemat Rp 50rb',
+    name: 'Promo Gadget Pilihan',
     code: 'GADGETON50K',
-    description: 'Potongan Rp 50.000 khusus kategori Elektronik & Gadget minimal belanja Rp 1.000.000.',
+    description: 'Berlaku untuk produk resmi kategori Elektronik & Gadget selama kuota tersedia.',
     discountType: VoucherDiscountType.FIXED_AMOUNT,
     discountAmount: new Decimal(50000),
     discountPercent: null,
     maxDiscountAmount: null,
     minPurchase: new Decimal(1000000),
+    minPurchaseBasis: VoucherMinPurchaseBasis.ELIGIBLE_ITEMS,
     quota: 1000,
+    claimQuota: null,
     visibility: VoucherVisibility.PUBLIC,
     scopeType: VoucherScopeType.CATEGORY,
     targetCategoryIds: ['cat_electronics'],
@@ -33,15 +36,17 @@ const OFFICIAL_VOUCHERS = [
     expiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
   },
   {
-    name: 'Spesial Elektronik Rp 100rb',
+    name: 'Spesial Belanja Elektronik',
     code: 'PROMO100K',
-    description: 'Diskon spesial Rp 100.000 khusus kategori Elektronik & Gadget minimal belanja Rp 2.000.000.',
+    description: 'Nikmati potongan langsung untuk upgrade gadget dan perangkat elektronik pilihan.',
     discountType: VoucherDiscountType.FIXED_AMOUNT,
     discountAmount: new Decimal(100000),
     discountPercent: null,
     maxDiscountAmount: null,
     minPurchase: new Decimal(2000000),
+    minPurchaseBasis: VoucherMinPurchaseBasis.ELIGIBLE_ITEMS,
     quota: 500,
+    claimQuota: null,
     visibility: VoucherVisibility.PUBLIC,
     scopeType: VoucherScopeType.CATEGORY,
     targetCategoryIds: ['cat_electronics'],
@@ -49,15 +54,17 @@ const OFFICIAL_VOUCHERS = [
     expiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
   },
   {
-    name: 'Subsidi Belanja Setara Ongkir',
-    code: 'ONGKIRFREE',
-    description: 'Subsidi potongan belanja Rp 20.000 berlaku untuk semua produk minimal belanja Rp 150.000.',
+    name: 'Promo Hemat Belanja Harian',
+    code: 'HEMAT20K',
+    description: 'Gunakan di halaman checkout untuk potongan langsung semua produk pilihan.',
     discountType: VoucherDiscountType.FIXED_AMOUNT,
     discountAmount: new Decimal(20000),
     discountPercent: null,
     maxDiscountAmount: null,
     minPurchase: new Decimal(150000),
+    minPurchaseBasis: VoucherMinPurchaseBasis.ELIGIBLE_ITEMS,
     quota: 2000,
+    claimQuota: null,
     visibility: VoucherVisibility.PUBLIC,
     scopeType: VoucherScopeType.ALL_PRODUCTS,
     targetCategoryIds: [] as string[],
@@ -67,13 +74,15 @@ const OFFICIAL_VOUCHERS = [
   {
     name: 'Festival Super Deal 2026',
     code: 'SUPERDEAL2026',
-    description: 'Promo Festival 2026! Potongan ekstra Rp 150.000 untuk semua produk minimal belanja Rp 3.000.000.',
+    description: 'Promo Festival 2026 berlaku untuk seluruh toko terverifikasi di Larisin.',
     discountType: VoucherDiscountType.FIXED_AMOUNT,
     discountAmount: new Decimal(150000),
     discountPercent: null,
     maxDiscountAmount: null,
     minPurchase: new Decimal(3000000),
+    minPurchaseBasis: VoucherMinPurchaseBasis.ELIGIBLE_ITEMS,
     quota: 300,
+    claimQuota: null,
     visibility: VoucherVisibility.PUBLIC,
     scopeType: VoucherScopeType.ALL_PRODUCTS,
     targetCategoryIds: [] as string[],
@@ -81,15 +90,17 @@ const OFFICIAL_VOUCHERS = [
     expiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
   },
   {
-    name: 'Flash Diskon 15% Semua Produk',
+    name: 'Flash Diskon Semua Produk',
     code: 'FLASH15PCT',
-    description: 'Diskon 15% hingga Rp 75.000 berlaku untuk semua produk minimal belanja Rp 250.000.',
+    description: 'Berlaku untuk seluruh katalog produk resmi selama kuota pemakaian tersedia.',
     discountType: VoucherDiscountType.PERCENTAGE,
     discountAmount: new Decimal(0),
     discountPercent: 15,
     maxDiscountAmount: new Decimal(75000),
     minPurchase: new Decimal(250000),
+    minPurchaseBasis: VoucherMinPurchaseBasis.ELIGIBLE_ITEMS,
     quota: 500,
+    claimQuota: null,
     visibility: VoucherVisibility.PUBLIC,
     scopeType: VoucherScopeType.ALL_PRODUCTS,
     targetCategoryIds: [] as string[],
@@ -97,15 +108,17 @@ const OFFICIAL_VOUCHERS = [
     expiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
   },
   {
-    name: 'Diskon 20% Khusus Audio',
+    name: 'Promo Khusus Audio & Earphone',
     code: 'AUDIO20PCT',
-    description: 'Diskon 20% hingga Rp 100.000 khusus kategori Audio & Earphone minimal belanja Rp 300.000.',
+    description: 'Khusus produk kategori Audio & Earphone dengan syarat total keranjang.',
     discountType: VoucherDiscountType.PERCENTAGE,
     discountAmount: new Decimal(0),
     discountPercent: 20,
     maxDiscountAmount: new Decimal(100000),
     minPurchase: new Decimal(300000),
+    minPurchaseBasis: VoucherMinPurchaseBasis.CART_TOTAL,
     quota: 300,
+    claimQuota: null,
     visibility: VoucherVisibility.PUBLIC,
     scopeType: VoucherScopeType.CATEGORY,
     targetCategoryIds: ['cat_sub_audio'],
@@ -115,13 +128,15 @@ const OFFICIAL_VOUCHERS = [
   {
     name: 'Kode Eksklusif Member VIP',
     code: 'VIPEXTRA50K',
-    description: 'Voucher kode rahasia VIP! Potongan Rp 50.000 untuk semua produk minimal belanja Rp 500.000.',
+    description: 'Voucher kode rahasia khusus pelanggan VIP Larisin.',
     discountType: VoucherDiscountType.FIXED_AMOUNT,
     discountAmount: new Decimal(50000),
     discountPercent: null,
     maxDiscountAmount: null,
     minPurchase: new Decimal(500000),
+    minPurchaseBasis: VoucherMinPurchaseBasis.ELIGIBLE_ITEMS,
     quota: 100,
+    claimQuota: null,
     visibility: VoucherVisibility.PRIVATE,
     scopeType: VoucherScopeType.ALL_PRODUCTS,
     targetCategoryIds: [] as string[],
@@ -163,7 +178,7 @@ export async function seedOrderMasterData() {
   });
   console.log('✅ [Seed Order] Global Platform Settings configured.');
 
-  // 2. Seed Official Platform Vouchers (Fixed, Percentage, Category-Scoped & Private)
+  // 2. Seed Official Platform Vouchers (Fixed, Percentage, Category-Scoped, CART_TOTAL & Private)
   console.log('🎟️ [Seed Order] Seeding official promo vouchers...');
   const seededVouchers = [];
   for (const v of OFFICIAL_VOUCHERS) {
@@ -177,7 +192,9 @@ export async function seedOrderMasterData() {
         discountPercent: v.discountPercent,
         maxDiscountAmount: v.maxDiscountAmount,
         minPurchase: v.minPurchase,
+        minPurchaseBasis: v.minPurchaseBasis,
         quota: v.quota,
+        claimQuota: v.claimQuota,
         visibility: v.visibility,
         scopeType: v.scopeType,
         targetCategoryIds: v.targetCategoryIds,
@@ -197,7 +214,7 @@ export async function seedOrderMasterData() {
       v.discountType === VoucherDiscountType.PERCENTAGE
         ? `${v.discountPercent}% (maks Rp ${Number(v.maxDiscountAmount || 0).toLocaleString('id-ID')})`
         : `-Rp ${Number(v.discountAmount).toLocaleString('id-ID')}`;
-    console.log(`  Synced voucher: ${v.code} [${v.visibility}/${v.scopeType}] (${label})`);
+    console.log(`  Synced voucher: ${v.code} [${v.visibility}/${v.scopeType}/${v.minPurchaseBasis}] (${label})`);
   }
 
   // 3. Seed Master User Vouchers for Demo Buyers (PUBLIC vouchers only; VIPEXTRA50K left unclaimed for manual claim-by-code QA!)

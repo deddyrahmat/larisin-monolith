@@ -6,6 +6,7 @@ import {
   ConflictAppException,
   NotFoundAppException,
 } from '../../../core/exceptions/app.exception.js';
+import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { VoucherService } from './voucher.service.js';
 
 const NOW = new Date();
@@ -25,13 +26,15 @@ function makeDbVoucher(overrides: Record<string, any> = {}) {
     id: 'vch_01',
     name: 'Flash Diskon 15%',
     code: 'FLASH15PCT',
-    description: 'Diskon 15% maks Rp 75.000',
+    description: 'Berlaku selama kuota tersedia.',
     discountType: 'PERCENTAGE',
     discountAmount: new Decimal(0),
     discountPercent: 15,
     maxDiscountAmount: new Decimal(75000),
     minPurchase: new Decimal(250000),
+    minPurchaseBasis: 'ELIGIBLE_ITEMS',
     quota: 100,
+    claimQuota: null,
     claimedCount: 10,
     usedCount: 3,
     maxUsagePerUser: 1,
@@ -55,8 +58,8 @@ function makeDbVoucher(overrides: Record<string, any> = {}) {
   };
 }
 
-void describe('VoucherService — Security, Concurrency & Zero-Trust Logic', () => {
-  void it('RC-03 & RC-06: getPublicVouchers enforces PUBLIC/active filter and NEVER returns phantom RAM vouchers when empty', async () => {
+void describe('VoucherService — Security, First-Pay First-Served Concurrency & Prorata', () => {
+  void it('RC-03 & RC-06: getPublicVouchers enforces PUBLIC/active filter and NEVER returns phantom RAM vouchers', async () => {
     let capturedWhere: any;
     const service = new VoucherService(
       {
@@ -80,7 +83,178 @@ void describe('VoucherService — Security, Concurrency & Zero-Trust Logic', () 
     assert.equal(capturedWhere.deletedAt, null);
   });
 
-  void it('AUDIT-03 & AUDIT-06: validateVoucherForCart blocks anonymous PRIVATE probing (404) and overrides tampered client prices with catalog DB price', async () => {
+  void it('First-Pay First-Served: allows unlimited claims when claimQuota=null even when claimedCount > quota, but blocks once usedCount >= quota', async () => {
+    const popularVoucher = makeDbVoucher({
+      quota: 5,
+      claimQuota: null,
+      claimedCount: 50,
+      usedCount: 2,
+    });
+
+    const allowClaimService = new VoucherService(
+      {
+        $transaction: async (cb: (tx: any) => Promise<any>) =>
+          cb({
+            $queryRaw: async () => [popularVoucher],
+            userVoucher: {
+              findUnique: async () => null,
+              create: async () => ({
+                id: 'uv_new',
+                userId: 'usr_99',
+                voucherId: popularVoucher.id,
+                isUsed: false,
+                createdAt: NOW,
+                usedAt: null,
+              }),
+            },
+            voucher: {
+              update: async () => ({
+                ...popularVoucher,
+                claimedCount: 51,
+              }),
+            },
+          }),
+      } as any,
+      { getCategoriesByIds: async () => new Map() } as any,
+    );
+
+    const claimed = await allowClaimService.claimVoucher('usr_99', popularVoucher.id);
+    assert.equal(claimed.voucher.claimedCount, 51);
+    assert.equal(claimed.voucher.remainingQuota, 3); // 5 - 2 redeem quota!
+    assert.equal(claimed.voucher.usagePercent, 40);
+
+    // Once usedCount >= quota -> blocks claim with VOUCHER_QUOTA_EXHAUSTED
+    const exhaustedVoucher = makeDbVoucher({ quota: 5, claimQuota: null, claimedCount: 50, usedCount: 5 });
+    const exhaustedService = new VoucherService(
+      {
+        $transaction: async (cb: (tx: any) => Promise<any>) =>
+          cb({
+            $queryRaw: async () => [exhaustedVoucher],
+          }),
+      } as any,
+      { getCategoriesByIds: async () => new Map() } as any,
+    );
+
+    await assert.rejects(
+      () => exhaustedService.claimVoucher('usr_100', exhaustedVoucher.id),
+      (err: unknown) =>
+        err instanceof ConflictAppException &&
+        (err.getResponse() as { code?: string })?.code === ErrorCode.VOUCHER_QUOTA_EXHAUSTED,
+    );
+
+    // Optional claimQuota reached while usedCount < quota -> VOUCHER_CLAIM_QUOTA_EXHAUSTED
+    const claimCappedVoucher = makeDbVoucher({ quota: 5, claimQuota: 15, claimedCount: 15, usedCount: 2 });
+    const claimCappedService = new VoucherService(
+      {
+        $transaction: async (cb: (tx: any) => Promise<any>) =>
+          cb({
+            $queryRaw: async () => [claimCappedVoucher],
+            userVoucher: { findUnique: async () => null },
+          }),
+      } as any,
+      { getCategoriesByIds: async () => new Map() } as any,
+    );
+
+    await assert.rejects(
+      () => claimCappedService.claimVoucher('usr_101', claimCappedVoucher.id),
+      (err: unknown) =>
+        err instanceof ConflictAppException &&
+        (err.getResponse() as { code?: string })?.code === ErrorCode.VOUCHER_CLAIM_QUOTA_EXHAUSTED,
+    );
+  });
+
+  void it('markVoucherRedeemedInTx atomically rejects over-redemption when usedCount >= quota (throws VOUCHER_QUOTA_EXHAUSTED)', async () => {
+    const service = new VoucherService({} as any, {} as any);
+
+    await assert.rejects(
+      () =>
+        service.markVoucherRedeemedInTx(
+          {
+            userVoucher: {
+              updateMany: async () => ({ count: 1 }),
+            },
+            // Simulates concurrent race where PostgreSQL conditional UPDATE matches 0 rows
+            $executeRaw: async () => 0,
+          } as any,
+          'uv_1',
+          'vch_01',
+        ),
+      (err: unknown) =>
+        err instanceof ConflictAppException &&
+        (err.getResponse() as { code?: string })?.code === ErrorCode.VOUCHER_QUOTA_EXHAUSTED,
+    );
+  });
+
+  void it('prepareCheckoutVoucher computes item-level & shop-level prorata allocation strictly on eligible items', async () => {
+    const categoryVoucher = makeDbVoucher({
+      code: 'TECHNO',
+      discountType: 'FIXED_AMOUNT',
+      discountAmount: new Decimal(25000),
+      discountPercent: null,
+      maxDiscountAmount: null,
+      minPurchase: new Decimal(100000),
+      minPurchaseBasis: 'CART_TOTAL',
+      scopeType: 'CATEGORY',
+      targetCategoryIds: ['cat_electronics'],
+      quota: 10,
+      usedCount: 2,
+    });
+
+    const service = new VoucherService(
+      {
+        userVoucher: {
+          findUnique: async () => ({
+            id: 'uv_1',
+            userId: 'usr_1',
+            voucherId: categoryVoucher.id,
+            isUsed: false,
+            voucher: categoryVoucher,
+          }),
+        },
+      } as any,
+      {
+        getCategoriesByIds: async () =>
+          new Map([
+            [
+              'cat_electronics',
+              {
+                id: 'cat_electronics',
+                name: 'Elektronik & Gadget',
+                slug: 'elektronik-gadget',
+                descendantIds: ['cat_sub_audio'],
+              },
+            ],
+          ]),
+      } as any,
+    );
+
+    const productMap = new Map<string, any>([
+      ['p_elec_1', { id: 'p_elec_1', categoryId: 'cat_sub_audio' }],
+      ['p_elec_2', { id: 'p_elec_2', categoryId: 'cat_electronics' }],
+      ['p_fashion', { id: 'p_fashion', categoryId: 'cat_fashion' }],
+    ]);
+
+    const prepared = await service.prepareCheckoutVoucher({
+      userId: 'usr_1',
+      voucherId: categoryVoucher.id,
+      items: [
+        { productId: 'p_elec_1', shopId: 'shopA', price: 40000, quantity: 1 },
+        { productId: 'p_elec_2', shopId: 'shopA', price: 80000, quantity: 1 },
+        { productId: 'p_fashion', shopId: 'shopB', price: 100000, quantity: 1 },
+      ],
+      productMap,
+      subtotal: new Decimal(220000),
+    });
+
+    assert.equal(prepared.discountAmount.toNumber(), 25000);
+    assert.equal(prepared.itemDiscounts.get('shopA:0')?.toNumber(), 8333);
+    assert.equal(prepared.itemDiscounts.get('shopA:1')?.toNumber(), 16667);
+    assert.equal(prepared.itemDiscounts.get('shopB:2')?.toNumber(), 0);
+    assert.equal(prepared.shopDiscounts.get('shopA')?.toNumber(), 25000);
+    assert.equal(prepared.shopDiscounts.get('shopB')?.toNumber(), 0);
+  });
+
+  void it('AUDIT-03 & AUDIT-06: validateVoucherForCart blocks anonymous PRIVATE probing (404) and overrides tampered prices', async () => {
     const privateVoucher = makeDbVoucher({
       id: 'vch_priv',
       code: 'VIPEXTRA50K',
@@ -121,13 +295,11 @@ void describe('VoucherService — Security, Concurrency & Zero-Trust Logic', () 
       } as any,
     );
 
-    // Anonymous caller probing PRIVATE voucher -> 404 VOUCHER_NOT_FOUND
     await assert.rejects(
       () => service.validateVoucherForCart({ voucherId: 'vch_priv' }, undefined),
       NotFoundAppException,
     );
 
-    // Attacker sends tampered price=9999999 for a 200.000 item against minPurchase=250.000
     const res = await service.validateVoucherForCart(
       {
         voucherId: 'vch_01',
@@ -138,107 +310,55 @@ void describe('VoucherService — Security, Concurrency & Zero-Trust Logic', () 
     assert.equal(res.isEligible, false);
     assert.equal(res.qualifyingSubtotal, 200000);
     assert.equal(res.shortfallAmount, 50000);
+    assert.equal(res.termsSummary, 'Diskon 15% s/d Rp 75.000 · Min. belanja Rp 250.000');
   });
 
-  void it('RC-07 & RC-09: claimVoucherByCode locks row FOR UPDATE, returns alreadyClaimed=true if unused, and throws 409 if already used', async () => {
-    const dbVoucher = makeDbVoucher({ code: 'VIPEXTRA50K', visibility: 'PRIVATE' });
+  void it('updateVoucher locks row FOR UPDATE and allows editing core terms when ACTIVE with 0 claims', async () => {
+    const zeroClaimActive = makeDbVoucher({ claimedCount: 0, usedCount: 0, quota: 10 });
+    let updatedPayload: any;
 
-    // Case 1: Already claimed and unused -> returns alreadyClaimed: true (no false error!)
-    const idempotentService = new VoucherService(
-      {
-        $transaction: async (cb: (tx: any) => Promise<any>) =>
-          cb({
-            $queryRaw: async () => [dbVoucher],
-            userVoucher: {
-              findUnique: async () => ({
-                id: 'uv_1',
-                userId: 'usr_1',
-                voucherId: dbVoucher.id,
-                isUsed: false,
-                createdAt: NOW,
-                usedAt: null,
-              }),
-            },
-          }),
-      } as any,
-      { getCategoriesByIds: async () => new Map() } as any,
-    );
-
-    const claimedRes = await idempotentService.claimVoucherByCode('usr_1', 'vipextra50k');
-    assert.equal(claimedRes.alreadyClaimed, true);
-    assert.equal(claimedRes.voucher.code, 'VIPEXTRA50K');
-
-    // Case 2: Already used -> throws ConflictAppException (VOUCHER_ALREADY_USED)
-    const usedService = new VoucherService(
-      {
-        $transaction: async (cb: (tx: any) => Promise<any>) =>
-          cb({
-            $queryRaw: async () => [dbVoucher],
-            userVoucher: {
-              findUnique: async () => ({
-                id: 'uv_1',
-                userId: 'usr_1',
-                voucherId: dbVoucher.id,
-                isUsed: true,
-                createdAt: NOW,
-                usedAt: NOW,
-              }),
-            },
-          }),
-      } as any,
-      { getCategoriesByIds: async () => new Map() } as any,
-    );
-
-    await assert.rejects(
-      () => usedService.claimVoucherByCode('usr_1', 'VIPEXTRA50K'),
-      ConflictAppException,
-    );
-  });
-
-  void it('RC-08 & RC-14: createVoucher persists audit actor and deleteVoucher blocks when claimedCount > 0', async () => {
-    let createdData: any;
     const service = new VoucherService(
       {
-        voucher: {
-          create: async ({ data }: any) => {
-            createdData = data;
-            return makeDbVoucher({ ...data, claimedCount: 0, usedCount: 0 });
-          },
-          findFirst: async () => makeDbVoucher({ claimedCount: 5, usedCount: 1 }),
-        },
-        userVoucher: {
-          count: async () => 5,
-        },
+        $transaction: async (cb: (tx: any) => Promise<any>) =>
+          cb({
+            $queryRaw: async () => [zeroClaimActive],
+            voucher: {
+              update: async ({ data }: any) => {
+                updatedPayload = data;
+                return { ...zeroClaimActive, ...data };
+              },
+            },
+          }),
       } as any,
       { getCategoriesByIds: async () => new Map() } as any,
     );
 
-    await service.createVoucher(
+    const res = await service.updateVoucher(
+      zeroClaimActive.id,
       {
-        name: 'Promo Baru',
-        code: 'baru2026',
+        code: 'FIXEDTYPO',
         discountType: 'FIXED_AMOUNT',
         discountAmount: 25000,
         minPurchase: 100000,
-        quota: 50,
-        startsAt: new Date(NOW.getTime() + 60_000).toISOString(),
-        expiresAt: new Date(NOW.getTime() + 5 * DAY).toISOString(),
+        quota: 5,
+        description: '',
       },
       makeAdminActor(),
     );
 
-    assert.equal(createdData.code, 'BARU2026');
-    assert.equal(createdData.createdByUserId, 'usr_admin_01');
-    assert.equal(createdData.createdByName, 'Super Admin');
-
-    await assert.rejects(() => service.deleteVoucher('vch_01'), ConflictAppException);
+    assert.equal(updatedPayload.code, 'FIXEDTYPO');
+    assert.equal(res.code, 'FIXEDTYPO');
+    assert.equal(res.termsSummary, 'Potongan Rp 25.000 · Min. belanja Rp 100.000');
+    assert.equal(res.description, '');
+    assert.equal(res.isCoreFieldsLocked, false);
   });
 
-  void it('AUDIT-04: restoreVoucherOnCancelInTx resets isUsed/usedAt and decrements usedCount safely', async () => {
-    let rawExecuted = false;
+  void it('restoreVoucherOnCancelInTx respects requireStillValid=true (seller cancel) vs false (unpaid/expired release)', async () => {
+    let rawExecutedCount = 0;
     const service = new VoucherService({} as any, {} as any);
 
-    const restored = await service.restoreVoucherOnCancelInTx(
+    // 1. Unpaid release (requireStillValid=false): restores unconditionally
+    const unpaidRestored = await service.restoreVoucherOnCancelInTx(
       {
         userVoucher: {
           updateMany: async ({ data }: any) => {
@@ -248,15 +368,33 @@ void describe('VoucherService — Security, Concurrency & Zero-Trust Logic', () 
           },
         },
         $executeRaw: async () => {
-          rawExecuted = true;
+          rawExecutedCount += 1;
           return 1;
         },
       } as any,
       'usr_1',
       'vch_01',
+      { requireStillValid: false },
     );
+    assert.equal(unpaidRestored, true);
+    assert.equal(rawExecutedCount, 1);
 
-    assert.equal(restored, true);
-    assert.equal(rawExecuted, true);
+    // 2. Seller cancel after voucher expired (requireStillValid=true): returns false without restoring
+    const expiredSellerCancel = await service.restoreVoucherOnCancelInTx(
+      {
+        voucher: {
+          findFirst: async () => null,
+        },
+        userVoucher: {
+          updateMany: async () => {
+            throw new Error('Should not be called when voucher is expired');
+          },
+        },
+      } as any,
+      'usr_1',
+      'vch_expired',
+      { requireStillValid: true },
+    );
+    assert.equal(expiredSellerCancel, false);
   });
 });

@@ -138,11 +138,12 @@ model SubOrder {
   userId                String
   
   // Order Summary per Shop
-  subtotal              Decimal @db.Decimal(12, 2)
-  shippingCost          Decimal @db.Decimal(12, 2)
-  adminFeePercent       Decimal @db.Decimal(5, 2) @default(2) // 2% default
-  adminFeeAmount        Decimal @db.Decimal(12, 2) @default(0)
-  totalAmount           Decimal @db.Decimal(12, 2)
+  subtotal              Decimal  @db.Decimal(12, 2)
+  shippingCost          Decimal  @db.Decimal(12, 2)
+  adminFeePercent       Decimal  @db.Decimal(5, 2) @default(2) // 2% default
+  adminFeeAmount        Decimal  @db.Decimal(12, 2) @default(0)
+  discountAmount        Decimal? @db.Decimal(12, 2) // Persisted prorata SUM(items.allocatedDiscount); null = legacy order
+  totalAmount           Decimal  @db.Decimal(12, 2)
   
   // Shipping
   courierName           String?
@@ -231,11 +232,13 @@ model SubOrderItem {
   productId        String
   
   // Product Snapshot at Purchase Time
-  productName      String
-  productImage     String?
-  price            Decimal @db.Decimal(12, 2)
-  quantity         Int
-  subtotal         Decimal @db.Decimal(12, 2)
+  productName       String
+  productImage      String?
+  price             Decimal  @db.Decimal(12, 2)
+  quantity          Int
+  subtotal          Decimal  @db.Decimal(12, 2)
+  allocatedDiscount Decimal? @db.Decimal(12, 2) // Persisted prorata item discount (Rp); null = legacy order
+  categoryId        String?                     // Product categoryId snapshot at checkout for audit & refund
   
   subOrder         SubOrder @relation(fields: [subOrderId], references: [id], onDelete: Cascade)
   
@@ -368,24 +371,33 @@ enum VoucherScopeType {
   CATEGORY
 }
 
+enum VoucherMinPurchaseBasis {
+  ELIGIBLE_ITEMS
+  CART_TOTAL
+}
+
 model Voucher {
-  id                String              @id @default(cuid())
-  name              String              @default("")
-  code              String              @unique
-  description       String
+  id                String                  @id @default(cuid())
+  name              String                  @default("")
+  code              String                  @unique
+  description       String                  @default("")
 
   // Skema Diskon (Opsi A: FIXED_AMOUNT + PERCENTAGE dengan maxDiscountAmount cap)
-  discountType      VoucherDiscountType @default(FIXED_AMOUNT)
-  discountAmount    Decimal             @db.Decimal(12, 2) @default(0)
+  discountType      VoucherDiscountType     @default(FIXED_AMOUNT)
+  discountAmount    Decimal                 @db.Decimal(12, 2) @default(0)
   discountPercent   Int?
-  maxDiscountAmount Decimal?            @db.Decimal(12, 2)
-  minPurchase       Decimal             @db.Decimal(12, 2) @default(0)
+  maxDiscountAmount Decimal?                @db.Decimal(12, 2)
+  minPurchase       Decimal                 @db.Decimal(12, 2) @default(0)
+  minPurchaseBasis  VoucherMinPurchaseBasis @default(ELIGIBLE_ITEMS)
 
-  // Kuota & Counter Atomik (O(1) read + pengaman race condition)
-  quota             Int                 @default(100)
-  claimedCount      Int                 @default(0)
-  usedCount         Int                 @default(0)
-  maxUsagePerUser   Int                 @default(1)
+  // Kuota & Counter Atomik (First-Pay, First-Served gaya Shopee):
+  // - quota      = Kuota Pakai (Redeem Quota) -> dasar maxSubsidyExposure & status EXHAUSTED
+  // - claimQuota = Batas Klaim Opsional (null = Unlimited klaim, atau integer >= quota)
+  quota             Int                     @default(100)
+  claimQuota        Int?
+  claimedCount      Int                     @default(0)
+  usedCount         Int                     @default(0)
+  maxUsagePerUser   Int                     @default(1)
 
   // Distribusi & Target Kategori Relasional (menggantikan hidden magic-keyword)
   visibility        VoucherVisibility   @default(PUBLIC)

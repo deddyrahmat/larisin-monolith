@@ -19,6 +19,7 @@ import { PartialType } from '@nestjs/mapped-types';
 const VOUCHER_DISCOUNT_TYPES = ['FIXED_AMOUNT', 'PERCENTAGE'] as const;
 const VOUCHER_VISIBILITIES = ['PUBLIC', 'PRIVATE'] as const;
 const VOUCHER_SCOPE_TYPES = ['ALL_PRODUCTS', 'CATEGORY'] as const;
+const VOUCHER_MIN_PURCHASE_BASES = ['ELIGIBLE_ITEMS', 'CART_TOTAL'] as const;
 const ADMIN_VOUCHER_STATUSES = [
   'all',
   'active',
@@ -96,10 +97,25 @@ export class CreateVoucherDto {
   minPurchase?: number;
 
   @IsOptional()
+  @IsIn(VOUCHER_MIN_PURCHASE_BASES, {
+    message: 'Basis minimal belanja harus ELIGIBLE_ITEMS atau CART_TOTAL',
+  })
+  minPurchaseBasis?: (typeof VOUCHER_MIN_PURCHASE_BASES)[number];
+
+  @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Kuota klaim harus berupa bilangan bulat' })
-  @Min(1, { message: 'Kuota penerbitan minimal 1' })
+  @IsInt({ message: 'Kuota pakai (redeem) harus berupa bilangan bulat' })
+  @Min(1, { message: 'Kuota pakai minimal 1' })
   quota?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === '' || value === null || value === undefined) return null;
+    return Number(value);
+  })
+  @IsInt({ message: 'Batas kuota klaim harus berupa bilangan bulat' })
+  @Min(1, { message: 'Batas kuota klaim minimal 1' })
+  claimQuota?: number | null;
 
   @IsOptional()
   @Type(() => Number)

@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   Prisma,
   VoucherDiscountType,
+  VoucherMinPurchaseBasis,
   VoucherScopeType,
   VoucherVisibility,
 } from '@prisma/client-order';
@@ -28,12 +29,14 @@ import {
   ValidateVoucherDto,
 } from '../dto/voucher.dto.js';
 import {
+  buildVoucherTermsSummary,
   computeVoucherDerivedStatus,
   evaluateVoucherDeletePolicy,
   evaluateVoucherUpdatePolicy,
   validateVoucherFinancialGuardrails,
   validateVoucherSchedule,
   type VoucherDiscountTypeValue,
+  type VoucherMinPurchaseBasisValue,
   type VoucherScopeTypeValue,
   type VoucherVisibilityValue,
 } from '../domain/voucher-lifecycle.policy.js';
@@ -41,6 +44,10 @@ import {
   evaluateVoucherEligibility,
   type VoucherEvaluationCartItem,
 } from '../domain/voucher-eligibility.policy.js';
+import {
+  allocateVoucherDiscountProrata,
+  type ProrataAllocationItemInput,
+} from '../domain/voucher-allocation.policy.js';
 import {
   presentVoucher,
   type PresentedVoucher,
@@ -90,7 +97,9 @@ interface LockedVoucherRow {
   discountPercent: number | null;
   maxDiscountAmount: string | number | null;
   minPurchase: string | number;
+  minPurchaseBasis: string;
   quota: number;
+  claimQuota: number | null;
   claimedCount: number;
   usedCount: number;
   maxUsagePerUser: number;
@@ -132,6 +141,18 @@ function mapDomainErrorToException(
       return new BadRequestAppException(
         safeMessage,
         ErrorCode.VOUCHER_QUOTA_BELOW_CLAIMED,
+        details,
+      );
+    case 'VOUCHER_QUOTA_BELOW_USED':
+      return new BadRequestAppException(
+        safeMessage,
+        ErrorCode.VOUCHER_QUOTA_BELOW_USED,
+        details,
+      );
+    case 'VOUCHER_CLAIM_QUOTA_BELOW_REDEEM':
+      return new BadRequestAppException(
+        safeMessage,
+        ErrorCode.VOUCHER_CLAIM_QUOTA_BELOW_REDEEM,
         details,
       );
     case 'VOUCHER_INVALID_SCHEDULE':
@@ -258,7 +279,7 @@ export class VoucherService {
             AND "isActive" = true
             AND "startsAt" <= ${now}
             AND "expiresAt" > ${now}
-            AND "claimedCount" < "quota"
+            AND "usedCount" < "quota"
         )::int AS active_count,
         COUNT(*) FILTER (
           WHERE "endedAt" IS NULL
@@ -276,7 +297,7 @@ export class VoucherService {
             AND "isActive" = true
             AND "startsAt" <= ${now}
             AND "expiresAt" > ${now}
-            AND "claimedCount" >= "quota"
+            AND "usedCount" >= "quota"
         )::int AS exhausted_count,
         COUNT(*) FILTER (
           WHERE "endedAt" IS NULL
@@ -297,7 +318,7 @@ export class VoucherService {
                 AND "isActive" = true
                 AND "startsAt" <= ${now}
                 AND "expiresAt" > ${now}
-                AND "claimedCount" < "quota"
+                AND "usedCount" < "quota"
               THEN
                 CASE
                   WHEN "discountType" = 'PERCENTAGE' THEN COALESCE("maxDiscountAmount", 0) * "quota"
@@ -345,7 +366,7 @@ export class VoucherService {
               AND "isActive" = true
               AND "startsAt" <= ${now}
               AND "expiresAt" > ${now}
-              AND "claimedCount" >= "quota"
+              AND "usedCount" >= "quota"
           `
         : await this.prisma.$queryRaw<Array<{ id: string }>>`
             SELECT id FROM vouchers
@@ -354,7 +375,7 @@ export class VoucherService {
               AND "isActive" = true
               AND "startsAt" <= ${now}
               AND "expiresAt" > ${now}
-              AND "claimedCount" < "quota"
+              AND "usedCount" < "quota"
           `;
     return rows.map((row) => row.id);
   }
@@ -486,7 +507,13 @@ export class VoucherService {
         ? Number(dto.maxDiscountAmount)
         : null;
     const minPurchase = Number(dto.minPurchase ?? 0);
+    const minPurchaseBasis: VoucherMinPurchaseBasisValue =
+      scopeType === 'CATEGORY' && dto.minPurchaseBasis === 'CART_TOTAL'
+        ? 'CART_TOTAL'
+        : 'ELIGIBLE_ITEMS';
     const quota = Number(dto.quota ?? 100);
+    const claimQuota =
+      dto.claimQuota === undefined || dto.claimQuota === null ? null : Number(dto.claimQuota);
     const startsAt = dto.startsAt ? new Date(dto.startsAt) : now;
     const expiresAt = dto.expiresAt
       ? new Date(dto.expiresAt)
@@ -507,7 +534,9 @@ export class VoucherService {
       discountPercent,
       maxDiscountAmount,
       minPurchase,
+      minPurchaseBasis,
       quota,
+      claimQuota,
       scopeType,
       targetCategoryIds,
     });
@@ -521,23 +550,21 @@ export class VoucherService {
 
     const categoryMap = await this.validateTargetCategoriesExist(scopeType, targetCategoryIds);
 
-    const autoDescription =
-      discountType === 'PERCENTAGE'
-        ? `Diskon ${discountPercent}% hingga Rp ${Number(maxDiscountAmount || 0).toLocaleString('id-ID')}`
-        : `Potongan belanja Rp ${discountAmount.toLocaleString('id-ID')}`;
-
     try {
       const created = await this.prisma.voucher.create({
         data: {
           name,
           code,
-          description: dto.description?.trim() || autoDescription,
+          // Optional supplementary notes; primary offer summary is deterministically auto-generated by presenter
+          description: dto.description?.trim() ?? '',
           discountType: discountType as VoucherDiscountType,
           discountAmount: new Decimal(discountAmount),
           discountPercent,
           maxDiscountAmount: maxDiscountAmount !== null ? new Decimal(maxDiscountAmount) : null,
           minPurchase: new Decimal(minPurchase),
+          minPurchaseBasis: minPurchaseBasis as VoucherMinPurchaseBasis,
           quota,
+          claimQuota,
           maxUsagePerUser: dto.maxUsagePerUser ?? 1,
           visibility: visibility as VoucherVisibility,
           scopeType: scopeType as VoucherScopeType,
@@ -571,22 +598,19 @@ export class VoucherService {
     actor: ActorContext,
   ): Promise<PresentedVoucher> {
     const now = new Date();
-    const existing = await this.prisma.voucher.findFirst({
-      where: { id, deletedAt: null },
-    });
-
-    if (!existing) {
-      throw new NotFoundAppException(
-        'Voucher tidak ditemukan atau sudah tidak berlaku.',
-        ErrorCode.VOUCHER_NOT_FOUND,
-        { voucherId: id },
-      );
-    }
-
     const normalizedTargetCategories =
       dto.targetCategoryIds !== undefined
         ? Array.from(new Set(dto.targetCategoryIds.map((c) => c.trim()).filter(Boolean)))
         : undefined;
+
+    // Pre-validate external catalog categories BEFORE opening the DB FOR UPDATE lock
+    let prefetchedCategoryMap: Map<string, CategorySummaryWithDescendants> | null = null;
+    if (normalizedTargetCategories && normalizedTargetCategories.length > 0) {
+      prefetchedCategoryMap = await this.validateTargetCategoriesExist(
+        'CATEGORY',
+        normalizedTargetCategories,
+      );
+    }
 
     const patch = {
       ...(dto.name !== undefined && { name: dto.name.trim() }),
@@ -599,7 +623,11 @@ export class VoucherService {
         maxDiscountAmount: dto.maxDiscountAmount === null ? null : Number(dto.maxDiscountAmount),
       }),
       ...(dto.minPurchase !== undefined && { minPurchase: Number(dto.minPurchase) }),
+      ...(dto.minPurchaseBasis !== undefined && { minPurchaseBasis: dto.minPurchaseBasis }),
       ...(dto.quota !== undefined && { quota: Number(dto.quota) }),
+      ...(dto.claimQuota !== undefined && {
+        claimQuota: dto.claimQuota === null ? null : Number(dto.claimQuota),
+      }),
       ...(dto.maxUsagePerUser !== undefined && { maxUsagePerUser: dto.maxUsagePerUser }),
       ...(dto.visibility !== undefined && { visibility: dto.visibility }),
       ...(dto.scopeType !== undefined && { scopeType: dto.scopeType }),
@@ -611,107 +639,138 @@ export class VoucherService {
       ...(dto.expiresAt !== undefined && { expiresAt: new Date(dto.expiresAt) }),
     };
 
-    const policyCheck = evaluateVoucherUpdatePolicy(
-      {
-        id: existing.id,
-        name: existing.name,
-        code: existing.code,
-        description: existing.description,
-        discountType: existing.discountType as VoucherDiscountTypeValue,
-        discountAmount: Number(existing.discountAmount),
-        discountPercent: existing.discountPercent,
-        maxDiscountAmount:
-          existing.maxDiscountAmount !== null ? Number(existing.maxDiscountAmount) : null,
-        minPurchase: Number(existing.minPurchase),
-        quota: existing.quota,
-        claimedCount: existing.claimedCount,
-        usedCount: existing.usedCount,
-        maxUsagePerUser: existing.maxUsagePerUser,
-        visibility: existing.visibility as VoucherVisibilityValue,
-        scopeType: existing.scopeType as VoucherScopeTypeValue,
-        targetCategoryIds: existing.targetCategoryIds,
-        isActive: existing.isActive,
-        startsAt: existing.startsAt,
-        expiresAt: existing.expiresAt,
-        endedAt: existing.endedAt,
-      },
-      patch,
-      now,
-    );
-
-    if (!policyCheck.allowed) {
-      throw mapDomainErrorToException(
-        policyCheck.errorCode,
-        policyCheck.message,
-        policyCheck.details,
-      );
-    }
-
-    const nextScopeType: VoucherScopeTypeValue =
-      patch.scopeType ?? (existing.scopeType as VoucherScopeTypeValue);
-    const nextCategoryIds =
-      nextScopeType === 'ALL_PRODUCTS'
-        ? []
-        : (patch.targetCategoryIds ?? existing.targetCategoryIds);
-
-    const categoryMap =
-      nextScopeType === 'CATEGORY'
-        ? await this.validateTargetCategoriesExist(nextScopeType, nextCategoryIds)
-        : new Map<string, CategorySummaryWithDescendants>();
-
-    const nextDiscountType: VoucherDiscountTypeValue =
-      patch.discountType ?? (existing.discountType as VoucherDiscountTypeValue);
-
+    let updatedVoucher: any;
     try {
-      const updated = await this.prisma.voucher.update({
-        where: { id },
-        data: {
-          ...(patch.name !== undefined && { name: patch.name }),
-          ...(patch.code !== undefined && { code: patch.code }),
-          ...(patch.description !== undefined && { description: patch.description }),
-          ...(patch.discountType !== undefined && {
-            discountType: patch.discountType as VoucherDiscountType,
-          }),
-          ...(nextDiscountType === 'PERCENTAGE'
-            ? {
-                discountAmount: new Decimal(0),
-                ...(patch.discountPercent !== undefined && {
-                  discountPercent: patch.discountPercent,
-                }),
-                ...(patch.maxDiscountAmount !== undefined && {
-                  maxDiscountAmount:
-                    patch.maxDiscountAmount !== null
-                      ? new Decimal(patch.maxDiscountAmount)
-                      : null,
-                }),
-              }
-            : {
-                ...(patch.discountAmount !== undefined && {
-                  discountAmount: new Decimal(patch.discountAmount),
-                }),
-                discountPercent: null,
-                maxDiscountAmount: null,
-              }),
-          ...(patch.minPurchase !== undefined && { minPurchase: new Decimal(patch.minPurchase) }),
-          ...(patch.quota !== undefined && { quota: patch.quota }),
-          ...(patch.visibility !== undefined && {
-            visibility: patch.visibility as VoucherVisibility,
-          }),
-          ...(patch.scopeType !== undefined && {
-            scopeType: patch.scopeType as VoucherScopeType,
-          }),
-          ...((patch.scopeType !== undefined || patch.targetCategoryIds !== undefined) && {
-            targetCategoryIds: nextCategoryIds,
-          }),
-          ...(patch.isActive !== undefined && { isActive: patch.isActive }),
-          ...(patch.startsAt !== undefined && { startsAt: patch.startsAt }),
-          ...(patch.expiresAt !== undefined && { expiresAt: patch.expiresAt }),
-          updatedByUserId: actor.userId,
-          updatedByName: actor.name || actor.email,
-        },
-      });
+      // Anti-TOCTOU Hardening: Lock voucher row FOR UPDATE so edit cannot race against first buyer claim
+      updatedVoucher = await this.prisma.$transaction(async (tx) => {
+        const lockedRows = await tx.$queryRaw<LockedVoucherRow[]>`
+          SELECT * FROM vouchers
+          WHERE id = ${id} AND "deletedAt" IS NULL
+          FOR UPDATE
+        `;
 
-      return presentVoucher(updated, { audience: 'ADMIN', categoryMap, now });
+        if (lockedRows.length === 0) {
+          throw new NotFoundAppException(
+            'Voucher tidak ditemukan atau sudah tidak berlaku.',
+            ErrorCode.VOUCHER_NOT_FOUND,
+            { voucherId: id },
+          );
+        }
+
+        const existing = lockedRows[0];
+        const existingMinPurchaseBasis: VoucherMinPurchaseBasisValue =
+          existing.scopeType === 'CATEGORY' && existing.minPurchaseBasis === 'CART_TOTAL'
+            ? 'CART_TOTAL'
+            : 'ELIGIBLE_ITEMS';
+
+        const policyCheck = evaluateVoucherUpdatePolicy(
+          {
+            id: existing.id,
+            name: existing.name,
+            code: existing.code,
+            description: existing.description,
+            discountType: existing.discountType as VoucherDiscountTypeValue,
+            discountAmount: Number(existing.discountAmount),
+            discountPercent: existing.discountPercent,
+            maxDiscountAmount:
+              existing.maxDiscountAmount !== null ? Number(existing.maxDiscountAmount) : null,
+            minPurchase: Number(existing.minPurchase),
+            minPurchaseBasis: existingMinPurchaseBasis,
+            quota: Number(existing.quota),
+            claimQuota:
+              existing.claimQuota !== undefined && existing.claimQuota !== null
+                ? Number(existing.claimQuota)
+                : null,
+            claimedCount: Number(existing.claimedCount),
+            usedCount: Number(existing.usedCount),
+            maxUsagePerUser: Number(existing.maxUsagePerUser),
+            visibility: existing.visibility as VoucherVisibilityValue,
+            scopeType: existing.scopeType as VoucherScopeTypeValue,
+            targetCategoryIds: existing.targetCategoryIds || [],
+            isActive: Boolean(existing.isActive),
+            startsAt: new Date(existing.startsAt),
+            expiresAt: new Date(existing.expiresAt),
+            endedAt: existing.endedAt ? new Date(existing.endedAt) : null,
+          },
+          patch,
+          now,
+        );
+
+        if (!policyCheck.allowed) {
+          throw mapDomainErrorToException(
+            policyCheck.errorCode,
+            policyCheck.message,
+            policyCheck.details,
+          );
+        }
+
+        const nextScopeType: VoucherScopeTypeValue =
+          patch.scopeType ?? (existing.scopeType as VoucherScopeTypeValue);
+        const nextCategoryIds =
+          nextScopeType === 'ALL_PRODUCTS'
+            ? []
+            : (patch.targetCategoryIds ?? existing.targetCategoryIds ?? []);
+        const nextMinPurchaseBasis: VoucherMinPurchaseBasisValue =
+          nextScopeType === 'ALL_PRODUCTS'
+            ? 'ELIGIBLE_ITEMS'
+            : (patch.minPurchaseBasis ?? existingMinPurchaseBasis);
+        const nextDiscountType: VoucherDiscountTypeValue =
+          patch.discountType ?? (existing.discountType as VoucherDiscountTypeValue);
+
+        return tx.voucher.update({
+          where: { id },
+          data: {
+            ...(patch.name !== undefined && { name: patch.name }),
+            ...(patch.code !== undefined && { code: patch.code }),
+            ...(patch.description !== undefined && { description: patch.description }),
+            ...(patch.discountType !== undefined && {
+              discountType: patch.discountType as VoucherDiscountType,
+            }),
+            ...(nextDiscountType === 'PERCENTAGE'
+              ? {
+                  discountAmount: new Decimal(0),
+                  ...(patch.discountPercent !== undefined && {
+                    discountPercent: patch.discountPercent,
+                  }),
+                  ...(patch.maxDiscountAmount !== undefined && {
+                    maxDiscountAmount:
+                      patch.maxDiscountAmount !== null
+                        ? new Decimal(patch.maxDiscountAmount)
+                        : null,
+                  }),
+                }
+              : {
+                  ...(patch.discountAmount !== undefined && {
+                    discountAmount: new Decimal(patch.discountAmount),
+                  }),
+                  discountPercent: null,
+                  maxDiscountAmount: null,
+                }),
+            ...(patch.minPurchase !== undefined && {
+              minPurchase: new Decimal(patch.minPurchase),
+            }),
+            ...((patch.minPurchaseBasis !== undefined || patch.scopeType !== undefined) && {
+              minPurchaseBasis: nextMinPurchaseBasis as VoucherMinPurchaseBasis,
+            }),
+            ...(patch.quota !== undefined && { quota: patch.quota }),
+            ...(patch.claimQuota !== undefined && { claimQuota: patch.claimQuota }),
+            ...(patch.visibility !== undefined && {
+              visibility: patch.visibility as VoucherVisibility,
+            }),
+            ...(patch.scopeType !== undefined && {
+              scopeType: patch.scopeType as VoucherScopeType,
+            }),
+            ...((patch.scopeType !== undefined || patch.targetCategoryIds !== undefined) && {
+              targetCategoryIds: nextCategoryIds,
+            }),
+            ...(patch.isActive !== undefined && { isActive: patch.isActive }),
+            ...(patch.startsAt !== undefined && { startsAt: patch.startsAt }),
+            ...(patch.expiresAt !== undefined && { expiresAt: patch.expiresAt }),
+            updatedByUserId: actor.userId,
+            updatedByName: actor.name || actor.email,
+          },
+        });
+      });
     } catch (error: any) {
       if (error?.code === 'P2002') {
         throw new ConflictAppException(
@@ -722,6 +781,13 @@ export class VoucherService {
       }
       throw error;
     }
+
+    const categoryMap =
+      updatedVoucher.scopeType === 'CATEGORY'
+        ? prefetchedCategoryMap ?? (await this.hydrateCategoriesForVouchers([updatedVoucher]))
+        : new Map<string, CategorySummaryWithDescendants>();
+
+    return presentVoucher(updatedVoucher, { audience: 'ADMIN', categoryMap, now });
   }
 
   async updateVoucherStatus(
@@ -1052,6 +1118,20 @@ export class VoucherService {
         );
       }
 
+      if (Number(voucher.usedCount) >= Number(voucher.quota)) {
+        if (isPrivate) {
+          throw new NotFoundAppException(
+            'Voucher tidak ditemukan atau sudah tidak berlaku.',
+            ErrorCode.VOUCHER_NOT_FOUND,
+          );
+        }
+        throw new ConflictAppException(
+          `Kuota pemakaian voucher ${voucher.code} sudah habis.`,
+          ErrorCode.VOUCHER_QUOTA_EXHAUSTED,
+          { voucherId: voucher.id, code: voucher.code },
+        );
+      }
+
       const existingClaim = await tx.userVoucher.findUnique({
         where: {
           userId_voucherId: {
@@ -1083,10 +1163,15 @@ export class VoucherService {
         );
       }
 
-      if (Number(voucher.claimedCount) >= Number(voucher.quota)) {
+      // Optional claim quota cap (default claimQuota === null -> Unlimited claim gaya Shopee)
+      if (
+        voucher.claimQuota !== undefined &&
+        voucher.claimQuota !== null &&
+        Number(voucher.claimedCount) >= Number(voucher.claimQuota)
+      ) {
         throw new ConflictAppException(
-          `Kuota klaim voucher ${voucher.code} sudah habis.`,
-          ErrorCode.VOUCHER_QUOTA_EXHAUSTED,
+          `Kuota klaim voucher ${voucher.code} sudah penuh.`,
+          ErrorCode.VOUCHER_CLAIM_QUOTA_EXHAUSTED,
           { voucherId: voucher.id, code: voucher.code },
         );
       }
@@ -1217,10 +1302,29 @@ export class VoucherService {
           ? 'Kategori Tertentu'
           : 'Semua Produk';
 
+    const minPurchaseBasis: VoucherMinPurchaseBasisValue =
+      voucher.scopeType === VoucherScopeType.CATEGORY &&
+      voucher.minPurchaseBasis === VoucherMinPurchaseBasis.CART_TOTAL
+        ? 'CART_TOTAL'
+        : 'ELIGIBLE_ITEMS';
+    const usagePercent =
+      voucher.quota > 0
+        ? Math.min(100, Math.round((voucher.usedCount / voucher.quota) * 100))
+        : 100;
+    const { termsSummary } = buildVoucherTermsSummary({
+      discountType: voucher.discountType as VoucherDiscountTypeValue,
+      discountAmount: Number(voucher.discountAmount || 0),
+      discountPercent: voucher.discountPercent,
+      maxDiscountAmount:
+        voucher.maxDiscountAmount !== null ? Number(voucher.maxDiscountAmount) : null,
+      minPurchase: Number(voucher.minPurchase || 0),
+    });
+
     if (userVoucher?.isUsed) {
       return {
         isEligible: false,
         isUsed: true,
+        errorCode: ErrorCode.VOUCHER_ALREADY_USED,
         discountType: voucher.discountType,
         discountPercent: voucher.discountPercent,
         maxDiscountAmount:
@@ -1228,9 +1332,12 @@ export class VoucherService {
         discountAmount: 0,
         qualifyingSubtotal: 0,
         minPurchase: Number(voucher.minPurchase),
+        minPurchaseBasis,
         shortfallAmount: 0,
         scopeType: voucher.scopeType,
         categoryDisplayName,
+        usagePercent,
+        termsSummary,
         message: `Voucher ${voucher.code} sudah pernah Anda gunakan pada transaksi sebelumnya.`,
       };
     }
@@ -1275,8 +1382,11 @@ export class VoucherService {
         discountPercent: voucher.discountPercent,
         maxDiscountAmount: voucher.maxDiscountAmount,
         minPurchase: voucher.minPurchase,
+        minPurchaseBasis,
         scopeType: voucher.scopeType as VoucherScopeTypeValue,
         targetCategoryIds: voucher.targetCategoryIds,
+        quota: voucher.quota,
+        usedCount: voucher.usedCount,
         isActive: voucher.isActive,
         startsAt: voucher.startsAt,
         expiresAt: voucher.expiresAt,
@@ -1292,6 +1402,7 @@ export class VoucherService {
     return {
       isEligible: result.eligible,
       isUsed: false,
+      ...(result.errorCode ? { errorCode: result.errorCode } : {}),
       discountType: voucher.discountType,
       discountPercent: voucher.discountPercent,
       maxDiscountAmount:
@@ -1299,9 +1410,12 @@ export class VoucherService {
       discountAmount: result.discountAmount.toNumber(),
       qualifyingSubtotal: result.qualifyingSubtotal.toNumber(),
       minPurchase: result.minPurchase.toNumber(),
+      minPurchaseBasis: result.minPurchaseBasis,
       shortfallAmount: result.shortfallAmount.toNumber(),
       scopeType: voucher.scopeType,
       categoryDisplayName: result.categoryDisplayName,
+      usagePercent,
+      termsSummary,
       message: result.message,
     };
   }
@@ -1311,18 +1425,21 @@ export class VoucherService {
   // =========================================================================
 
   /**
-   * AUDIT-08: Runs BEFORE `reserveStockAtomic()` so invalid vouchers fail fast without touching stock.
+   * AUDIT-08: Runs BEFORE `reserveStockAtomic()` so invalid/exhausted vouchers fail fast without touching stock.
+   * Also computes exact item-level & shop-level prorata allocation via Largest Remainder Method.
    */
   async prepareCheckoutVoucher(params: {
     userId: string;
     voucherId: string;
-    items: Array<{ productId: string; price: number; quantity: number }>;
+    items: Array<{ productId: string; shopId?: string; price: number; quantity: number }>;
     productMap: ReadonlyMap<string, any>;
     subtotal: Decimal;
   }): Promise<{
     voucherId: string;
     userVoucherId: string;
     discountAmount: Decimal;
+    itemDiscounts: Map<string, Decimal>;
+    shopDiscounts: Map<string, Decimal>;
   }> {
     const { userId, voucherId, items, productMap, subtotal } = params;
 
@@ -1350,6 +1467,12 @@ export class VoucherService {
     }
 
     const voucher = userVoucher.voucher;
+    const minPurchaseBasis: VoucherMinPurchaseBasisValue =
+      voucher.scopeType === VoucherScopeType.CATEGORY &&
+      voucher.minPurchaseBasis === VoucherMinPurchaseBasis.CART_TOTAL
+        ? 'CART_TOTAL'
+        : 'ELIGIBLE_ITEMS';
+
     const categoryMap = await this.hydrateCategoriesForVouchers([voucher]);
     const { allowedIds, categoryNames } = this.expandAllowedCategories(
       voucher.targetCategoryIds,
@@ -1376,8 +1499,11 @@ export class VoucherService {
         discountPercent: voucher.discountPercent,
         maxDiscountAmount: voucher.maxDiscountAmount,
         minPurchase: voucher.minPurchase,
+        minPurchaseBasis,
         scopeType: voucher.scopeType as VoucherScopeTypeValue,
         targetCategoryIds: voucher.targetCategoryIds,
+        quota: voucher.quota,
+        usedCount: voucher.usedCount,
         isActive: voucher.isActive,
         startsAt: voucher.startsAt,
         expiresAt: voucher.expiresAt,
@@ -1390,6 +1516,12 @@ export class VoucherService {
     });
 
     if (!result.eligible) {
+      if (result.errorCode === 'VOUCHER_QUOTA_EXHAUSTED') {
+        throw new ConflictAppException(result.message, ErrorCode.VOUCHER_QUOTA_EXHAUSTED, {
+          voucherId,
+          code: voucher.code,
+        });
+      }
       const errorCode =
         result.errorCode === 'VOUCHER_EXPIRED'
           ? ErrorCode.VOUCHER_EXPIRED
@@ -1404,24 +1536,41 @@ export class VoucherService {
       });
     }
 
+    const matchedIndexSet = new Set(result.matchedItemIndices);
+    const allocationInputs: ProrataAllocationItemInput[] = items.map((item, idx) => ({
+      key: `${item.shopId || 'default'}:${idx}`,
+      shopId: item.shopId || 'default',
+      subtotal: new Decimal(item.price || 0).times(item.quantity),
+      isEligible: matchedIndexSet.has(idx),
+    }));
+
+    const allocation = allocateVoucherDiscountProrata({
+      items: allocationInputs,
+      totalDiscount: result.discountAmount,
+    });
+
     return {
       voucherId: voucher.id,
       userVoucherId: userVoucher.id,
-      discountAmount: result.discountAmount,
+      discountAmount: allocation.totalAllocated,
+      itemDiscounts: allocation.itemDiscounts,
+      shopDiscounts: allocation.shopDiscounts,
     };
   }
 
   /**
-   * Anti-Double-Spending atomic redemption inside checkout `$transaction`.
+   * Anti-Double-Spending & Anti-Over-Redemption atomic redemption inside checkout `$transaction`.
+   * Enforces First-Pay, First-Served redeem quota (`usedCount < quota`) directly in PostgreSQL.
    */
   async markVoucherRedeemedInTx(
     tx: Prisma.TransactionClient,
     userVoucherId: string,
     voucherId: string,
   ): Promise<void> {
+    const now = new Date();
     const updated = await tx.userVoucher.updateMany({
       where: { id: userVoucherId, isUsed: false },
-      data: { isUsed: true, usedAt: new Date() },
+      data: { isUsed: true, usedAt: now },
     });
 
     if (updated.count === 0) {
@@ -1432,20 +1581,58 @@ export class VoucherService {
       );
     }
 
-    await tx.voucher.update({
-      where: { id: voucherId },
-      data: { usedCount: { increment: 1 } },
-    });
+    const updatedQuotaRows = await tx.$executeRaw`
+      UPDATE vouchers
+      SET "usedCount" = "usedCount" + 1, "updatedAt" = ${now}
+      WHERE id = ${voucherId}
+        AND "deletedAt" IS NULL
+        AND "endedAt" IS NULL
+        AND "isActive" = true
+        AND "startsAt" <= ${now}
+        AND "expiresAt" > ${now}
+        AND "usedCount" < "quota"
+    `;
+
+    if (Number(updatedQuotaRows) === 0) {
+      throw new ConflictAppException(
+        'Maaf, kuota pemakaian voucher ini baru saja habis digunakan pembeli lain.',
+        ErrorCode.VOUCHER_QUOTA_EXHAUSTED,
+        { voucherId },
+      );
+    }
   }
 
   /**
-   * AUDIT-04: Restores voucher ONLY when all SubOrders are cancelled BEFORE payment (`!isPaid`).
+   * Restores UserVoucher & decrements `usedCount` inside a cancellation `$transaction`.
+   *
+   * - `requireStillValid = false` (default): Used for unpaid cancels & `payment.expired`/`payment.failed`
+   *   so ghost-quota locks are ALWAYS released cleanly.
+   * - `requireStillValid = true`: Used for 100% SELLER cancellations after payment (Shopee flow),
+   *   restoring the buyer's voucher only if the campaign is still active and unexpired.
    */
   async restoreVoucherOnCancelInTx(
     tx: Prisma.TransactionClient,
     userId: string,
     voucherId: string,
+    options?: { requireStillValid?: boolean },
   ): Promise<boolean> {
+    if (options?.requireStillValid) {
+      const now = new Date();
+      const voucher = await tx.voucher.findFirst({
+        where: {
+          id: voucherId,
+          deletedAt: null,
+          endedAt: null,
+          isActive: true,
+          expiresAt: { gt: now },
+        },
+        select: { id: true },
+      });
+      if (!voucher) {
+        return false;
+      }
+    }
+
     const restored = await tx.userVoucher.updateMany({
       where: {
         userId,

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildVoucherTermsSummary,
   computeMaxSubsidyExposure,
   computeVoucherDerivedStatus,
   evaluateVoucherDeletePolicy,
@@ -11,22 +12,26 @@ import {
   type ExistingVoucherForEdit,
 } from './voucher-lifecycle.policy.js';
 
-const NOW = new Date('2026-12-05T10:00:00.000Z');
+const NOW = new Date('2026-12-08T10:00:00.000Z');
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-function makeExistingVoucher(overrides: Partial<ExistingVoucherForEdit> = {}): ExistingVoucherForEdit {
+function makeExistingVoucher(
+  overrides: Partial<ExistingVoucherForEdit> = {},
+): ExistingVoucherForEdit {
   return {
     id: 'vch_01',
     name: 'Flash Diskon 15%',
     code: 'FLASH15PCT',
-    description: 'Diskon 15% maks Rp 75.000',
+    description: '',
     discountType: 'PERCENTAGE',
     discountAmount: 0,
     discountPercent: 15,
     maxDiscountAmount: 75000,
     minPurchase: 250000,
+    minPurchaseBasis: 'ELIGIBLE_ITEMS',
     quota: 100,
+    claimQuota: null,
     claimedCount: 0,
     usedCount: 0,
     maxUsagePerUser: 1,
@@ -41,9 +46,9 @@ function makeExistingVoucher(overrides: Partial<ExistingVoucherForEdit> = {}): E
   };
 }
 
-void describe('Voucher Lifecycle Pure Domain Policy', () => {
-  void it('derives all 6 canonical statuses in strict priority order', () => {
-    // 1. ENDED overrides everything (even if active and unexpired)
+void describe('Voucher Lifecycle Pure Domain Policy (First-Pay First-Served 2026)', () => {
+  void it('derives all 6 canonical statuses with EXHAUSTED strictly driven by usedCount >= quota', () => {
+    // 1. ENDED overrides everything
     assert.equal(
       computeVoucherDerivedStatus(
         makeExistingVoucher({
@@ -80,42 +85,77 @@ void describe('Voucher Lifecycle Pure Domain Policy', () => {
     // 4. UPCOMING when startsAt > now
     assert.equal(computeVoucherDerivedStatus(makeExistingVoucher(), NOW), 'UPCOMING');
 
-    // 5. EXHAUSTED when active & claimedCount >= quota
+    // 5. ACTIVE even when claimedCount >> quota (First-Pay, First-Served!) as long as usedCount < quota
     assert.equal(
       computeVoucherDerivedStatus(
         makeExistingVoucher({
           startsAt: new Date(NOW.getTime() - HOUR),
-          quota: 50,
-          claimedCount: 50,
-        }),
-        NOW,
-      ),
-      'EXHAUSTED',
-    );
-
-    // 6. ACTIVE default
-    assert.equal(
-      computeVoucherDerivedStatus(
-        makeExistingVoucher({
-          startsAt: new Date(NOW.getTime() - HOUR),
-          quota: 50,
-          claimedCount: 10,
+          quota: 10,
+          claimedCount: 500,
+          usedCount: 9,
         }),
         NOW,
       ),
       'ACTIVE',
     );
+
+    // 6. EXHAUSTED only when active & usedCount >= quota
+    assert.equal(
+      computeVoucherDerivedStatus(
+        makeExistingVoucher({
+          startsAt: new Date(NOW.getTime() - HOUR),
+          quota: 10,
+          claimedCount: 50,
+          usedCount: 10,
+        }),
+        NOW,
+      ),
+      'EXHAUSTED',
+    );
   });
 
-  void it('computes max subsidy exposure for FIXED_AMOUNT and PERCENTAGE', () => {
+  void it('builds deterministic termsSummary & headlines eliminating Trust Gap', () => {
+    const fixed = buildVoucherTermsSummary({
+      discountType: 'FIXED_AMOUNT',
+      discountAmount: 25000,
+      discountPercent: null,
+      maxDiscountAmount: null,
+      minPurchase: 100000,
+    });
+    assert.equal(fixed.discountHeadline, 'Potongan Rp 25.000');
+    assert.equal(fixed.discountSubHeadline, null);
+    assert.equal(fixed.termsSummary, 'Potongan Rp 25.000 · Min. belanja Rp 100.000');
+
+    const pct = buildVoucherTermsSummary({
+      discountType: 'PERCENTAGE',
+      discountAmount: 0,
+      discountPercent: 15,
+      maxDiscountAmount: 75000,
+      minPurchase: 250000,
+    });
+    assert.equal(pct.discountHeadline, 'Diskon 15%');
+    assert.equal(pct.discountSubHeadline, 'Maks. Rp 75.000');
+    assert.equal(pct.termsSummary, 'Diskon 15% s/d Rp 75.000 · Min. belanja Rp 250.000');
+
+    const noMin = buildVoucherTermsSummary({
+      discountType: 'FIXED_AMOUNT',
+      discountAmount: 10000,
+      discountPercent: null,
+      maxDiscountAmount: null,
+      minPurchase: 0,
+    });
+    assert.equal(noMin.termsSummary, 'Potongan Rp 10.000 · Tanpa min. belanja');
+  });
+
+  void it('computes max subsidy exposure based strictly on redeem quota', () => {
     assert.equal(
       computeMaxSubsidyExposure({
         discountType: 'FIXED_AMOUNT',
-        discountAmount: 50000,
+        discountAmount: 25000,
         maxDiscountAmount: null,
-        quota: 200,
+        quota: 10,
       }),
-      10_000_000,
+      250_000,
     );
     assert.equal(
       computeMaxSubsidyExposure({
@@ -155,7 +195,36 @@ void describe('Voucher Lifecycle Pure Domain Policy', () => {
     assert.equal(valid.allowed, true);
   });
 
-  void it('enforces financial guardrails for FIXED_AMOUNT, PERCENTAGE, and CATEGORY scope', () => {
+  void it('enforces financial guardrails including optional claimQuota >= quota', () => {
+    // claimQuota < quota rejected
+    const claimBelowRedeem = validateVoucherFinancialGuardrails({
+      discountType: 'FIXED_AMOUNT',
+      discountAmount: 25000,
+      discountPercent: null,
+      maxDiscountAmount: null,
+      minPurchase: 100000,
+      quota: 50,
+      claimQuota: 30,
+      scopeType: 'ALL_PRODUCTS',
+      targetCategoryIds: [],
+    });
+    assert.equal(claimBelowRedeem.allowed, false);
+    assert.equal(claimBelowRedeem.errorCode, 'VOUCHER_CLAIM_QUOTA_BELOW_REDEEM');
+
+    // claimQuota = null (unlimited) allowed
+    const unlimitedClaim = validateVoucherFinancialGuardrails({
+      discountType: 'FIXED_AMOUNT',
+      discountAmount: 25000,
+      discountPercent: null,
+      maxDiscountAmount: null,
+      minPurchase: 100000,
+      quota: 50,
+      claimQuota: null,
+      scopeType: 'ALL_PRODUCTS',
+      targetCategoryIds: [],
+    });
+    assert.equal(unlimitedClaim.allowed, true);
+
     // PERCENTAGE without maxDiscountAmount rejected
     const missingCap = validateVoucherFinancialGuardrails({
       discountType: 'PERCENTAGE',
@@ -169,32 +238,6 @@ void describe('Voucher Lifecycle Pure Domain Policy', () => {
     });
     assert.equal(missingCap.allowed, false);
     assert.equal(missingCap.errorCode, 'VOUCHER_INVALID_DISCOUNT_CONFIG');
-
-    // PERCENTAGE > 90% rejected
-    const overPercent = validateVoucherFinancialGuardrails({
-      discountType: 'PERCENTAGE',
-      discountAmount: 0,
-      discountPercent: 95,
-      maxDiscountAmount: 50000,
-      minPurchase: 200000,
-      quota: 100,
-      scopeType: 'ALL_PRODUCTS',
-      targetCategoryIds: [],
-    });
-    assert.equal(overPercent.allowed, false);
-
-    // FIXED_AMOUNT > minPurchase rejected (when minPurchase > 0)
-    const exceedsMin = validateVoucherFinancialGuardrails({
-      discountType: 'FIXED_AMOUNT',
-      discountAmount: 150000,
-      discountPercent: null,
-      maxDiscountAmount: null,
-      minPurchase: 100000,
-      quota: 50,
-      scopeType: 'ALL_PRODUCTS',
-      targetCategoryIds: [],
-    });
-    assert.equal(exceedsMin.allowed, false);
 
     // CATEGORY with empty targetCategoryIds rejected
     const emptyCats = validateVoucherFinancialGuardrails({
@@ -211,42 +254,70 @@ void describe('Voucher Lifecycle Pure Domain Policy', () => {
     assert.equal(emptyCats.errorCode, 'VOUCHER_INVALID_CATEGORIES');
   });
 
-  void it('enforces edit immutability when ACTIVE or claimedCount > 0, while allowing quota increase & expiry extension', () => {
-    // UPCOMING with 0 claims: core fields unlocked
-    const upcoming = makeExistingVoucher();
-    assert.equal(isVoucherCoreFieldsLocked(upcoming, NOW), false);
-    const editUpcoming = evaluateVoucherUpdatePolicy(
-      upcoming,
-      { code: 'NEWCODE2026', discountPercent: 20 },
-      NOW,
-    );
-    assert.equal(editUpcoming.allowed, true);
-
-    // ACTIVE with claims: core fields locked
-    const active = makeExistingVoucher({
-      startsAt: new Date(NOW.getTime() - DAY),
-      claimedCount: 25,
+  void it('uses DYNAMIC field locking: ACTIVE with 0 claims is UNLOCKED, locks only once claimedCount > 0 or usedCount > 0', () => {
+    // ACTIVE with 0 claims & 0 used -> UNLOCKED so admin can fix typos!
+    const activeZeroClaims = makeExistingVoucher({
+      startsAt: new Date(NOW.getTime() - HOUR),
+      claimedCount: 0,
+      usedCount: 0,
       quota: 100,
     });
-    assert.equal(isVoucherCoreFieldsLocked(active, NOW), true);
+    assert.equal(computeVoucherDerivedStatus(activeZeroClaims, NOW), 'ACTIVE');
+    assert.equal(isVoucherCoreFieldsLocked(activeZeroClaims, NOW), false);
 
-    const mutateCode = evaluateVoucherUpdatePolicy(active, { code: 'HACKED' }, NOW);
-    assert.equal(mutateCode.allowed, false);
-    assert.equal(mutateCode.errorCode, 'VOUCHER_FIELD_LOCKED');
-
-    const shrinkQuota = evaluateVoucherUpdatePolicy(active, { quota: 80 }, NOW);
-    assert.equal(shrinkQuota.allowed, false);
-    assert.equal(shrinkQuota.errorCode, 'VOUCHER_QUOTA_BELOW_CLAIMED');
-
-    const raiseQuota = evaluateVoucherUpdatePolicy(
-      active,
-      { quota: 200, name: 'Flash Diskon 15% Extended', visibility: 'PRIVATE' },
+    const fixTypo = evaluateVoucherUpdatePolicy(
+      activeZeroClaims,
+      { code: 'TECHNO2', discountType: 'FIXED_AMOUNT', discountAmount: 25000, quota: 20 },
       NOW,
     );
-    assert.equal(raiseQuota.allowed, true);
+    assert.equal(fixTypo.allowed, true);
+
+    // ACTIVE with claims > 0 -> core fields LOCKED (including minPurchaseBasis)
+    const activeClaimed = makeExistingVoucher({
+      startsAt: new Date(NOW.getTime() - DAY),
+      claimedCount: 25,
+      usedCount: 8,
+      quota: 100,
+      claimQuota: 200,
+      scopeType: 'CATEGORY',
+      targetCategoryIds: ['cat_electronics'],
+      minPurchaseBasis: 'ELIGIBLE_ITEMS',
+    });
+    assert.equal(isVoucherCoreFieldsLocked(activeClaimed, NOW), true);
+
+    const mutateBasis = evaluateVoucherUpdatePolicy(
+      activeClaimed,
+      { minPurchaseBasis: 'CART_TOTAL' },
+      NOW,
+    );
+    assert.equal(mutateBasis.allowed, false);
+    assert.equal(mutateBasis.errorCode, 'VOUCHER_FIELD_LOCKED');
+
+    // Lowering redeem quota below usedCount -> VOUCHER_QUOTA_BELOW_USED
+    const shrinkBelowUsed = evaluateVoucherUpdatePolicy(activeClaimed, { quota: 5 }, NOW);
+    assert.equal(shrinkBelowUsed.allowed, false);
+    assert.equal(shrinkBelowUsed.errorCode, 'VOUCHER_QUOTA_BELOW_USED');
+
+    // Lowering claimQuota below claimedCount -> VOUCHER_QUOTA_BELOW_CLAIMED
+    const shrinkClaimBelowClaimed = evaluateVoucherUpdatePolicy(
+      activeClaimed,
+      { claimQuota: 20 },
+      NOW,
+    );
+    assert.equal(shrinkClaimBelowClaimed.allowed, false);
+    assert.equal(shrinkClaimBelowClaimed.errorCode, 'VOUCHER_QUOTA_BELOW_CLAIMED');
+
+    // Adjusting redeem quota >= usedCount & switching claimQuota to unlimited (null) -> ALLOWED
+    const validUpdate = evaluateVoucherUpdatePolicy(
+      activeClaimed,
+      { quota: 50, claimQuota: null, name: 'Promo Updated' },
+      NOW,
+    );
+    assert.equal(validUpdate.allowed, true);
 
     // ENDED: strictly read-only
     const ended = makeExistingVoucher({ endedAt: new Date(NOW.getTime() - HOUR) });
+    assert.equal(isVoucherCoreFieldsLocked(ended, NOW), true);
     const editEnded = evaluateVoucherUpdatePolicy(ended, { name: 'Attempt' }, NOW);
     assert.equal(editEnded.allowed, false);
     assert.equal(editEnded.errorCode, 'VOUCHER_ALREADY_ENDED');

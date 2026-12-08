@@ -1,5 +1,6 @@
 /**
- * Pure Domain Policy for Voucher Lifecycle, Financial Guardrails, and Edit/Delete Immutability.
+ * Pure Domain Policy for Voucher Lifecycle, Financial Guardrails,
+ * Canonical Auto-Summary, and Dynamic Edit/Delete Immutability.
  *
  * Clean Architecture constraints:
  * - ZERO `@nestjs/*` imports
@@ -10,6 +11,7 @@
 export type VoucherDiscountTypeValue = 'FIXED_AMOUNT' | 'PERCENTAGE';
 export type VoucherVisibilityValue = 'PUBLIC' | 'PRIVATE';
 export type VoucherScopeTypeValue = 'ALL_PRODUCTS' | 'CATEGORY';
+export type VoucherMinPurchaseBasisValue = 'ELIGIBLE_ITEMS' | 'CART_TOTAL';
 export type VoucherLifecycleStatus =
   | 'ACTIVE'
   | 'UPCOMING'
@@ -24,6 +26,8 @@ export type VoucherDomainErrorCode =
   | 'VOUCHER_INVALID_CATEGORIES'
   | 'VOUCHER_FIELD_LOCKED'
   | 'VOUCHER_QUOTA_BELOW_CLAIMED'
+  | 'VOUCHER_QUOTA_BELOW_USED'
+  | 'VOUCHER_CLAIM_QUOTA_BELOW_REDEEM'
   | 'VOUCHER_CANNOT_DELETE_CLAIMED'
   | 'VOUCHER_ALREADY_ENDED';
 
@@ -39,7 +43,10 @@ export interface VoucherLifecycleSnapshot {
   startsAt: Date;
   expiresAt: Date;
   endedAt: Date | null;
+  /** Kuota pakai (redeem quota) — dasar maxSubsidyExposure & status EXHAUSTED */
   quota: number;
+  /** Batas klaim opsional (null = unlimited gaya Shopee) */
+  claimQuota?: number | null;
   claimedCount: number;
   usedCount?: number;
 }
@@ -50,7 +57,9 @@ export interface VoucherFinancialInput {
   discountPercent: number | null;
   maxDiscountAmount: number | null;
   minPurchase: number;
+  minPurchaseBasis?: VoucherMinPurchaseBasisValue;
   quota: number;
+  claimQuota?: number | null;
   scopeType: VoucherScopeTypeValue;
   targetCategoryIds: readonly string[];
 }
@@ -61,6 +70,8 @@ export interface ExistingVoucherForEdit extends VoucherLifecycleSnapshot, Vouche
   code: string;
   description: string;
   visibility: VoucherVisibilityValue;
+  minPurchaseBasis: VoucherMinPurchaseBasisValue;
+  claimQuota: number | null;
   maxUsagePerUser: number;
   usedCount: number;
 }
@@ -74,7 +85,9 @@ export interface VoucherEditPatch {
   discountPercent?: number | null;
   maxDiscountAmount?: number | null;
   minPurchase?: number;
+  minPurchaseBasis?: VoucherMinPurchaseBasisValue;
   quota?: number;
+  claimQuota?: number | null;
   maxUsagePerUser?: number;
   visibility?: VoucherVisibilityValue;
   scopeType?: VoucherScopeTypeValue;
@@ -84,14 +97,62 @@ export interface VoucherEditPatch {
   expiresAt?: Date;
 }
 
+export interface VoucherTermsSummaryResult {
+  discountHeadline: string;
+  discountSubHeadline: string | null;
+  termsSummary: string;
+}
+
 export const MIN_VOUCHER_DISCOUNT_AMOUNT = 1000;
 export const MIN_VOUCHER_DISCOUNT_PERCENT = 1;
 export const MAX_VOUCHER_DISCOUNT_PERCENT = 90;
 export const MIN_SCHEDULE_DURATION_MS = 60_000; // 1 minute
 
+function formatIdrPlain(amount: number): string {
+  const safe = Math.max(0, Math.round(Number(amount) || 0));
+  return `Rp ${safe.toLocaleString('id-ID')}`;
+}
+
 /**
- * Deterministic 6-state lifecycle derivation (Shopee 2026 Industry Standard).
- * Priority: ENDED -> EXPIRED -> PAUSED -> UPCOMING -> EXHAUSTED -> ACTIVE
+ * Deterministic canonical discount headline & one-line summary (Single Source of Truth).
+ * Eliminates data-vs-copy drift ("Trust Gap") between admin scheme and buyer card.
+ */
+export function buildVoucherTermsSummary(input: {
+  discountType: VoucherDiscountTypeValue;
+  discountAmount: number;
+  discountPercent: number | null;
+  maxDiscountAmount: number | null;
+  minPurchase: number;
+}): VoucherTermsSummaryResult {
+  const minPurchase = Math.max(0, Number(input.minPurchase) || 0);
+  const minPart =
+    minPurchase > 0 ? `Min. belanja ${formatIdrPlain(minPurchase)}` : 'Tanpa min. belanja';
+
+  if (input.discountType === 'PERCENTAGE') {
+    const pct = Math.max(0, Math.round(Number(input.discountPercent) || 0));
+    const cap = Math.max(0, Number(input.maxDiscountAmount) || 0);
+    const discountHeadline = `Diskon ${pct}%`;
+    const discountSubHeadline = cap > 0 ? `Maks. ${formatIdrPlain(cap)}` : null;
+    const offerPart = cap > 0 ? `Diskon ${pct}% s/d ${formatIdrPlain(cap)}` : discountHeadline;
+    return {
+      discountHeadline,
+      discountSubHeadline,
+      termsSummary: `${offerPart} · ${minPart}`,
+    };
+  }
+
+  const fixed = Math.max(0, Number(input.discountAmount) || 0);
+  const discountHeadline = `Potongan ${formatIdrPlain(fixed)}`;
+  return {
+    discountHeadline,
+    discountSubHeadline: null,
+    termsSummary: `${discountHeadline} · ${minPart}`,
+  };
+}
+
+/**
+ * Deterministic 6-state lifecycle derivation (First-Pay, First-Served — Shopee 2026 Standard).
+ * Priority: ENDED -> EXPIRED -> PAUSED -> UPCOMING -> EXHAUSTED (usedCount >= quota) -> ACTIVE
  */
 export function computeVoucherDerivedStatus(
   voucher: VoucherLifecycleSnapshot,
@@ -109,7 +170,7 @@ export function computeVoucherDerivedStatus(
   if (voucher.startsAt.getTime() > now.getTime()) {
     return 'UPCOMING';
   }
-  if (voucher.claimedCount >= voucher.quota) {
+  if ((voucher.usedCount ?? 0) >= voucher.quota) {
     return 'EXHAUSTED';
   }
   return 'ACTIVE';
@@ -117,6 +178,7 @@ export function computeVoucherDerivedStatus(
 
 /**
  * Computes worst-case platform subsidy exposure (ADR-0003: 100% platform-funded).
+ * Always based on `quota` (redeem quota), NEVER `claimQuota`.
  */
 export function computeMaxSubsidyExposure(input: {
   discountType: VoucherDiscountTypeValue;
@@ -132,21 +194,21 @@ export function computeMaxSubsidyExposure(input: {
 }
 
 /**
- * Returns `true` when core terms (code, discount, minPurchase, scope, startsAt) must be locked.
+ * Dynamic core-field locking:
+ * - Archived (`ENDED` / `EXPIRED`) vouchers are always locked (read-only).
+ * - Active/Upcoming/Paused vouchers with `claimedCount === 0 && usedCount === 0` remain UNLOCKED
+ *   so admins can fix typos before any buyer claims or redeems.
+ * - Immediately locks once `claimedCount > 0 || usedCount > 0`.
  */
 export function isVoucherCoreFieldsLocked(
   voucher: VoucherLifecycleSnapshot,
   now: Date = new Date(),
 ): boolean {
   const status = computeVoucherDerivedStatus(voucher, now);
-  return (
-    status === 'ACTIVE' ||
-    status === 'EXHAUSTED' ||
-    status === 'EXPIRED' ||
-    status === 'ENDED' ||
-    voucher.claimedCount > 0 ||
-    (voucher.usedCount ?? 0) > 0
-  );
+  if (status === 'ENDED' || status === 'EXPIRED') {
+    return true;
+  }
+  return voucher.claimedCount > 0 || (voucher.usedCount ?? 0) > 0;
 }
 
 /**
@@ -186,7 +248,8 @@ export function validateVoucherSchedule(
 }
 
 /**
- * Validates financial guardrails for `FIXED_AMOUNT` & `PERCENTAGE` + relational category scope.
+ * Validates financial guardrails for `FIXED_AMOUNT` & `PERCENTAGE`, redeem/claim quota,
+ * `minPurchaseBasis`, and relational category scope.
  */
 export function validateVoucherFinancialGuardrails(
   input: VoucherFinancialInput,
@@ -195,8 +258,30 @@ export function validateVoucherFinancialGuardrails(
     return {
       allowed: false,
       errorCode: 'VOUCHER_INVALID_DISCOUNT_CONFIG',
-      message: 'Kuota klaim harus berupa bilangan bulat minimal 1.',
+      message: 'Kuota pakai (redeem) harus berupa bilangan bulat minimal 1.',
     };
+  }
+
+  if (input.claimQuota !== undefined && input.claimQuota !== null) {
+    if (
+      !Number.isFinite(input.claimQuota) ||
+      !Number.isInteger(input.claimQuota) ||
+      input.claimQuota < 1
+    ) {
+      return {
+        allowed: false,
+        errorCode: 'VOUCHER_INVALID_DISCOUNT_CONFIG',
+        message: 'Batas kuota klaim harus berupa bilangan bulat minimal 1 atau dikosongkan (tanpa batas).',
+      };
+    }
+    if (input.claimQuota < input.quota) {
+      return {
+        allowed: false,
+        errorCode: 'VOUCHER_CLAIM_QUOTA_BELOW_REDEEM',
+        message: `Batas kuota klaim (${input.claimQuota}) tidak boleh lebih kecil dari kuota pakai (${input.quota}).`,
+        details: { claimQuota: input.claimQuota, quota: input.quota },
+      };
+    }
   }
 
   if (!Number.isFinite(input.minPurchase) || input.minPurchase < 0) {
@@ -204,6 +289,18 @@ export function validateVoucherFinancialGuardrails(
       allowed: false,
       errorCode: 'VOUCHER_INVALID_DISCOUNT_CONFIG',
       message: 'Syarat minimal belanja tidak boleh bernilai negatif.',
+    };
+  }
+
+  if (
+    input.minPurchaseBasis !== undefined &&
+    input.minPurchaseBasis !== 'ELIGIBLE_ITEMS' &&
+    input.minPurchaseBasis !== 'CART_TOTAL'
+  ) {
+    return {
+      allowed: false,
+      errorCode: 'VOUCHER_INVALID_DISCOUNT_CONFIG',
+      message: 'Basis syarat minimal belanja tidak valid.',
     };
   }
 
@@ -302,6 +399,10 @@ export function evaluateVoucherUpdatePolicy(
   }
 
   const coreLocked = isVoucherCoreFieldsLocked(existing, now);
+  const nextQuota = patch.quota ?? existing.quota;
+  const nextClaimQuota =
+    patch.claimQuota !== undefined ? patch.claimQuota : existing.claimQuota;
+
   if (coreLocked) {
     const lockedFields: string[] = [];
 
@@ -334,6 +435,12 @@ export function evaluateVoucherUpdatePolicy(
     if (patch.minPurchase !== undefined && Number(patch.minPurchase) !== Number(existing.minPurchase)) {
       lockedFields.push('minPurchase');
     }
+    if (
+      patch.minPurchaseBasis !== undefined &&
+      patch.minPurchaseBasis !== existing.minPurchaseBasis
+    ) {
+      lockedFields.push('minPurchaseBasis');
+    }
     if (patch.scopeType !== undefined && patch.scopeType !== existing.scopeType) {
       lockedFields.push('scopeType');
     }
@@ -360,22 +467,30 @@ export function evaluateVoucherUpdatePolicy(
       return {
         allowed: false,
         errorCode: 'VOUCHER_FIELD_LOCKED',
-        message: 'Beberapa ketentuan tidak dapat diubah karena voucher sudah aktif atau telah diklaim pembeli.',
+        message: 'Beberapa ketentuan inti dikunci karena voucher sudah pernah diklaim atau dipakai pembeli.',
         details: { lockedFields },
       };
     }
 
     if (patch.quota !== undefined) {
-      const minAllowedQuota =
-        status === 'ACTIVE' || status === 'EXHAUSTED'
-          ? Math.max(existing.quota, existing.claimedCount)
-          : existing.claimedCount;
-      if (patch.quota < minAllowedQuota) {
+      const minAllowedRedeemQuota = Math.max(existing.usedCount, 1);
+      if (patch.quota < minAllowedRedeemQuota) {
+        return {
+          allowed: false,
+          errorCode: 'VOUCHER_QUOTA_BELOW_USED',
+          message: `Kuota pakai minimal ${minAllowedRedeemQuota} (tidak boleh lebih kecil dari jumlah penebusan saat ini).`,
+          details: { minAllowedQuota: minAllowedRedeemQuota, requestedQuota: patch.quota },
+        };
+      }
+    }
+
+    if (patch.claimQuota !== undefined && patch.claimQuota !== null) {
+      if (patch.claimQuota < existing.claimedCount) {
         return {
           allowed: false,
           errorCode: 'VOUCHER_QUOTA_BELOW_CLAIMED',
-          message: `Kuota baru minimal ${minAllowedQuota} (tidak boleh lebih kecil dari jumlah klaim/kuota saat aktif).`,
-          details: { minAllowedQuota, requestedQuota: patch.quota },
+          message: `Batas kuota klaim minimal ${existing.claimedCount} (tidak boleh lebih kecil dari jumlah klaim saat ini).`,
+          details: { minAllowedClaimQuota: existing.claimedCount, requestedClaimQuota: patch.claimQuota },
         };
       }
     }
@@ -399,6 +514,12 @@ export function evaluateVoucherUpdatePolicy(
   }
 
   const nextDiscountType = patch.discountType ?? existing.discountType;
+  const nextScopeType = patch.scopeType ?? existing.scopeType;
+  const nextMinPurchaseBasis: VoucherMinPurchaseBasisValue =
+    nextScopeType === 'ALL_PRODUCTS'
+      ? 'ELIGIBLE_ITEMS'
+      : (patch.minPurchaseBasis ?? existing.minPurchaseBasis);
+
   const nextFinancialCheck = validateVoucherFinancialGuardrails({
     discountType: nextDiscountType,
     discountAmount:
@@ -420,9 +541,14 @@ export function evaluateVoucherUpdatePolicy(
           : existing.maxDiscountAmount
         : null,
     minPurchase: patch.minPurchase ?? existing.minPurchase,
-    quota: patch.quota ?? existing.quota,
-    scopeType: patch.scopeType ?? existing.scopeType,
-    targetCategoryIds: patch.targetCategoryIds ?? existing.targetCategoryIds,
+    minPurchaseBasis: nextMinPurchaseBasis,
+    quota: nextQuota,
+    claimQuota: nextClaimQuota,
+    scopeType: nextScopeType,
+    targetCategoryIds:
+      nextScopeType === 'ALL_PRODUCTS'
+        ? []
+        : (patch.targetCategoryIds ?? existing.targetCategoryIds),
   });
 
   if (!nextFinancialCheck.allowed) {

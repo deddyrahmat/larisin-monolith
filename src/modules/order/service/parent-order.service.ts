@@ -30,6 +30,7 @@ import type {
 } from '../../payment/contract/payment.contract.js';
 import { InternalShippingService } from './internal-shipping.service.js';
 import { VoucherService } from './voucher.service.js';
+import { resolveSubOrderAllocatedDiscount } from '../domain/voucher-allocation.policy.js';
 import { createPaginationMeta } from '../../../core/utils/pagination.js';
 import {
   VendorTopProductsQueryDto,
@@ -220,8 +221,12 @@ export class ParentOrderService {
       }
     }
 
-    // Kelompokkan item berdasarkan toko
-    const itemsByShop = this.groupItemsByShop(createParentOrderDto.items);
+    // Kelompokkan item berdasarkan toko sambil mempertahankan indeks asli untuk kunci prorata yang stabil
+    const indexedItems = (createParentOrderDto.items || []).map((item, originalIndex) => ({
+      ...item,
+      __prorataKey: `${item.shopId}:${originalIndex}`,
+    }));
+    const itemsByShop = this.groupItemsByShop(indexedItems);
 
     // Validasi semua toko aktif (gRPC/HTTP dengan timeout wajib)
     for (const shopId of itemsByShop.keys()) {
@@ -345,15 +350,22 @@ export class ParentOrderService {
     let discountAmount = new Decimal(0);
     let voucherId: string | null = null;
     let userVoucherToMark: string | null = null;
+    let itemDiscounts = new Map<string, Decimal>();
+    let shopDiscounts = new Map<string, Decimal>();
 
     if (createParentOrderDto.voucherId) {
+      if (typeof createParentOrderDto.voucherId !== 'string') {
+        throw new BadRequestException(
+          'Hanya 1 (satu) voucher yang diperbolehkan dalam 1 transaksi.',
+        );
+      }
       if (!createParentOrderDto.userId) {
         throw new BadRequestException(
           'Autentikasi diperlukan. Pengguna harus login untuk menggunakan voucher promo.',
         );
       }
 
-      // AUDIT-08: Validate & prepare voucher BEFORE reserveStockAtomic() so invalid vouchers fail fast
+      // AUDIT-08: Validate, prepare voucher, and compute prorata allocation BEFORE reserveStockAtomic()
       const preparedVoucher = await this.voucherService.prepareCheckoutVoucher({
         userId: createParentOrderDto.userId,
         voucherId: createParentOrderDto.voucherId,
@@ -365,6 +377,8 @@ export class ParentOrderService {
       discountAmount = preparedVoucher.discountAmount;
       voucherId = preparedVoucher.voucherId;
       userVoucherToMark = preparedVoucher.userVoucherId;
+      itemDiscounts = preparedVoucher.itemDiscounts;
+      shopDiscounts = preparedVoucher.shopDiscounts;
     }
 
     const totalAmount = Decimal.max(
@@ -445,6 +459,7 @@ export class ParentOrderService {
           const shippingSelection = selectedShippingList.find(
             (s) => s.shopId === shopId,
           );
+          const persistedShopDiscount = shopDiscounts.get(shopId) ?? new Decimal(0);
 
           await tx.subOrder.create({
             data: {
@@ -455,21 +470,29 @@ export class ParentOrderService {
               shippingCost: shopTotal.shippingCost,
               adminFeePercent: dynamicAdminFeePercent,
               adminFeeAmount: shopTotal.adminFee,
+              discountAmount: persistedShopDiscount,
               totalAmount: shopTotal.subtotal.plus(shopTotal.shippingCost),
               courierName: shippingSelection?.courierName,
               shippingEstimate: shippingSelection?.estimate,
               status: 'PENDING',
               paymentStatus: 'UNPAID',
               items: {
-                create: items.map((item) => ({
-                  productId: item.productId,
-                  productName: item.productName,
-                  productImage:
-                    (item as any).productImage || (item as any).imageUrl || null,
-                  price: new Decimal(item.price),
-                  quantity: item.quantity,
-                  subtotal: new Decimal(item.price).times(item.quantity),
-                })),
+                create: items.map((item: any) => {
+                  const prod = productMap.get(item.productId);
+                  const allocatedItemDiscount =
+                    itemDiscounts.get(item.__prorataKey) ?? new Decimal(0);
+                  return {
+                    productId: item.productId,
+                    productName: item.productName,
+                    productImage:
+                      item.productImage || item.imageUrl || null,
+                    price: new Decimal(item.price),
+                    quantity: item.quantity,
+                    subtotal: new Decimal(item.price).times(item.quantity),
+                    allocatedDiscount: allocatedItemDiscount,
+                    categoryId: prod?.categoryId ?? prod?.category?.id ?? null,
+                  };
+                }),
               },
             },
           });
@@ -2528,21 +2551,15 @@ export class ParentOrderService {
     const reason = (typeof dto === 'object' && dto?.reason) ? String(dto.reason).trim() : (typeof dto === 'string' && dto.trim() ? dto.trim() : 'Dibatalkan oleh pembeli');
     const note = (typeof dto === 'object' && dto?.note) ? String(dto.note).trim() : null;
 
-    // Kalkulasi presisi buyerPaidAmount (uang riil pembeli untuk sub-order ini setelah diskon voucher proporsional)
+    // Kalkulasi presisi buyerPaidAmount menggunakan persisted SubOrder.discountAmount (fallback legacy bila null)
     const subtotalDec = new Decimal(subOrder.subtotal?.toString() || '0');
     const shippingDec = new Decimal(subOrder.shippingCost?.toString() || '0');
-    let allocatedDiscount = 0;
-    if ((subOrder as any).discountAmount !== undefined && (subOrder as any).discountAmount !== null) {
-      allocatedDiscount = Number((subOrder as any).discountAmount);
-    } else if (subOrder.parentOrder?.discountAmount) {
-      const parentDiscount = Number(subOrder.parentOrder.discountAmount);
-      const parentSubtotal = Number(subOrder.parentOrder.subtotal || 0);
-      if (parentSubtotal > 0) {
-        allocatedDiscount = Math.round((subtotalDec.toNumber() / parentSubtotal) * parentDiscount);
-      } else {
-        allocatedDiscount = parentDiscount;
-      }
-    }
+    const allocatedDiscount = resolveSubOrderAllocatedDiscount({
+      subOrderDiscountAmount: subOrder.discountAmount,
+      subOrderSubtotal: subtotalDec,
+      parentDiscountAmount: subOrder.parentOrder?.discountAmount,
+      parentSubtotal: subOrder.parentOrder?.subtotal,
+    });
     const effectiveBuyerPaidAmount = Math.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount).toNumber());
 
     // 2. Jika status PACKED: Pembatalan non-instan (SLA 24 Jam ke seller)
@@ -2725,21 +2742,15 @@ export class ParentOrderService {
     const reason = (typeof reasonOrDto === 'object' && reasonOrDto?.reason) ? String(reasonOrDto.reason).trim() : (typeof reasonOrDto === 'string' && reasonOrDto.trim() ? reasonOrDto.trim() : 'Dibatalkan oleh penjual');
     const note = (typeof reasonOrDto === 'object' && reasonOrDto?.note) ? String(reasonOrDto.note).trim() : null;
 
-    // Kalkulasi buyerPaidAmount riil untuk refund
+    // Kalkulasi buyerPaidAmount riil untuk refund menggunakan persisted SubOrder.discountAmount
     const subtotalDec = new Decimal(subOrder.subtotal?.toString() || '0');
     const shippingDec = new Decimal(subOrder.shippingCost?.toString() || '0');
-    let allocatedDiscount = 0;
-    if ((subOrder as any).discountAmount !== undefined && (subOrder as any).discountAmount !== null) {
-      allocatedDiscount = Number((subOrder as any).discountAmount);
-    } else if (subOrder.parentOrder?.discountAmount) {
-      const parentDiscount = Number(subOrder.parentOrder.discountAmount);
-      const parentSubtotal = Number(subOrder.parentOrder.subtotal || 0);
-      if (parentSubtotal > 0) {
-        allocatedDiscount = Math.round((subtotalDec.toNumber() / parentSubtotal) * parentDiscount);
-      } else {
-        allocatedDiscount = parentDiscount;
-      }
-    }
+    const allocatedDiscount = resolveSubOrderAllocatedDiscount({
+      subOrderDiscountAmount: subOrder.discountAmount,
+      subOrderSubtotal: subtotalDec,
+      parentDiscountAmount: subOrder.parentOrder?.discountAmount,
+      parentSubtotal: subOrder.parentOrder?.subtotal,
+    });
     const effectiveBuyerPaidAmount = Math.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount).toNumber());
 
     const isPaid = subOrder.status === 'PAID' || subOrder.paymentStatus === 'PAID';
@@ -2760,13 +2771,16 @@ export class ParentOrderService {
       });
 
       // Cascade ParentOrder jika seluruh sub-order CANCELLED
-      const remainingActive = await tx.subOrder.findMany({
+      const siblingSubOrders = await tx.subOrder.findMany({
         where: {
           parentOrderId: subOrder.parentOrderId,
           id: { not: subOrderId },
-          status: { notIn: ['CANCELLED', 'RETURNED'] },
         },
+        select: { id: true, status: true, cancelledBy: true },
       });
+      const remainingActive = siblingSubOrders.filter(
+        (s) => s.status !== 'CANCELLED' && s.status !== 'RETURNED',
+      );
 
       if (remainingActive.length === 0) {
         await tx.parentOrder.update({
@@ -2776,6 +2790,25 @@ export class ParentOrderService {
             paymentStatus: isPaid ? 'REFUNDED' : subOrder.parentOrder?.paymentStatus,
           },
         });
+
+        // Shopee 2026 Buyer-Fairness Rule:
+        // Jika 100% seluruh SubOrder dalam ParentOrder dibatalkan oleh SELLER sebelum dikirim (mis. stok kosong),
+        // pulihkan UserVoucher & usedCount (selama masa berlaku voucher masih aktif & belum berakhir).
+        const isPureSellerFullCancellation = siblingSubOrders.every(
+          (s) => s.status === 'CANCELLED' && s.cancelledBy === 'SELLER',
+        );
+        if (
+          isPureSellerFullCancellation &&
+          subOrder.parentOrder?.voucherId &&
+          subOrder.parentOrder?.userId
+        ) {
+          await this.voucherService.restoreVoucherOnCancelInTx(
+            tx,
+            subOrder.parentOrder.userId,
+            subOrder.parentOrder.voucherId,
+            { requireStillValid: isPaid },
+          );
+        }
       }
 
       return sub;
@@ -4031,6 +4064,140 @@ export class ParentOrderService {
   }
 
   /**
+   * Auto-Release Ghost-Quota & Reserved Stock saat payment.expired / payment.failed.
+   * Idempoten dan terkunci `FOR UPDATE` agar tidak race dengan `markParentOrderAsPaid`.
+   */
+  async cancelUnpaidParentOrderFromPaymentEvent(
+    parentOrderId: string,
+    paymentStatus: 'EXPIRED' | 'FAILED',
+    reason?: string,
+  ): Promise<{ cancelled: boolean; voucherRestored: boolean }> {
+    const now = new Date();
+    const cancelReasonCode =
+      paymentStatus === 'EXPIRED' ? 'PAYMENT_EXPIRED' : 'PAYMENT_FAILED';
+    const cancelReason =
+      reason ||
+      (paymentStatus === 'EXPIRED'
+        ? 'Pembayaran kedaluwarsa otomatis oleh sistem'
+        : 'Pembayaran gagal diproses');
+
+    const txResult = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: string;
+          paymentStatus: string;
+          userId: string;
+          voucherId: string | null;
+          customerName: string;
+          customerEmail: string;
+        }>
+      >`
+        SELECT id, status, "paymentStatus", "userId", "voucherId", "customerName", "customerEmail"
+        FROM parent_orders
+        WHERE id = ${parentOrderId}
+        FOR UPDATE
+      `;
+
+      if (locked.length === 0) {
+        return { cancelled: false, voucherRestored: false, cancelledSubOrders: [] as any[] };
+      }
+
+      const parent = locked[0];
+      // Idempotency & Paid guard: hanya batalkan jika masih PENDING & belum PAID
+      if (
+        parent.status !== 'PENDING' ||
+        (parent.paymentStatus !== 'UNPAID' && parent.paymentStatus !== 'PENDING')
+      ) {
+        return { cancelled: false, voucherRestored: false, cancelledSubOrders: [] as any[] };
+      }
+
+      const activeSubOrders = await tx.subOrder.findMany({
+        where: {
+          parentOrderId,
+          status: { notIn: ['CANCELLED', 'RETURNED'] },
+        },
+        include: { items: true },
+      });
+
+      await tx.subOrder.updateMany({
+        where: {
+          parentOrderId,
+          status: { notIn: ['CANCELLED', 'RETURNED'] },
+        },
+        data: {
+          status: 'CANCELLED',
+          paymentStatus,
+          cancelledBy: 'SYSTEM',
+          cancelReasonCode,
+          cancelReason,
+          cancelledAt: now,
+        },
+      });
+
+      await tx.parentOrder.update({
+        where: { id: parentOrderId },
+        data: {
+          status: 'CANCELLED',
+          paymentStatus,
+        },
+      });
+
+      let voucherRestored = false;
+      if (parent.voucherId && parent.userId) {
+        voucherRestored = await this.voucherService.restoreVoucherOnCancelInTx(
+          tx,
+          parent.userId,
+          parent.voucherId,
+          { requireStillValid: false },
+        );
+      }
+
+      return {
+        cancelled: true,
+        voucherRestored,
+        parent,
+        cancelledSubOrders: activeSubOrders,
+      };
+    });
+
+    if (!txResult.cancelled) {
+      return { cancelled: false, voucherRestored: false };
+    }
+
+    // Emit suborder.cancelled agar ProductCatalogModule melepaskan reserved stock
+    for (const sub of txResult.cancelledSubOrders) {
+      this.eventEmitter.emit('suborder.cancelled', {
+        subOrderId: sub.id,
+        parentOrderId: sub.parentOrderId,
+        shopId: sub.shopId,
+        userId: sub.userId,
+        customerName: txResult.parent?.customerName,
+        customerEmail: txResult.parent?.customerEmail,
+        reason: cancelReason,
+        reasonCode: cancelReasonCode,
+        note: null,
+        totalAmount: sub.totalAmount?.toString(),
+        buyerPaidAmount: 0,
+        items: (sub.items || []).map((it: any) => ({
+          productId: it.productId,
+          quantity: it.quantity,
+        })),
+        timestamp: now.toISOString(),
+      });
+    }
+
+    this.logger.log(
+      `[PaymentAutoCancel] ParentOrder=${parentOrderId} cancelled (${paymentStatus}), subOrders=${txResult.cancelledSubOrders.length}, voucherRestored=${txResult.voucherRestored}`,
+    );
+
+    return {
+      cancelled: true,
+      voucherRestored: txResult.voucherRestored,
+    };
+  }
+
+  /**
    * Pembeli menyelesaikan sub-order (konfirmasi barang diterima).
    * Menetapkan status ke COMPLETED, memperbarui status ParentOrder jika semua SubOrder selesai,
    * serta memicu Kafka suborder.completed untuk settlement wallet vendor dan hak ulasan review-service.
@@ -4207,20 +4374,15 @@ export class ParentOrderService {
       );
     }
 
-    // Hitung nominal buyerPaidAmount untuk suborder ini (harga barang + ongkir - diskon proporsional)
+    // Hitung nominal buyerPaidAmount untuk suborder ini menggunakan persisted SubOrder.discountAmount
     const subtotalDec = new Decimal(subOrder.subtotal?.toString() || '0');
     const shippingDec = new Decimal(subOrder.shippingCost?.toString() || '0');
-    let allocatedDiscount = 0;
-    if ((subOrder as any).discountAmount !== undefined && (subOrder as any).discountAmount !== null) {
-      allocatedDiscount = Number((subOrder as any).discountAmount);
-    } else if (subOrder.parentOrder?.discountAmount) {
-      const parentDiscount = Number(subOrder.parentOrder.discountAmount);
-      const parentSubtotal = Number(subOrder.parentOrder.subtotal || 0);
-      allocatedDiscount =
-        parentSubtotal > 0
-          ? Math.round((subtotalDec.toNumber() / parentSubtotal) * parentDiscount)
-          : parentDiscount;
-    }
+    const allocatedDiscount = resolveSubOrderAllocatedDiscount({
+      subOrderDiscountAmount: subOrder.discountAmount,
+      subOrderSubtotal: subtotalDec,
+      parentDiscountAmount: subOrder.parentOrder?.discountAmount,
+      parentSubtotal: subOrder.parentOrder?.subtotal,
+    });
     const maxRefund = Math.max(
       0,
       subtotalDec.plus(shippingDec).minus(allocatedDiscount).toNumber(),
@@ -4738,6 +4900,11 @@ export class ParentOrderService {
         price: item.price,
         quantity: item.quantity,
         subtotal: item.subtotal,
+        allocatedDiscount:
+          item.allocatedDiscount !== undefined && item.allocatedDiscount !== null
+            ? Number(item.allocatedDiscount)
+            : 0,
+        categoryId: item.categoryId ?? null,
       };
     });
 
@@ -4924,24 +5091,13 @@ export class ParentOrderService {
     const shippingDec = new Decimal(subOrder.shippingCost?.toString() || '0');
     const adminFeeDec = new Decimal(subOrder.adminFeeAmount?.toString() || '0');
 
-    // Calculate allocated discount & subsidy
-    let allocatedDiscount = 0;
-    if (
-      subOrder.discountAmount !== undefined &&
-      subOrder.discountAmount !== null
-    ) {
-      allocatedDiscount = Number(subOrder.discountAmount);
-    } else if (parent?.discountAmount) {
-      const parentDiscount = Number(parent.discountAmount);
-      const parentSubtotal = Number(parent.subtotal || 0);
-      if (parentSubtotal > 0) {
-        allocatedDiscount = Math.round(
-          (subtotalDec.toNumber() / parentSubtotal) * parentDiscount,
-        );
-      } else {
-        allocatedDiscount = parentDiscount;
-      }
-    }
+    // Resolve persisted prorata SubOrder.discountAmount (with backward-compatible legacy null fallback)
+    const allocatedDiscount = resolveSubOrderAllocatedDiscount({
+      subOrderDiscountAmount: subOrder.discountAmount,
+      subOrderSubtotal: subtotalDec,
+      parentDiscountAmount: parent?.discountAmount,
+      parentSubtotal: parent?.subtotal,
+    });
 
     // Platform subsidy: 100% of platform voucher discount is funded by platform (not deducted from vendor)
     const platformSubsidy = allocatedDiscount;

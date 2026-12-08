@@ -62,6 +62,50 @@ export class OrderEventHandler {
     }
   }
 
+  @OnEvent('payment.expired')
+  async handlePaymentExpired(payload: any) {
+    const orderId = payload?.orderId || payload?.parentOrderId;
+    if (!orderId) return;
+
+    this.logger.log(`Received payment.expired event for orderId=${orderId}`);
+    try {
+      await this.parentOrderService.cancelUnpaidParentOrderFromPaymentEvent(
+        orderId,
+        'EXPIRED',
+        payload?.reason || 'Batas waktu pembayaran telah berakhir',
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to process payment.expired for orderId=${orderId}: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`,
+        error,
+      );
+    }
+  }
+
+  @OnEvent('payment.failed')
+  async handlePaymentFailed(payload: any) {
+    const orderId = payload?.orderId || payload?.parentOrderId;
+    if (!orderId) return;
+
+    this.logger.log(`Received payment.failed event for orderId=${orderId}`);
+    try {
+      await this.parentOrderService.cancelUnpaidParentOrderFromPaymentEvent(
+        orderId,
+        'FAILED',
+        payload?.reason || 'Pembayaran gagal diproses',
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to process payment.failed for orderId=${orderId}: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`,
+        error,
+      );
+    }
+  }
+
   @OnEvent('stock.check-active-orders')
   async handleStockCheckActiveOrders(payload: { productId: string; vendorId: string }): Promise<boolean> {
     this.logger.log(`Checking active orders for product ${payload.productId}`);

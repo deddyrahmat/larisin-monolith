@@ -149,6 +149,8 @@ export class SubOrderItemResponseDto {
   price!: Decimal | number;
   quantity!: number;
   subtotal!: Decimal | number;
+  allocatedDiscount?: number;
+  categoryId?: string | null;
 }
 
 export class SubOrderResponseDto {
