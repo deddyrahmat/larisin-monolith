@@ -4,7 +4,7 @@ module: order-module
 doc_type: adr
 status: accepted
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/controller/cart.controller.ts
   - src/modules/order/service/cart.service.ts
@@ -51,7 +51,7 @@ Rincian implementasi yang berlaku:
    - Saat login berhasil, `fetchCart()` menimpa `localStorage['gadgeton-cart']` secara mutlak dari PostgreSQL (`larisin_orders`).
    - Saat logout (di `Navbar.tsx`, `MobileMenu.tsx`, dan `account/layout.tsx`), handler wajib memanggil `authService.logout()`, `clearAuth()`, dan `useCartStore.getState().clearCart()` (sementara keranjang di database tetap aman untuk sesi login berikutnya).
 2. **Zero-Pollution Seeding (`scripts/seed/seed-order.ts`)**:
-   - Hanya men-seed singleton `PlatformSettings` (`id: 'global'`, `commissionRate: 2.0%`, `minWithdrawal: 100000`, `maxStaffPerShop: 15`, `maxCustomRolesPerShop: 5`, `staffInviteExpiryHours: 48`, `shopAuditRetentionDays: 180`) serta 4 voucher resmi (`GADGETON50K`, `PROMO100K`, `ONGKIRFREE`, `SUPERDEAL2026`) yang diklaim ke 2 demo buyer (`usr_buyer_001`, `usr_buyer_002`).
+   - Hanya men-seed singleton `PlatformSettings` (`id: 'global'`, `commissionRate: 2.0%`, `minWithdrawal: 100000`, `maxStaffPerShop: 15`, `maxCustomRolesPerShop: 5`, `staffInviteExpiryHours: 48`, `shopAuditRetentionDays: 180`) serta 7 voucher resmi (`GADGETON50K`, `PROMO100K`, `HEMAT20K`, `SUPERDEAL2026`, `FLASH15PCT`, `AUDIO20PCT`, dan kode rahasia `VIPEXTRA50K`) — menggantikan kode lama `ONGKIRFREE` — yang diklaim ke 2 demo buyer (`usr_buyer_001`, `usr_buyer_002`).
    - Tabel `parent_orders`, `sub_orders`, `sub_order_items`, `sub_order_disputes`, dan `Order` legacy dibiarkan 100% kosong agar seluruh data transaksi berasal dari checkout autentik.
 
 > [!WARNING] Implementation Note

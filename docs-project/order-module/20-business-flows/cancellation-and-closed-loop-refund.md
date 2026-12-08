@@ -4,9 +4,12 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/service/parent-order.service.ts
+  - src/modules/order/service/order-event.handler.ts
+  - src/modules/order/service/voucher.service.ts
+  - src/modules/order/domain/voucher-allocation.policy.ts
   - src/modules/order/controller/order.controller.ts
   - src/modules/order/controller/vendor.order.controller.ts
   - src/modules/order/dto/order.dto.ts
@@ -100,18 +103,19 @@ sequenceDiagram
 > [!IMPORTANT]
 > **Tidak Ada Enum `CANCEL_REQUESTED` di Database**: Pada `src/prisma/order/schema.prisma`, `SubOrderStatus` tidak memiliki nilai `CANCEL_REQUESTED`. Status permintaan batal pada fase `PACKED` direpresentasikan melalui kolom **`SubOrder.cancelRequestedAt`** (`DateTime?`). Pada `SubOrderResponseDto.cancellationInfo`, backend mengekspos flag turunan `isCancelPendingSellerApproval` (`status === 'PACKED' && !!cancelRequestedAt`) agar UI Storefront dan Seller Center menampilkan badge *"Menunggu Persetujuan Pembatalan"*.
 
-### 3.2 Rumus Alokasi Diskon Voucher Proporsional & Anti-Voucher-Cashout
+### 3.2 Rumus Alokasi Diskon Voucher Persisten (Item-Level Prorata) & Anti-Voucher-Cashout
 
-Agar pembeli tidak bisa "mencairkan" voucher subsidi platform menjadi uang tunai melalui pembatalan parsial pada transaksi multi-toko, sistem menghitung `effectiveBuyerPaidAmount` sebelum memicu refund:
+Agar pembeli tidak bisa "mencairkan" voucher subsidi platform menjadi uang tunai dan agar toko non-eligible pada transaksi multi-kategori tidak ikut terpotong diskonnya, sistem membaca alokasi persisten `SubOrder.discountAmount` (yang sudah dipecah per `SubOrderItem.allocatedDiscount` saat `createParentOrder()` memakai *Largest Remainder Method*) melalui helper tunggal `resolveSubOrderAllocatedDiscount()`:
 
 ```ts
-// Proporsi diskon voucher pada SubOrder ini terhadap seluruh ParentOrder
-const parentDiscount = Number(subOrder.parentOrder.discountAmount);
-const parentSubtotal = Number(subOrder.parentOrder.subtotal || 0);
-const allocatedDiscount =
-  parentSubtotal > 0
-    ? Math.round((subtotalDec.toNumber() / parentSubtotal) * parentDiscount)
-    : parentDiscount;
+// Memprioritaskan nilai persisten SubOrder.discountAmount (termasuk eksplisit Rp 0 untuk toko non-eligible).
+// Fallback rasio parentSubtotal HANYA dipakai untuk order legacy pra-migrasi (SubOrder.discountAmount === null).
+const allocatedDiscount = resolveSubOrderAllocatedDiscount({
+  persistedSubOrderDiscount: subOrder.discountAmount,
+  subOrderSubtotal: subtotalDec.toNumber(),
+  parentSubtotal: Number(subOrder.parentOrder.subtotal || 0),
+  parentDiscount: Number(subOrder.parentOrder.discountAmount || 0),
+});
 
 // Uang riil yang dikembalikan ke pembeli (tidak pernah negatif)
 const effectiveBuyerPaidAmount = Math.max(
@@ -120,16 +124,14 @@ const effectiveBuyerPaidAmount = Math.max(
 );
 ```
 
-Contoh konkret:
+Contoh konkret (Mixed-Category Multi-Toko):
 
-- Pembeli checkout 2 toko dalam 1 `ParentOrder`: Toko A subtotal Rp 600.000 (ongkir Rp 15.000) dan Toko B subtotal Rp 400.000 (ongkir Rp 15.000). Total subtotal = Rp 1.000.000.
-- Pembeli memakai voucher platform Rp 100.000 (`ParentOrder.totalAmount = Rp 930.000`).
-- Jika Toko B dibatalkan:
-  - `allocatedDiscount = Math.round((400.000 / 1.000.000) × 100.000) = Rp 40.000`.
-  - `effectiveBuyerPaidAmount = 400.000 + 15.000 - 40.000 = Rp 375.000`.
-  - Refund yang dikirim ke `PaymentModule` adalah **Rp 375.000** (bukan Rp 415.000), sehingga Rp 40.000 subsidi platform tidak bocor.
+- Pembeli checkout 2 toko dalam 1 `ParentOrder`: Toko A (Elektronik, subtotal Rp 100.000, ongkir Rp 15.000) dan Toko B (Fashion, subtotal Rp 100.000, ongkir Rp 15.000) memakai voucher kategori Elektronik Rp 20.000 (`CART_TOTAL`).
+- Saat checkout, `allocateVoucherDiscountProrata()` menulis `SubOrder A.discountAmount = Rp 20.000` dan `SubOrder B.discountAmount = Rp 0`.
+- Jika Toko B (Fashion) dibatalkan setelah `PAID`: `allocatedDiscount = Rp 0` → refund utuh **Rp 115.000** (`100.000 + 15.000`).
+- Jika Toko A (Elektronik) dibatalkan setelah `PAID`: `allocatedDiscount = Rp 20.000` → refund adil **Rp 95.000** (`100.000 + 15.000 - 20.000`), subsidi platform tidak bocor.
 
-### 3.3 Cascade `ParentOrder` & Pemulihan `UserVoucher`
+### 3.3 Cascade `ParentOrder`, Pemulihan `UserVoucher` (Gaya Shopee) & Auto-Release Pembayaran Gagal/Expired
 
 Di dalam `prisma.$transaction`:
 
@@ -137,7 +139,13 @@ Di dalam `prisma.$transaction`:
 2. Jika jumlahnya `0` (seluruh toko pada invoice tersebut sudah batal/retur):
    - `ParentOrder.status` ikut di-update menjadi `CANCELLED`.
    - `ParentOrder.paymentStatus` di-update menjadi `REFUNDED` (jika `isPaid`), atau mempertahankan status sebelumnya (mis. `UNPAID`).
-   - Khusus pada alur `cancelSubOrder()` (oleh pembeli), jika `parentOrder.voucherId` terisi, `tx.userVoucher.updateMany({ where: { voucherId, userId, isUsed: true }, data: { isUsed: false } })` dijalankan agar voucher pembeli tidak hangus.
+   - **Aturan Pemulihan Voucher (`VoucherService.restoreVoucherOnCancelInTx`)**:
+     - **Batal Sebelum Bayar (`!isPaid`)**: Mengembalikan `UserVoucher.isUsed = false`, `usedAt = null`, dan `Voucher.usedCount - 1`.
+     - **100% Dibatalkan Penjual Sebelum Kirim (`vendorCancelSubOrder`)**: Jika seluruh `SubOrder` pada `ParentOrder` memiliki `cancelledBy === 'SELLER'` (100% kesalahan penjual, tidak ada cancel pembeli), voucher dipulihkan dengan syarat `requireStillValid: true` (voucher belum expired/ended/deleted).
+     - **Batal Pembeli Setelah Bayar / Parsial**: Voucher **hangus** (tidak dipulihkan).
+3. **Auto-Release Kuota Voucher & Stok pada `payment.expired` / `payment.failed`**:
+   - `OrderEventHandler` mendengarkan event `payment.expired` dan `payment.failed` lalu memanggil `ParentOrderService.cancelUnpaidParentOrderFromPaymentEvent()` (dengan `SELECT ... FOR UPDATE` pada `parent_orders`).
+   - Jika `ParentOrder` masih `PENDING` / belum `PAID`, seluruh `SubOrder` non-final diubah menjadi `CANCELLED` (`cancelledBy: 'SYSTEM'`), `ParentOrder.paymentStatus` diset ke `EXPIRED`/`FAILED`, kuota voucher + `UserVoucher` langsung dipulihkan (`restoreVoucherOnCancelInTx`), dan event `suborder.cancelled` dipancarkan untuk melepaskan reservasi stok produk.
 
 ### 3.4 Delegasi Closed-Loop Refund ke `PaymentModule`
 
@@ -149,10 +157,10 @@ Di dalam `prisma.$transaction`:
 >    - Apabila panggilan Midtrans Direct Refund gagal (error jaringan/API atau metode pembayaran VA/bank transfer tidak mendukung Direct Refund), `PaymentRefundService` menangkap error tersebut dan **tetap menandai `Refund.status = 'PROCESSED'`** di database `larisin_payments`. Sinyal kegagalan `directRefundSucceeded: false` **hanya** ditulis ke kolom JSON `PaymentLog.rawData`.
 >    - Akibatnya, `PAYMENT_CONTRACT.getPaymentsRefundSummaryByOrderIds()` tetap melaporkan `refundStatus: 'PROCESSED'` ke `OrderModule` dan UI pembeli — **bukan** `FAILED` atau `PENDING`. Selain itu, saat ini terdapat **0 retry cron** di `PaymentModule` dan **belum ada tabel Buyer Refund Wallet** untuk VA/transfer bank (memerlukan rekonsiliasi manual dari `PaymentLog`). Lihat detail lengkapnya di [Closed-Loop Refund & Cost Allocation](../../payment-module/20-business-flows/closed-loop-refund-and-cost-allocation.md) dan [Payment Data Privacy & Operations](../../payment-module/40-security/data-privacy-and-operations.md).
 > 2. **Tidak Ada `@Cron` Auto-Approve 24 Jam untuk Permintaan Batal `PACKED`**: Pesan respons ke pembeli menyebut *"Penjual memiliki waktu 24 jam untuk merespons"*, namun saat ini belum ada *scheduled job* (`@Cron`) yang otomatis menyetujui pembatalan jika `cancelRequestedAt` melewati 24 jam tanpa respons penjual.
-> 3. **Perbedaan Kondisi `isPaid` & Pemulihan Voucher pada `vendorCancelSubOrder()`**:
->    - Pada `vendorCancelSubOrder()` (baris 3032), `const isPaid = subOrder.status === 'PAID' || subOrder.paymentStatus === 'PAID'` — aman selama `paymentStatus` sudah `'PAID'` pada status `PROCESSING`/`PACKED`.
->    - `vendorCancelSubOrder()` **tidak** menjalankan pemulihan `userVoucher.updateMany({ isUsed: false })` meski seluruh `SubOrder` pada `ParentOrder` dibatalkan (berbeda dengan `cancelSubOrder()` milik pembeli).
->    - Pada `cancelSubOrder()`, pemulihan `UserVoucher` dijalankan bahkan saat pesanan sudah `PAID` jika semua `SubOrder` dibatalkan (tidak dibatasi hanya `PENDING`).
+> 3. **Kebijakan Pemulihan Voucher pada `cancelSubOrder()` vs `vendorCancelSubOrder()` (Telah Diseragamkan — Wave 2026-12-08)**:
+>    - `cancelSubOrder()` (oleh pembeli) **hanya** memulihkan voucher jika `!isPaid` dan seluruh `SubOrder` batal; batal pembeli setelah `PAID` menghanguskan voucher.
+>    - `vendorCancelSubOrder()` (oleh penjual) memulihkan voucher dengan `requireStillValid: true` hanya bila **100% `SubOrder`** pada `ParentOrder` dibatalkan murni oleh `SELLER`.
+>    - `cancelUnpaidParentOrderFromPaymentEvent()` (otomatis via `payment.expired` / `payment.failed`) selalu memulihkan voucher dan stok produk untuk `ParentOrder` yang belum dibayar.
 > 4. **Tidak Ada DTO Validation pada `POST /orders/suborder/:id/vendor-cancel`**: `VendorSubOrderController.vendorCancelSubOrder()` hanya mengekstrak `@Body('reason') reason: string` (tanpa class DTO untuk `reasonCode`/`note`).
 > 5. **Kolom `cancelledByUserId` Belum Diisi**: Baik `cancelSubOrder()` maupun `vendorCancelSubOrder()` mengisi `cancelledBy` (`BUYER`/`SELLER`) dan `cancelledAt`, tetapi belum menyimpan ID aktor ke `SubOrder.cancelledByUserId`.
 

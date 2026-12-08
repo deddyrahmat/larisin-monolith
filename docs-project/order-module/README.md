@@ -4,7 +4,7 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/order.module.ts
   - src/modules/order/contract/order.contract.ts
@@ -80,7 +80,7 @@ Global Prefix: /api/v1
 Database: PostgreSQL 16 (Dedicated DB: larisin_orders, Schema: public)
 Database Env & Pool: ORDER_DATABASE_URL (DB_POOL_MAX_ORDER=3, DB_SLOW_QUERY_THRESHOLD_MS=150)
 ORM: Prisma Client v7 (@prisma/adapter-pg, output: @prisma/client-order)
-Relational Models: 12 Tables (9 Aktif + 3 Legacy), 8 Enums (Decimal(12,2)/(5,2) aktif; Float di legacy)
+Relational Models: 12 Tables (9 Aktif + 3 Legacy), 12 Enums (Decimal(12,2)/(5,2) aktif; Float di legacy)
 In-Memory Store: Redis DB 0 (Hanya platform:settings:global TTL 300s + shared ApiRateLimitGuard)
 Scheduled Jobs (@Cron): 0 (SLA dispute 3x24 jam dievaluasi secara lazy di getShopOrders)
 Commerce & Financial Rules (Code-Verified):
@@ -92,7 +92,7 @@ Commerce & Financial Rules (Code-Verified):
 Inter-Module Communication:
   - Exported Sync: ORDER_CONTRACT (4 methods), PLATFORM_SETTINGS_CONTRACT (2 methods), OrderPrismaService (legacy leak)
   - Consumed Sync: USER_CONTRACT, VENDOR_CONTRACT, PRODUCT_CONTRACT, PAYMENT_CONTRACT
-  - Async Events: 13 Emitted Events (3 orphan), 2 Listened Events (payment.success, stock.check-active-orders)
+  - Async Events: 13 Emitted Events (3 orphan), 4 Listened Events (payment.success, payment.expired, payment.failed, stock.check-active-orders)
 Standard Response: ResponseInterceptor & GlobalExceptionFilter (StreamableFile bypass untuk XLSX/CSV)
 ```
 
@@ -113,7 +113,7 @@ pnpm run seed -- --only=user,regions,vendor,product,order
 pnpm run start:dev
 ```
 
-3. Verifikasi katalog voucher resmi hasil seeding (`GADGETON50K`, `PROMO100K`, `ONGKIRFREE`, `SUPERDEAL2026`):
+3. Verifikasi katalog voucher resmi hasil seeding (`GADGETON50K`, `PROMO100K`, `HEMAT20K`, `SUPERDEAL2026`, `FLASH15PCT`, `AUDIO20PCT`):
 
 ```bash
 curl -s http://localhost:8010/api/v1/vouchers | head -c 300

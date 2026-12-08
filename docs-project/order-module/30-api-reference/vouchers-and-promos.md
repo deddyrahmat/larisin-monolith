@@ -4,7 +4,7 @@ module: order-module
 doc_type: api-reference
 status: active
 owner: backend-order-team
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/controller/admin.voucher.controller.ts
   - src/modules/order/controller/voucher.controller.ts
@@ -33,7 +33,7 @@ Semua endpoint di bawah ini diproteksi `JwtAuthGuard` + `PermissionsGuard` denga
 | `GET` | `/api/v1/admin/vouchers` | `promotion:read` (`isGlobalOnly: true`) | `public_read` (240/m) | Daftar voucher berpaginasi + `summary` agregasi SQL *single-pass* |
 | `GET` | `/api/v1/admin/vouchers/:id` | `promotion:read` (`isGlobalOnly: true`) | `public_read` (240/m) | Detail lengkap 1 voucher (`PresentedVoucher` audience `ADMIN`) |
 | `POST` | `/api/v1/admin/vouchers` | `promotion:manage` (`isGlobalOnly: true`) | `transactional_write` (30/m) | Terbitkan voucher baru (`FIXED_AMOUNT` / `PERCENTAGE`, `PUBLIC` / `PRIVATE`, `ALL_PRODUCTS` / `CATEGORY`) |
-| `PUT` | `/api/v1/admin/vouchers/:id` | `promotion:manage` (`isGlobalOnly: true`) | `transactional_write` (30/m) | Ubah ketentuan voucher (menegakkan *immutability policy* jika aktif/diklaim) |
+| `PUT` | `/api/v1/admin/vouchers/:id` | `promotion:manage` (`isGlobalOnly: true`) | `transactional_write` (30/m) | Ubah ketentuan voucher (dilindungi `SELECT ... FOR UPDATE`; field inti hanya dikunci jika `claimedCount > 0 \|\| usedCount > 0` atau status `ENDED`/`EXPIRED`) |
 | `PATCH` | `/api/v1/admin/vouchers/:id/status` | `promotion:manage` (`isGlobalOnly: true`) | `transactional_write` (30/m) | Jeda (`isActive: false`) atau aktifkan kembali (`isActive: true`) |
 | `POST` | `/api/v1/admin/vouchers/:id/end` | `promotion:manage` (`isGlobalOnly: true`) | `transactional_write` (30/m) | Akhiri kampanye permanen (`endedAt = NOW()`, arsip *read-only*) |
 | `DELETE` | `/api/v1/admin/vouchers/:id` | `promotion:manage` (`isGlobalOnly: true`) | `transactional_write` (30/m) | *Soft-delete* voucher (hanya diizinkan bila `claimedCount === 0 && usedCount === 0`) |
@@ -79,21 +79,29 @@ Response `200 OK` menyertakan top-level `summary` (diteruskan otomatis oleh `Res
       "id": "voucher-flash-15pct",
       "name": "Flash Sale Diskon 15%",
       "code": "FLASH15PCT",
-      "description": "Diskon 15% hingga Rp 75.000 untuk seluruh produk minimal belanja Rp 300.000.",
+      "description": "Berlaku untuk seluruh produk pilihan selama periode Flash Sale.",
+      "termsSummary": "Diskon 15% s/d Rp 75.000 · Min. belanja Rp 300.000",
+      "discountHeadline": "Diskon 15%",
+      "discountSubHeadline": "Maks. Rp 75.000",
       "discountType": "PERCENTAGE",
       "discountAmount": 0,
       "discountPercent": 15,
       "maxDiscountAmount": 75000,
       "minPurchase": 300000,
+      "minPurchaseBasis": "ELIGIBLE_ITEMS",
       "visibility": "PUBLIC",
       "scopeType": "ALL_PRODUCTS",
       "targetCategoryIds": [],
       "resolvedCategoryIds": [],
       "targetCategories": [],
       "quota": 300,
+      "claimQuota": null,
       "claimedCount": 12,
       "usedCount": 4,
-      "remainingQuota": 288,
+      "remainingQuota": 296,
+      "remainingClaimQuota": null,
+      "usagePercent": 1,
+      "isClaimFull": false,
       "redemptionRate": 33.3,
       "maxUsagePerUser": 1,
       "isActive": true,
@@ -133,14 +141,16 @@ Response `200 OK` menyertakan top-level `summary` (diteruskan otomatis oleh `Res
 | --- | --- | --- | --- |
 | `code` | `string` | Ya | 4–32 karakter, `/^[A-Za-z0-9_-]+$/`, otomatis uppercase & unik |
 | `name` | `string` | Ya | 3–80 karakter |
-| `description` | `string` | Ya | Maks. 300 karakter |
+| `description` | `string` | Opsional | Catatan tambahan opsional (maks. 300 karakter, default `""`). Baris utama promo di-generate otomatis oleh server di `termsSummary`. |
 | `discountType` | `'FIXED_AMOUNT' \| 'PERCENTAGE'` | Ya | Default `'FIXED_AMOUNT'` |
 | `discountAmount` | `number` | Kondisional | Wajib `>= 1000` jika `FIXED_AMOUNT` |
 | `discountPercent` | `number` | Kondisional | Wajib integer `1..90` jika `PERCENTAGE` |
 | `maxDiscountAmount` | `number` | Kondisional | Wajib `>= 1000` jika `PERCENTAGE` |
 | `minPurchase` | `number` | Ya | `>= 0` |
-| `quota` | `number` | Ya | Integer `1..1000000` |
-| `maxUsagePerUser` | `number` | Opsional | Integer `1..10` (default `1`) |
+| `minPurchaseBasis` | `'ELIGIBLE_ITEMS' \| 'CART_TOTAL'` | Opsional | Default `'ELIGIBLE_ITEMS'`; relevan bila `scopeType = 'CATEGORY'` |
+| `quota` | `number` | Ya | **Kuota Pakai (Redeem)** — integer `1..1000000` (dasar `EXHAUSTED` & `maxSubsidyExposure`) |
+| `claimQuota` | `number \| null` | Opsional | **Batas Klaim** — `null` = Unlimited (default ala Shopee), atau integer `>= quota` |
+| `maxUsagePerUser` | `number` | Opsional | Integer `1` (dikunci `@Max(1)` konsisten dengan `@@unique([userId, voucherId])`) |
 | `visibility` | `'PUBLIC' \| 'PRIVATE'` | Opsional | Default `'PUBLIC'` |
 | `scopeType` | `'ALL_PRODUCTS' \| 'CATEGORY'` | Opsional | Default `'ALL_PRODUCTS'` |
 | `targetCategoryIds` | `string[]` | Kondisional | Wajib minimal 1 ID kategori valid jika `scopeType = 'CATEGORY'` |
@@ -170,11 +180,11 @@ Response `200 OK` menyertakan top-level `summary` (diteruskan otomatis oleh `Res
 
 - Request: `{ "voucherId": "...", "items": [{ "productId": "...", "quantity": 2 }] }` (atau `{ "code": "..." }`).
 - Harga & `categoryId` dari klien **diabaikan** dan diganti data otoritatif dari `PRODUCT_CONTRACT.getProductsBatch()`.
-- Response `200 OK`: `{ isEligible, discountAmount, categoryDisplayName, qualifyingSubtotal, shortfallAmount, message, isUsed?, errorCode? }`.
+- Response `200 OK`: `{ isEligible, discountAmount, categoryDisplayName, qualifyingSubtotal, shortfallAmount, minPurchaseBasis, termsSummary, message, isUsed?, errorCode? }`.
 
 ---
 
-## 3. Katalog 16 Canonical Error Codes (`ErrorCode`)
+## 3. Katalog 19 Canonical Error Codes (`ErrorCode`)
 
 | `error.code` | HTTP Status | Makna |
 | --- | --- | --- |
@@ -183,14 +193,17 @@ Response `200 OK` menyertakan top-level `summary` (diteruskan otomatis oleh `Res
 | `VOUCHER_INVALID_SCHEDULE` | `400` | `expiresAt <= startsAt` (< 1 menit) atau di masa lalu |
 | `VOUCHER_INVALID_DISCOUNT_CONFIG` | `400` | Nominal < 1.000, persen di luar 1–90%, atau `maxDiscountAmount` kosong |
 | `VOUCHER_INVALID_CATEGORIES` | `400` | `targetCategoryIds` kosong atau mengandung ID kategori tidak valid |
-| `VOUCHER_FIELD_LOCKED` | `409` | Mencoba mengubah ketentuan inti pada voucher aktif / sudah diklaim |
-| `VOUCHER_QUOTA_BELOW_CLAIMED` | `400` | Kuota baru lebih kecil dari `claimedCount` / kuota aktif |
+| `VOUCHER_FIELD_LOCKED` | `409` | Mencoba mengubah ketentuan inti pada voucher yang sudah diklaim/dipakai (`claimedCount > 0 \|\| usedCount > 0`) atau berstatus `ENDED`/`EXPIRED` |
+| `VOUCHER_QUOTA_BELOW_CLAIMED` | `400` | `claimQuota` baru lebih kecil dari `claimedCount` saat ini |
+| `VOUCHER_QUOTA_BELOW_USED` | `400` | `quota` (kuota pakai) baru lebih kecil dari `usedCount` (atau diturunkan saat sudah ada klaim) |
+| `VOUCHER_CLAIM_QUOTA_BELOW_REDEEM` | `400` | `claimQuota` yang diisi lebih kecil dari `quota` (kuota pakai) |
+| `VOUCHER_CLAIM_QUOTA_EXHAUSTED` | `409` | Batas klaim opsional (`claimQuota`) sudah penuh meski kuota pakai masih ada |
 | `VOUCHER_CANNOT_DELETE_CLAIMED` | `409` | Mencoba menghapus voucher yang sudah pernah diklaim/terpakai |
 | `VOUCHER_ALREADY_ENDED` | `409` | Voucher sudah diakhiri permanen (*read-only*) |
 | `VOUCHER_INACTIVE` | `400` | Voucher sedang dijeda admin (`PAUSED`) |
 | `VOUCHER_NOT_STARTED` | `400` | Waktu sekarang belum mencapai `startsAt` (`UPCOMING`) |
 | `VOUCHER_EXPIRED` | `400` | Masa berlaku sudah lewat (`EXPIRED`) |
-| `VOUCHER_QUOTA_EXHAUSTED` | `400` | `claimedCount >= quota` (`EXHAUSTED`) |
+| `VOUCHER_QUOTA_EXHAUSTED` | `400` / `409` | **Kuota pakai (redeem)** habis (`usedCount >= quota`, `EXHAUSTED`) saat klaim, validasi, atau checkout atomik |
 | `VOUCHER_ALREADY_CLAIMED` | `409` | Pembeli sudah mengklaim voucher ini pada `POST /:id/claim` |
-| `VOUCHER_ALREADY_USED` | `400` | Voucher sudah dipakai pada pesanan sebelumnya |
+| `VOUCHER_ALREADY_USED` | `400` / `409` | Voucher sudah dipakai pada pesanan sebelumnya |
 | `VOUCHER_NOT_ELIGIBLE` | `400` | Keranjang tidak memenuhi syarat kategori atau minimum belanja |

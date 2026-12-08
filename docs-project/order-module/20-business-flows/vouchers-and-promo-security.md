@@ -4,13 +4,15 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/controller/admin.voucher.controller.ts
   - src/modules/order/controller/voucher.controller.ts
   - src/modules/order/service/voucher.service.ts
+  - src/modules/order/service/order-event.handler.ts
   - src/modules/order/domain/voucher-lifecycle.policy.ts
   - src/modules/order/domain/voucher-eligibility.policy.ts
+  - src/modules/order/domain/voucher-allocation.policy.ts
   - src/modules/order/presenter/voucher.presenter.ts
   - src/modules/order/dto/voucher.dto.ts
   - src/modules/order/service/parent-order.service.ts
@@ -30,10 +32,11 @@ Seluruh logika voucher telah diekstrak keluar dari `ParentOrderService` ke dalam
 
 | Lapisan | File | Tanggung Jawab |
 |---|---|---|
-| **Pure Domain Policy** | `domain/voucher-lifecycle.policy.ts` | State machine 6 status (`UPCOMING`, `ACTIVE`, `PAUSED`, `EXHAUSTED`, `EXPIRED`, `ENDED`), *financial guardrails*, aturan imutabilitas saat edit, aturan hapus (*soft-delete* hanya jika belum pernah diklaim), kalkulasi `maxSubsidyExposure`. **0 import NestJS/Prisma.** |
-| **Pure Domain Policy** | `domain/voucher-eligibility.policy.ts` | Evaluasi kelayakan keranjang berbasis `Decimal.js`, pencocokan kategori relasional $O(1)$ (`Set<string>`), perhitungan `shortfallAmount` presisi, `FIXED_AMOUNT` & `PERCENTAGE` cap math. **0 import NestJS/Prisma.** |
-| **Presenter / View Mapper** | `presenter/voucher.presenter.ts` | Memisahkan bentuk respons `ADMIN` (termasuk `isCoreFieldsLocked`, `canDelete`, `maxSubsidyExposure`, audit trail), `PUBLIC`, dan `BUYER_WALLET` + menyertakan `resolvedCategoryIds` (hasil ekspansi 3 tingkat). |
-| **Application Service** | `service/voucher.service.ts` | Orkestrasi transaksi Prisma PostgreSQL (`SELECT ... FOR UPDATE`), single-pass SQL summary (`COUNT(*) FILTER`), `claimVoucher`, `claimVoucherByCode` (idempoten), Zero-Trust `validateVoucherForCart`, `prepareCheckoutVoucher`, `markVoucherRedeemedInTx`, dan `restoreVoucherOnCancelInTx`. **0 in-memory fallback.** |
+| **Pure Domain Policy** | `domain/voucher-lifecycle.policy.ts` | State machine 6 status (`UPCOMING`, `ACTIVE`, `PAUSED`, `EXHAUSTED` berdasarkan `usedCount >= quota`, `EXPIRED`, `ENDED`), *financial guardrails* (`claimQuota >= quota`, `quota >= usedCount`), penguncian dinamis (`claimedCount > 0 \|\| usedCount > 0`), `buildVoucherTermsSummary()`, kalkulasi `maxSubsidyExposure` dari `quota` (kuota pakai). **0 import NestJS/Prisma.** |
+| **Pure Domain Policy** | `domain/voucher-eligibility.policy.ts` | Evaluasi kelayakan keranjang berbasis `Decimal.js`, cek `usedCount >= quota` (`VOUCHER_QUOTA_EXHAUSTED`), pencocokan kategori relasional $O(1)$ (`Set<string>`), basis min. belanja `ELIGIBLE_ITEMS` vs `CART_TOTAL` (diskon selalu capped pada `qualifyingSubtotal`), `matchedItemIndices`, `shortfallAmount`. **0 import NestJS/Prisma.** |
+| **Pure Domain Policy** | `domain/voucher-allocation.policy.ts` | Alokasi diskon prorata item-level (*Largest Remainder Method* / Hamilton) hanya ke item eligible (`SUM(items) === SUM(subOrders) === ParentOrder.discountAmount`, selisih Rp 0) & `resolveSubOrderAllocatedDiscount()` (membedakan eksplisit `0` vs legacy `null`). **0 import NestJS/Prisma.** |
+| **Presenter / View Mapper** | `presenter/voucher.presenter.ts` | Memisahkan respons `ADMIN`, `PUBLIC`, dan `BUYER_WALLET`, menyertakan SSOT `termsSummary`, `discountHeadline`, `discountSubHeadline`, `minPurchaseBasis`, `claimQuota`, `remainingClaimQuota`, `remainingQuota = max(0, quota - usedCount)`, `usagePercent`, `isClaimFull`, serta `resolvedCategoryIds` (ekspansi 3 tingkat). |
+| **Application Service** | `service/voucher.service.ts` | Orkestrasi transaksi Prisma PostgreSQL (`SELECT ... FOR UPDATE` pada klaim & `updateVoucher`), single-pass SQL summary berbasis `usedCount` vs `quota`, `claimVoucher`, `claimVoucherByCode` (idempoten, mendukung `claimQuota = null` Unlimited), Zero-Trust `validateVoucherForCart`, `prepareCheckoutVoucher` (menghasilkan peta `itemDiscounts` & `shopDiscounts`), `markVoucherRedeemedInTx` (atomic `WHERE "usedCount" < "quota"`), dan `restoreVoucherOnCancelInTx` (dengan `requireStillValid` opsional). **0 in-memory fallback.** |
 | **Controllers** | `controller/admin.voucher.controller.ts` & `controller/voucher.controller.ts` | Pemisahan mutlak rute Admin (`/api/v1/admin/vouchers*`, `isGlobalOnly: true`) dan rute Pembeli/Publik (`/api/v1/vouchers*`, `JwtAuthGuard` ketat, rute statis `/my` sebelum `/:id`). |
 
 ---
@@ -65,7 +68,7 @@ sequenceDiagram
     PubCtrl->>Svc: claimVoucherByCode(req.user.id, code)
     Svc->>DB: BEGIN prisma.$transaction
     Svc->>DB: SELECT * FROM vouchers WHERE code = $1 AND deletedAt IS NULL FOR UPDATE
-    Svc->>Svc: Cek status ACTIVE, startsAt <= now < expiresAt, claimedCount < quota
+    Svc->>Svc: Cek status ACTIVE, startsAt <= now < expiresAt, usedCount < quota, & (claimQuota == null || claimedCount < claimQuota)
     Svc->>DB: Cek UserVoucher (idempoten: alreadyClaimed=true jika belum dipakai)
     Svc->>DB: userVoucher.create + voucher.update(claimedCount + 1)
     Svc->>DB: COMMIT prisma.$transaction
@@ -91,13 +94,14 @@ Status turunan (`lifecycleStatus`) dihitung deterministik oleh `computeVoucherDe
 2. **`EXPIRED`**: `expiresAt <= now` — masa berlaku lewat (arsip *read-only*).
 3. **`PAUSED`**: `!isActive` — dijeda sementara oleh admin via `PATCH /api/v1/admin/vouchers/:id/status` (dapat diaktifkan kembali).
 4. **`UPCOMING`**: `startsAt > now` — terjadwal otomatis aktif saat `startsAt` tercapai.
-5. **`EXHAUSTED`**: `claimedCount >= quota` — seluruh kuota klaim habis (dapat dilanjutkan jika admin menaikkan `quota`).
+5. **`EXHAUSTED`**: `usedCount >= quota` — seluruh **kuota pakai (redeem)** habis (*First-Pay, First-Served* ala Shopee; klaim oleh *hoarder* tidak mengunci anggaran). Dapat dilanjutkan kembali jika admin menaikkan `quota` atau ada pesanan batal/expired yang memulihkan kuota.
 6. **`ACTIVE`**: Aktif penuh dan dapat diklaim/dipakai.
 
-### Aturan Imutabilitas & Penghapusan (`evaluateVoucherUpdatePolicy` & `evaluateVoucherDeletePolicy`)
+### Aturan Imutabilitas Dinamis & Penghapusan (`evaluateVoucherUpdatePolicy` & `evaluateVoucherDeletePolicy`)
 
-- **Penguncian Ketentuan Inti (`isCoreFieldsLocked = true`)**: Berlaku begitu voucher berstatus `ACTIVE`/`EXHAUSTED`/`EXPIRED`/`ENDED` **atau** `claimedCount > 0` / `usedCount > 0`. Kolom terkunci: `code`, `discountType`, `discountAmount`, `discountPercent`, `maxDiscountAmount`, `minPurchase`, `scopeType`, `targetCategoryIds`, `startsAt`, `maxUsagePerUser`. Pelanggaran mengembalikan `409 Conflict` (`VOUCHER_FIELD_LOCKED`).
-- **Kolom Tetap Editable**: `name`, `description`, `visibility`, `quota` (hanya boleh **dinaikkan** ≥ `max(quota, claimedCount)` saat aktif), `expiresAt` (harus > `now`), dan `isActive`.
+- **Penguncian Ketentuan Inti Dinamis (`isCoreFieldsLocked = true`)**: Hanya mengunci field inti ketika **`claimedCount > 0 || usedCount > 0`** (atau status arsip `ENDED` / `EXPIRED`), dan divalidasi secara atomik di dalam `SELECT ... FOR UPDATE` pada `updateVoucher()`. Saat promo sudah `ACTIVE` tetapi belum ada satupun pembeli yang mengklaim (`claimedCount === 0 && usedCount === 0`), admin tetap dapat memperbaiki salah ketik pada skema diskon/min. belanja/cakupan! Kolom yang terkunci setelah ada klaim: `code`, `discountType`, `discountAmount`, `discountPercent`, `maxDiscountAmount`, `minPurchase`, `minPurchaseBasis`, `scopeType`, `targetCategoryIds`, `startsAt`, `maxUsagePerUser`. Pelanggaran mengembalikan `409 Conflict` (`VOUCHER_FIELD_LOCKED`).
+- **Kolom Tetap Editable**: `name`, `description` (catatan tambahan opsional; baris utama diskon di-auto-generate via `termsSummary`), `visibility`, `quota` (kuota pakai — saat aktif/sudah terpakai harus `>= usedCount` dan bila sudah ada klaim hanya boleh dinaikkan), `claimQuota` (`null` = Unlimited atau `>= max(quota, claimedCount)`), `expiresAt` (harus > `now`), dan `isActive`.
+- **Aturan 1 Transaksi = 1 Voucher & Batas Per Akun**: Setiap `ParentOrder` hanya menerima 1 `voucherId` (tidak dapat digabung/stacking), dan `maxUsagePerUser` dikunci ke `1` (konsisten dengan `@@unique([userId, voucherId])` pada `user_vouchers`).
 - **Perlindungan Hapus (`DELETE /api/v1/admin/vouchers/:id`)**: Hanya diizinkan (*soft-delete* `deletedAt`) bila `claimedCount === 0 && usedCount === 0`. Jika sudah pernah diklaim/dipakai → `409 Conflict` (`VOUCHER_CANNOT_DELETE_CLAIMED`); admin diarahkan memakai `POST /:id/end`. Di level DB, FK `user_vouchers.voucherId` menggunakan `onDelete: Restrict`.
 
 ---
@@ -108,27 +112,35 @@ Status turunan (`lifecycleStatus`) dihitung deterministik oleh `computeVoucherDe
 - **Skema Diskon**:
   - `FIXED_AMOUNT`: `discountAmount >= Rp 1.000`, `discount = min(discountAmount, qualifyingSubtotal)`.
   - `PERCENTAGE`: `discountPercent` antara `1–90%`, **wajib** memiliki `maxDiscountAmount >= Rp 1.000`, `discount = min(floor(qualifyingSubtotal * discountPercent / 100), maxDiscountAmount, qualifyingSubtotal)` menggunakan `Decimal.js`.
+- **Basis Minimum Belanja (`VoucherMinPurchaseBasis`)**:
+  - `ELIGIBLE_ITEMS` *(default)*: Syarat `minPurchase` diukur hanya dari `qualifyingSubtotal` (produk dalam kategori target).
+  - `CART_TOTAL`: Syarat `minPurchase` diukur dari total keranjang (`cartSubtotal`), namun tetap **wajib** memiliki ≥ 1 produk dari kategori target (`qualifyingSubtotal > 0`) dan nilai potongan selalu dihitung serta di-cap maksimum sebesar `qualifyingSubtotal` (tidak pernah memotong produk kategori non-target).
 - **Visibilitas `PUBLIC` vs `PRIVATE`**:
   - `PUBLIC` (default): Tampil di `/promo`, beranda B2C, dan tab Vendor (`VendorPromotionsPage`).
   - `PRIVATE`: Disembunyikan dari `GET /vouchers`, `GET /vouchers/:id` (mengembalikan `404`), dan anonymous `POST /vouchers/validate` (mencegah enumerasi kode rahasia). Pembeli hanya dapat mengklaimnya via `POST /vouchers/claim-by-code` setelah login.
 
 ---
 
-## 5. Subsidi 100% Platform & Kebijakan Pemulihan Saat Pembatalan
+## 5. Subsidi 100% Platform, Alokasi Prorata Item-Level & Pemulihan Voucher (Gaya Shopee)
 
+- **Alokasi Prorata di Awal (`allocateVoucherDiscountProrata`)**:
+  - Saat `createParentOrder()`, total diskon voucher dipecah secara proporsional hanya ke `SubOrderItem` yang eligible memakai *Largest Remainder Method* (Hamilton), lalu dijumlahkan menjadi `SubOrder.discountAmount` persisten (`0` eksplisit untuk toko tanpa item eligible; `SUM(items) === SUM(subOrders) === ParentOrder.discountAmount`, selisih Rp 0).
 - **Akuntansi Subsidi (ADR-0003)**:
-  - `BuyerPaid = max(0, Subtotal + ShippingCost - AllocatedDiscount)`
+  - `BuyerPaid = max(0, Subtotal + ShippingCost - SubOrder.discountAmount)`
   - `NetPayout = Subtotal + ShippingCost - AdminFee` (pendapatan penjual **tidak pernah dipotong**).
-- **Pemulihan Voucher (`restoreVoucherOnCancelInTx`)**:
-  - Jika seluruh `SubOrder` dalam `ParentOrder` dibatalkan **sebelum pembayaran selesai (`!isPaid`)**: `UserVoucher.isUsed` dipulihkan menjadi `false`, `usedAt = null`, dan `Voucher.usedCount` dikurangi 1 (`GREATEST(usedCount - 1, 0)`).
-  - Jika dibatalkan/refund **setelah dibayar (`isPaid === true`)**: voucher dianggap telah terpakai/hangus, dan refund dihitung proporsional terhadap uang riil yang dibayarkan pembeli (`BuyerPaid`).
+- **Kebijakan Pemulihan Voucher (`restoreVoucherOnCancelInTx`)**:
+  1. **100% Batal Sebelum Bayar (`!isPaid`)**: Baik dibatalkan pembeli saat `PENDING` maupun otomatis batal akibat event **`payment.expired`** / **`payment.failed`** (`OrderEventHandler` → `cancelUnpaidParentOrderFromPaymentEvent`), `UserVoucher.isUsed` dipulihkan ke `false` dan `Voucher.usedCount` dikurangi 1 (`GREATEST(usedCount - 1, 0)`).
+  2. **100% Dibatalkan Penjual Sebelum Kirim (`SELLER` cancel saat `PAID`/`PROCESSING`/`PACKED`)**: Jika seluruh `SubOrder` pada `ParentOrder` dibatalkan murni oleh `SELLER` (tidak ada cancel oleh `BUYER`), pembeli tetap mendapat refund `BuyerPaid` **dan** voucher dipulihkan (`requireStillValid: true` — hanya bila voucher belum kedaluwarsa/diakhiri).
+  3. **Batal Parsial, Batal Pembeli Setelah Bayar, atau Retur Pasca-Terima**: Voucher **hangus** (subsidi pada item yang batal tidak dikembalikan menjadi uang tunai); pembeli menerima refund adil sebesar `harga_item - allocatedDiscount` / `BuyerPaid`.
 
 ---
 
 ## 6. Concurrency, Audit & Zero In-Memory Fallback
 
-1. **Anti-Over-Claiming (`SELECT ... FOR UPDATE`)**: Baik `claimVoucher()` maupun `claimVoucherByCode()` mengunci baris `vouchers` via `SELECT * FROM vouchers WHERE ... FOR UPDATE` di dalam `prisma.$transaction`, memverifikasi `claimedCount < quota`, menyisipkan `UserVoucher` (`@@unique([userId, voucherId])`), dan menaikkan `claimedCount + 1` secara atomik.
-2. **Anti-Double-Spending Saat Checkout**: `ParentOrderService.createParentOrder()` memanggil `prepareCheckoutVoucher()` **sebelum** `reserveStockAtomic()`, lalu mengeksekusi `markVoucherRedeemedInTx()` (`UPDATE user_vouchers SET isUsed = true, usedAt = NOW() WHERE id = $1 AND isUsed = false` + `Voucher.usedCount + 1`) di dalam `$transaction` yang sama.
+1. **First-Pay, First-Served & Anti-Over-Redeem**:
+   - **Saat Klaim (`claimVoucher` / `claimVoucherByCode`)**: Mengunci baris `vouchers` via `SELECT * FROM vouchers WHERE ... FOR UPDATE`, menolak jika `usedCount >= quota` (`VOUCHER_QUOTA_EXHAUSTED`) atau jika `claimQuota != null && claimedCount >= claimQuota` (`VOUCHER_CLAIM_QUOTA_EXHAUSTED`), menyisipkan `UserVoucher` (`@@unique([userId, voucherId])`), dan menaikkan `claimedCount + 1`.
+   - **Saat Checkout (`markVoucherRedeemedInTx`)**: Mengeksekusi conditional atomic SQL `UPDATE vouchers SET "usedCount" = "usedCount" + 1 WHERE id = $1 AND "deletedAt" IS NULL AND "endedAt" IS NULL AND "isActive" = true AND "usedCount" < "quota"` bersama `UPDATE user_vouchers SET isUsed = true WHERE id = $1 AND isUsed = false` di dalam `$transaction` yang sama. Jika kalah balapan kuota pakai, transaksi langsung rollback dengan `409 VOUCHER_QUOTA_EXHAUSTED`.
+2. **Anti-Race Edit (`updateVoucher`)**: Mengunci baris `vouchers` via `SELECT ... FOR UPDATE` sebelum mengevaluasi `evaluateVoucherUpdatePolicy()`, menutup celah antara pembacaan `claimedCount === 0` dan transaksi klaim paralel.
 3. **Audit Trail Penuh**: `createdByUserId`, `createdByName`, `updatedByUserId`, `updatedByName`, `endedByUserId`, `deletedByUserId` selalu diisi otomatis dari `ActorContext` JWT Admin.
 4. **0 In-Memory Fallback**: Seluruh `inMemoryVouchers` & `inMemoryUserVouchers` telah dihapus total agar tidak pernah muncul voucher fiktif saat gangguan DB.
 
@@ -136,7 +148,7 @@ Status turunan (`lifecycleStatus`) dihitung deterministik oleh `computeVoucherDe
 
 ## 7. Referensi Silang
 
-- Kontrak API & 16 ErrorCodes: [API Reference — Vouchers & Promos](../30-api-reference/vouchers-and-promos.md)
+- Kontrak API & 19 ErrorCodes: [API Reference — Vouchers & Promos](../30-api-reference/vouchers-and-promos.md)
 - Skema Database & Seed: [ERD & Data Dictionary](../10-data-model/erd-and-data-dictionary.md)
 - Kontrol Keamanan & Audit Status: [Security Controls](../40-security/security-controls.md)
 - Integrasi B2C Storefront: [B2C Promo & Voucher UX](../60-frontend-integration/b2c-promo-and-voucher-ux.md)

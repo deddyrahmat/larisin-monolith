@@ -4,7 +4,7 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/controller/shipping.controller.ts
   - src/modules/order/service/shipping.service.ts
@@ -179,14 +179,14 @@ Catatan: Endpoint `POST /api/v1/shipping/options` hanya me-loop **3 kurir hardco
      - **`Pos Reguler`** = `20000 - 2000` = **`Rp 18.000`** (ETD `3-4` hari)
      - **`TIKI ECO`** = `20000 - 3000` = **`Rp 17.000`** (ETD `4-5` hari) | **`TIKI REG`** = `Rp 20.000` (ETD `2-3` hari)
 
-#### D. Agregasi Multi-Toko, Ongkir Bebas Komisi & Voucher `ONGKIRFREE`
+#### D. Agregasi Multi-Toko, Ongkir Bebas Komisi & Roadmap Voucher Gratis Ongkir (Phase 2)
 
 Saat pembeli melakukan checkout multi-toko di `ParentOrderService`:
 
 1. **Agregasi per Toko**: `ParentOrder.totalShippingCost = Σ shopShippingCost` (setiap toko memiliki satu paket pengiriman dan satu ongkir sendiri).
 2. **100% Bebas Komisi Platform (2%)**: Biaya layanan platform (`adminFeeAmount = shopSubtotal × commissionRate / 100`) **hanya** dihitung dari subtotal produk. Ongkos kirim masuk utuh ke pencairan penjual:
    - `SubOrder.netPayout = shopSubtotal + shopShippingCost - shopAdminFee`
-3. **Cara Kerja Sebenarnya Voucher `ONGKIRFREE`**: Meskipun namanya `ONGKIRFREE`, voucher ini **bukan** pemotong khusus field `shippingCost`. Di `scripts/seed/seed-order.ts`, `ONGKIRFREE` adalah **voucher diskon nominal tetap Rp 20.000** (`minPurchase = Rp 150.000`) yang divalidasi dan dibatasi oleh `subtotal` produk (`discountAmount = Decimal.min(20000, subtotal)`). Voucher ini mengurangi `ParentOrder.totalAmount`, sedangkan `ParentOrder.totalShippingCost` dan `SubOrder.netPayout` **tidak berubah sama sekali** karena 100% diskon disubsidi oleh platform.
+3. **Voucher Gratis Ongkir (Phase 2 — Ditunda)**: Pada MVP fase 1, Larisin belum mengimplementasikan tipe voucher pemotong `shippingCost` khusus (menunggu perbaikan verifikasi ongkir *fail-open* di `ParentOrderService`). Voucher seed lama `ONGKIRFREE` telah diganti menjadi voucher potongan belanja transparan **`HEMAT20K`** (`FIXED_AMOUNT` Rp 20.000, `minPurchase` Rp 150.000) yang mengurangi `ParentOrder.totalAmount` dan dibatasi oleh `qualifyingSubtotal` produk, sementara `ParentOrder.totalShippingCost` dan `SubOrder.netPayout` tidak berubah (100% disubsidi platform).
 
 ### 3.3 Endpoint `POST /api/v1/shipping/options` (Multi-Toko)
 

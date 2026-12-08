@@ -4,7 +4,7 @@ module: order-module
 doc_type: guide
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/service/parent-order.service.ts
   - src/modules/order/controller/voucher.controller.ts
@@ -86,15 +86,22 @@ const netPayout = subtotal.plus(shippingCost).minus(adminFee);
 
 ---
 
-## Pitfall 4: Memotong Subsidi Voucher Platform dari `netPayoutAmount` Penjual
+## Pitfall 4: Memotong Subsidi Voucher Platform dari `netPayoutAmount` Penjual atau Membagi Diskon Kategori Secara Naif
 
-**Mengapa fatal?** Kebijakan bisnis Larisin adalah **100% Platform-Funded Voucher Subsidy**. Voucher platform (`GADGETON50K`, `ONGKIRFREE`, dll.) hanya mengurangi uang yang dibayar pembeli (`buyerPaidAmount`), **bukan** pendapatan bersih penjual (`netPayoutAmount`). Memotong voucher dari `netPayout` akan membuat penjual dibayar lebih rendah dari harga produknya.
+**Mengapa fatal?** Kebijakan bisnis Larisin adalah **100% Platform-Funded Voucher Subsidy**. Voucher platform (`GADGETON50K`, `HEMAT20K`, `AUDIO20PCT`, dll.) hanya mengurangi uang yang dibayar pembeli (`buyerPaidAmount`), **bukan** pendapatan bersih penjual (`netPayoutAmount`). Selain itu, **dilarang** membagi diskon voucher kategori secara naif memakai rasio `subOrder.subtotal / parentSubtotal` karena toko non-eligible akan ikut terpotong diskonnya! Selalu gunakan nilai persisten `SubOrder.discountAmount` (dari `allocateVoucherDiscountProrata` saat checkout) melalui `resolveSubOrderAllocatedDiscount()`.
 
 ```ts
-// SALAH (Bad): Mengurangi netPayout penjual dengan diskon voucher platform
+// SALAH (Bad): Mengurangi netPayout penjual atau membagi rata tanpa membaca SubOrder.discountAmount
 const wrongNetPayout = subtotal.plus(shippingCost).minus(adminFee).minus(allocatedDiscount);
+const wrongDiscount = (subOrder.subtotal / parentOrder.subtotal) * parentOrder.discountAmount;
 
-// BENAR (Good): Penjual menerima penuh subtotal + ongkir - komisi; voucher hanya mengurangi buyerPaid
+// BENAR (Good): Baca alokasi persisten (0 eksplisit utk toko non-eligible; fallback hanya bila null/legacy)
+const allocatedDiscount = resolveSubOrderAllocatedDiscount({
+  persistedSubOrderDiscount: subOrder.discountAmount,
+  subOrderSubtotal: subtotal.toNumber(),
+  parentSubtotal: Number(parentOrder.subtotal || 0),
+  parentDiscount: Number(parentOrder.discountAmount || 0),
+});
 const netPayoutAmount = subtotal.plus(shippingCost).minus(adminFee);
 const buyerPaidAmount = Decimal.max(
   0,

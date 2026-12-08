@@ -4,7 +4,7 @@ module: order-module
 doc_type: reference
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - docs-project/order-module/README.md
   - docs-project/order-module/MIGRATION-MAP.md
@@ -13,6 +13,27 @@ source_of_truth:
 # Changelog: Order Module & Multi-Vendor Commerce Engine
 
 Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `order-module` dicatat pada berkas ini mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
+
+---
+
+## [2026.2-Voucher-Hardening] - 2026-12-08
+
+### Added
+
+- **Skema Database & Domain Policies (`schema.prisma`, `voucher-allocation.policy.ts`)**:
+  - Menambahkan enum `VoucherMinPurchaseBasis` (`ELIGIBLE_ITEMS` | `CART_TOTAL`), `Voucher.minPurchaseBasis`, `Voucher.claimQuota` (nullable = Unlimited klaim gaya Shopee), `SubOrder.discountAmount` (persisten), serta `SubOrderItem.allocatedDiscount` & `SubOrderItem.categoryId`.
+  - Menambahkan pure domain policy `voucher-allocation.policy.ts` dengan algoritma *Largest Remainder Method* (Hamilton) agar alokasi diskon item-level & sub-order berjumlah tepat sama dengan `ParentOrder.discountAmount` (selisih Rp 0) dan `resolveSubOrderAllocatedDiscount()` membedakan eksplisit `0` vs legacy `null`.
+  - Menambahkan 3 `ErrorCode` baru (`VOUCHER_QUOTA_BELOW_USED`, `VOUCHER_CLAIM_QUOTA_BELOW_REDEEM`, `VOUCHER_CLAIM_QUOTA_EXHAUSTED`), sehingga total menjadi 19 canonical voucher error codes.
+  - Menambahkan listener `payment.expired` dan `payment.failed` pada `OrderEventHandler` → `ParentOrderService.cancelUnpaidParentOrderFromPaymentEvent()` (dikunci `SELECT ... FOR UPDATE`) untuk *auto-release* kuota voucher & stok produk pada pesanan unpaid.
+- **UI Parity & Komponen Reusable B2B/B2C**:
+  - Membuat komponen kanonik `BuyerVoucherCard` (B2C Storefront) dan mirror visual 1:1 `BuyerVoucherCardPreview` (B2B Admin) menggunakan SSOT `termsSummary`, Smart Urgency (`≥ 70%` / sisa `≤ 5`, tidak pernah menampilkan `0%`), serta footer keputusan beli `Berlaku 1x · Tidak dapat digabung`.
+
+### Changed
+
+- **First-Pay, First-Served Quota (Shopee Style)**: Memisahkan `quota` (Kuota Pakai / Redeem, pendorong `EXHAUSTED` & `maxSubsidyExposure`) dari `claimQuota` (opsional, default Unlimited). Penebusan di `markVoucherRedeemedInTx()` kini menjalankan conditional atomic SQL `WHERE "usedCount" < "quota"`.
+- **Dynamic Core-Field Locking + Anti-Race**: Penguncian field inti di `updateVoucher()` kini hanya berlaku jika `claimedCount > 0 || usedCount > 0` (atau `ENDED`/`EXPIRED`) dan dilindungi `SELECT ... FOR UPDATE`, sehingga admin bisa memperbaiki typo sebelum promo diklaim.
+- **Pemulihan Voucher 100% Pure-`SELLER` Cancel**: `vendorCancelSubOrder()` memulihkan voucher (`requireStillValid: true`) jika seluruh `SubOrder` dibatalkan murni oleh `SELLER` sebelum pengiriman; batal parsial atau batal pembeli setelah bayar menghanguskan voucher dan mengembalikan refund prorata `buyerPaidAmount`.
+- **Pembersihan Copywriting "Gratis Ongkir" & Seed**: Mengganti voucher seed `ONGKIRFREE` → `HEMAT20K`, menambahkan `AUDIO20PCT` (`CART_TOTAL`), dan membersihkan seluruh klaim *"Gratis Ongkir"* / stacking lintas email template, B2C Storefront, B2C Blog, dan dokumentasi (Voucher Gratis Ongkir dijadwalkan di Phase 2).
 
 ---
 

@@ -4,7 +4,7 @@ module: order-module
 doc_type: api-reference
 status: active
 owner: backend-order-team
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/controller/order.controller.ts
   - src/modules/order/dto/order.dto.ts
@@ -57,7 +57,7 @@ Alur keamanan server-side di `ParentOrderService.createParentOrder()`:
 3. **Validasi Status Toko**: Memanggil `VENDOR_CONTRACT.getShopDetails(shopId)` untuk tiap toko. Hanya status `ACTIVE` dan `ACTIVE_VERIFIED` yang diizinkan.
 4. **Verifikasi Ongkir**: Menghitung ulang ongkir via `InternalShippingService` (berat default per item = 300g jika `weight` kosong, minimal 1000g total). Jika selisih dengan `shippingCost` client > Rp 500, request ditolak dengan `400 Bad Request`.
 5. **Komisi Dinamis**: Membaca `PlatformSettings.commissionRate` (default `2.0%`), dihitung dari `subtotal` produk tiap toko (tidak termasuk ongkir).
-6. **Voucher Platform (100% Subsidi Platform)**: Jika `voucherId` dikirim, backend memverifikasi `UserVoucher` belum dipakai, mengecek kategori & `minPurchase`, lalu menandai `isUsed = true` secara atomik dengan `updateMany({ where: { id, isUsed: false } })` (anti double-spending).
+6. **Voucher Platform (100% Subsidi Platform, 1 Transaksi = 1 Voucher, First-Pay First-Served)**: Jika `voucherId` dikirim, backend memverifikasi `UserVoucher` belum dipakai, mengecek kuota pakai (`usedCount < quota`), kategori, dan `minPurchaseBasis`, memecah diskon secara prorata ke `SubOrderItem.allocatedDiscount` & `SubOrder.discountAmount` (*Largest Remainder Method*), lalu menebus secara atomik melalui `UPDATE vouchers SET "usedCount" = "usedCount" + 1 WHERE ... AND "usedCount" < "quota"` bersama `user_vouchers.isUsed = true` di dalam `$transaction`.
 7. **Event Publikasi**: Setelah commit, memancarkan `parent_order.created` dan `order.new_seller` (per `SubOrder`).
 
 > [!WARNING] Implementation Note
@@ -185,9 +185,11 @@ curl -X POST http://localhost:8010/api/v1/orders/parent \
             "subOrderId": "so_01j9sub01",
             "productId": "prod_laptop_01",
             "productName": "Laptop Pro 14",
+            "categoryId": "cat_electronics",
             "price": 12000000,
             "quantity": 1,
-            "subtotal": 12000000
+            "subtotal": 12000000,
+            "allocatedDiscount": 50000
           }
         ]
       }

@@ -4,7 +4,7 @@ module: order-module
 doc_type: api-reference
 status: active
 owner: backend-order-team
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/order.module.ts
   - src/modules/order/contract/order.contract.ts
@@ -24,7 +24,7 @@ Dalam arsitektur Modular Monolith Larisin, komunikasi antar-modul **tidak** meng
 1. **Sinkron (In-Process DI Contract)**: Token kontrak NestJS (`ORDER_CONTRACT`, `PLATFORM_SETTINGS_CONTRACT`, dll.).
 2. **Asinkron / Event-Driven (In-Process)**: `EventEmitter2` (`@nestjs/event-emitter`).
 
-Dokumen ini mendokumentasikan seluruh kontrak yang diekspor, kontrak yang dikonsumsi, 13 event yang dipancarkan, 2 event yang didengarkan, serta status scheduler di `OrderModule`.
+Dokumen ini mendokumentasikan seluruh kontrak yang diekspor, kontrak yang dikonsumsi, 13 event yang dipancarkan, 4 event yang didengarkan, serta status scheduler di `OrderModule`.
 
 ---
 
@@ -103,22 +103,27 @@ Berikut seluruh **13 nama event unik** yang dipancarkan oleh `OrderModule` (terv
 
 ---
 
-## 4. Katalog 2 Event yang Didengarkan (`OrderEventHandler`)
+## 4. Katalog 4 Event yang Didengarkan (`OrderEventHandler`)
 
 Sumber: `src/modules/order/service/order-event.handler.ts`.
 
 | No | Nama Event | Pengirim | Perilaku Handler |
 | --- | --- | --- | --- |
 | 1 | `payment.success` | `PaymentService` (webhook/konfirmasi bayar) dan re-emit dari `ParentOrderService` | Jika `!orderId && parentOrderId`, event langsung diabaikan (mencegah infinite loop dari re-emit internal). Jika `orderId` ditemukan di `parent_orders`, memanggil `parentOrderService.markParentOrderAsPaid(orderId)`; jika tidak, jatuh ke legacy `orderService.handlePaymentSuccess(payload)`. |
-| 2 | `stock.check-active-orders` | `VendorModule` (`ProductStockService.checkActiveOrders` via `emitAsync`) | Menerima `{ productId, vendorId }` dan mengembalikan `Promise<boolean>` (`true` jika ada `subOrderItem` pada `shopId = vendorId` dengan `status in ['PENDING', 'PROCESSING']`, `false` jika aman). **Perhatian implementasi (`order-event.handler.ts:74-82`)**: (a) error DB ditelan di blok `catch` dan mengembalikan **`false` (fail-open)**; (b) hanya memeriksa `PENDING`/`PROCESSING` sehingga pesanan berstatus **`PAID` dan `PACKED` terlewat**. |
+| 2 | `payment.expired` | `PaymentService` (Midtrans webhook `expire` / timeout pembayaran) | Memanggil `parentOrderService.cancelUnpaidParentOrderFromPaymentEvent(orderId, 'EXPIRED')` dengan `SELECT ... FOR UPDATE`: mengubah `ParentOrder` & `SubOrder` yang masih `PENDING` menjadi `CANCELLED` (`paymentStatus = 'EXPIRED'`, `cancelledBy = 'SYSTEM'`), memulihkan kuota pakai & `UserVoucher` via `restoreVoucherOnCancelInTx()`, serta memancarkan `suborder.cancelled` untuk melepaskan reservasi stok produk. |
+| 3 | `payment.failed` | `PaymentService` (Midtrans webhook `cancel`/`deny`/`failure`) | Sama seperti `payment.expired`, memanggil `cancelUnpaidParentOrderFromPaymentEvent(orderId, 'FAILED')` untuk membatalkan pesanan unpaid, memulihkan kuota voucher, dan melepaskan stok produk secara idempoten. |
+| 4 | `stock.check-active-orders` | `VendorModule` (`ProductStockService.checkActiveOrders` via `emitAsync`) | Menerima `{ productId, vendorId }` dan mengembalikan `Promise<boolean>` (`true` jika ada `subOrderItem` pada `shopId = vendorId` dengan `status in ['PENDING', 'PROCESSING']`, `false` jika aman). **Perhatian implementasi (`order-event.handler.ts:74-82`)**: (a) error DB ditelan di blok `catch` dan mengembalikan **`false` (fail-open)**; (b) hanya memeriksa `PENDING`/`PROCESSING` sehingga pesanan berstatus **`PAID` dan `PACKED` terlewat**. |
 
 ```mermaid
 flowchart LR
     Pay["PaymentService"] -- "emit('payment.success', { orderId })" --> OEH["OrderEventHandler"]
+    Pay -- "emit('payment.expired' / 'payment.failed')" --> OEH
     OEH -- "markParentOrderAsPaid()" --> POS["ParentOrderService"]
+    OEH -- "cancelUnpaidParentOrderFromPaymentEvent()" --> POS
     POS -- "emit('payment.success', { parentOrderId })" --> OEH
     POS -- "emit('order.paid')" --> VEH["VendorEventHandler"]
     POS -- "emit('payment.success')" --> NL["NotificationListener & PaymentGateway"]
+    POS -- "emit('suborder.cancelled') + restoreVoucherOnCancelInTx" --> Prod["ProductEventListener & VoucherService"]
 
     PSS["Vendor ProductStockService"] -- "emitAsync('stock.check-active-orders')" --> OEH
     OEH -- "returns boolean" --> PSS
@@ -135,5 +140,5 @@ flowchart LR
 > [!WARNING] Implementation Note
 > Karena tidak ada `@Cron` scheduler terdedikasi:
 > 1. **SLA Sengketa 3x24 jam tidak otomatis dieksekusi** jika tidak ada vendor mana pun yang membuka halaman daftar pesanan (`GET /shops/:shopId/orders`).
-> 2. **Belum ada auto-complete pesanan `DELIVERED`** (misal 2x24 jam setelah tiba) maupun **auto-cancel pesanan `PENDING` unpaid** (misal setelah VA/payment expired) atau **auto-approve pembatalan `PACKED` 24 jam** di dalam `OrderModule`.
+> 2. **Belum ada auto-complete pesanan `DELIVERED`** (misal 2x24 jam setelah tiba) maupun **auto-approve pembatalan `PACKED` 24 jam** di dalam `OrderModule`. *(Catatan: auto-cancel pesanan `PENDING` unpaid saat pembayaran gagal/kedaluwarsa kini sudah aktif secara event-driven melalui listener `payment.expired` & `payment.failed` di `OrderEventHandler`.)*
 > 3. Saat menambahkan `@Cron` di masa depan, pastikan memakai distributed lock (Redis `SET NX PX`) agar aman untuk deployment multi-replica.

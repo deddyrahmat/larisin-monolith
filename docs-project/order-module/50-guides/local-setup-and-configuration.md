@@ -4,7 +4,7 @@ module: order-module
 doc_type: guide
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-08
 source_of_truth:
   - .env.example
   - package.json
@@ -121,18 +121,21 @@ Perhatikan perbedaan halus antara nilai default skema Prisma (`schema.prisma` / 
 | `staffInviteExpiryHours` | `72` | `48` | Masa berlaku tautan undangan staf (jam) |
 | `shopAuditRetentionDays` | `180` | `180` | Retensi log audit toko (hari) |
 
-### 4.2 Empat Voucher Resmi Platform (`vouchers`)
+### 4.2 Tujuh Voucher Resmi Platform (`vouchers`)
 
-`seed-order.ts` meng-*upsert* 4 voucher aktif dan otomatis mengklaimkannya (`user_vouchers`, `isUsed = false`) untuk dua akun demo pembeli:
+`seed-order.ts` meng-*upsert* 7 voucher aktif (6 `PUBLIC` + 1 `PRIVATE`, semuanya dengan `claimQuota: null` / klaim tak terbatas gaya Shopee) dan otomatis mengklaimkannya (`user_vouchers`, `isUsed = false`) untuk dua akun demo pembeli:
 
-| Kode Voucher | Nominal Diskon | Minimum Pembelian | Kuota | Masa Berlaku |
-| --- | --- | --- | --- | --- |
-| `GADGETON50K` | Rp 50.000 | Rp 1.000.000 | `1000` | +180 hari |
-| `PROMO100K` | Rp 100.000 | Rp 2.000.000 | `500` | +180 hari |
-| `ONGKIRFREE` | Rp 20.000 | Rp 150.000 | `2000` | +365 hari |
-| `SUPERDEAL2026` | Rp 150.000 | Rp 3.000.000 | `300` | +180 hari |
+| Kode Voucher | Skema Diskon | Min. Belanja & Basis | Cakupan & Visibilitas | Kuota Pakai | Masa Berlaku |
+| --- | --- | --- | --- | --- | --- |
+| `GADGETON50K` | Rp 50.000 (`FIXED_AMOUNT`) | Rp 1.000.000 (`ELIGIBLE_ITEMS`) | Kategori `cat_electronics` · `PUBLIC` | `1000` | +180 hari |
+| `PROMO100K` | Rp 100.000 (`FIXED_AMOUNT`) | Rp 2.000.000 (`ELIGIBLE_ITEMS`) | Kategori `cat_electronics` · `PUBLIC` | `500` | +180 hari |
+| `HEMAT20K` | Rp 20.000 (`FIXED_AMOUNT`) | Rp 150.000 (`ELIGIBLE_ITEMS`) | Semua Produk · `PUBLIC` *(menggantikan `ONGKIRFREE`)* | `2000` | +365 hari |
+| `SUPERDEAL2026` | Rp 150.000 (`FIXED_AMOUNT`) | Rp 3.000.000 (`ELIGIBLE_ITEMS`) | Semua Produk · `PUBLIC` | `300` | +180 hari |
+| `FLASH15PCT` | 15% s/d Rp 75.000 (`PERCENTAGE`) | Rp 250.000 (`ELIGIBLE_ITEMS`) | Semua Produk · `PUBLIC` | `500` | +180 hari |
+| `AUDIO20PCT` | 20% s/d Rp 100.000 (`PERCENTAGE`) | Rp 300.000 (`CART_TOTAL`) | Kategori `cat_sub_audio` · `PUBLIC` | `300` | +180 hari |
+| `VIPEXTRA50K` | Rp 50.000 (`FIXED_AMOUNT`) | Rp 500.000 (`ELIGIBLE_ITEMS`) | Semua Produk · `PRIVATE` (kode rahasia) | `100` | +180 hari |
 
-Akun demo pembeli yang telah memiliki keempat voucher tersebut di dompet vouchernya (password semua akun dev: `Password123!`):
+Akun demo pembeli yang telah memiliki voucher resmi tersebut di dompet vouchernya (password semua akun dev: `Password123!`):
 
 - `usr_buyer_001` — `budi.santoso@gmail.com` (Budi Santoso)
 - `usr_buyer_002` — `siti.rahma@yahoo.com` (Siti Rahmawati)

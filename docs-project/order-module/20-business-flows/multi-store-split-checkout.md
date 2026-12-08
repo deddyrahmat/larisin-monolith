@@ -4,7 +4,7 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-08
 source_of_truth:
   - src/modules/order/controller/order.controller.ts
   - src/modules/order/service/parent-order.service.ts
@@ -134,26 +134,28 @@ Untuk setiap entri pada `createParentOrderDto.selectedShipping` (`parent-order.s
     1. Blok `if (matchedCost !== null && Math.abs(matchedCost - selection.shippingCost) > 500)` **tidak pernah bisa tercapai (*dead code*)**.
     2. Jika klien memanipulasi `selection.shippingCost` ke nominal selain tarif server (misalnya `0` atau `1000`), `matchedCost` tetap `null` dan eksekusi jatuh ke cabang `else` (`shippingByShop.set(selection.shopId, selection.shippingCost)`) — nominal klien **diterima begitu saja (*fail-open*)**!
 
-### 3.3 Komisi Platform Dinamis, Voucher `ONGKIRFREE` & Formula Total Pembayaran
+### 3.3 Komisi Platform Dinamis, Alokasi Voucher Prorata & Formula Total Pembayaran
 
 1. **Tarif Komisi Dinamis**:
    - Mengambil `commissionRate` dari `PlatformSettings` (`id = 'global'`); jika belum ada atau query gagal, fallback ke **`2%`** (`new Decimal(2)`).
    - **Aturan Dasar Komisi**: `adminFee = shopSubtotal × (adminFeePercent / 100)`. Biaya admin **hanya** dikenakan pada subtotal produk dan **tidak pernah** dikenakan pada biaya pengiriman (`shippingCost`).
-2. **Subsidi Voucher 100% Ditanggung Platform (Termasuk `ONGKIRFREE`)**:
-   - Jika `voucherId` valid, `discountAmount = Decimal.min(voucher.discountAmount, qualifyingSubtotal)`.
-   - Khusus voucher `ONGKIRFREE` (nominal tetap Rp 20.000, `minPurchase` Rp 150.000): sistem **tidak** memotong `totalShippingCost` secara langsung, melainkan memperlakukannya sebagai voucher potongan tetap yang dibatasi oleh `subtotal` produk (`Decimal.min(20000, subtotal)`).
+2. **Subsidi Voucher 100% Ditanggung Platform & Alokasi Prorata Item-Level**:
+   - Aturan **1 Transaksi = 1 Voucher** (hanya 1 `voucherId` per `ParentOrder`).
+   - Jika `voucherId` valid, `VoucherService.prepareCheckoutVoucher()` mengevaluasi kelayakan (termasuk `minPurchaseBasis`: `ELIGIBLE_ITEMS` vs `CART_TOTAL`, dengan diskon selalu di-cap terhadap `qualifyingSubtotal`) dan menjalankan `allocateVoucherDiscountProrata()` (*Largest Remainder Method*) untuk menghasilkan alokasi presisi per item (`SubOrderItem.allocatedDiscount`) dan per toko (`SubOrder.discountAmount`) dengan selisih Rp 0.
+   - *(Catatan: Voucher Gratis Ongkir khusus dijadwalkan di Phase 2 setelah perbaikan verifikasi ongkir fail-open; voucher seed `ONGKIRFREE` telah diganti menjadi voucher potongan belanja `HEMAT20K`.)*
    - Tagihan `ParentOrder`: `totalAmount = Decimal.max(0, subtotal + totalShippingCost - discountAmount)`.
-   - Tagihan `SubOrder`: `totalAmount = shopSubtotal + shippingCost` (tetap penuh, tidak dipotong diskon voucher), dan `NetPayout = shopSubtotal + shippingCost - adminFee`.
+   - Tagihan `SubOrder`: `totalAmount = shopSubtotal + shippingCost` (tetap penuh, tidak dipotong diskon voucher), `SubOrder.discountAmount` menyimpan porsi subsidi toko tersebut (`0` untuk toko non-eligible), dan `NetPayout = shopSubtotal + shippingCost - adminFee`.
 
 ### 3.4 Persistensi Atomik (`prisma.$transaction`) & Pemancaran Event
 
 Di dalam satu `this.prisma.$transaction`:
 
-1. **Penebusan Voucher Kondisional (Anti-Double-Spending)**:
-   - Jika menggunakan voucher DB (`userVoucherToMark`), jalankan `tx.userVoucher.updateMany({ where: { id: userVoucherToMark, isUsed: false }, data: { isUsed: true } })`.
-   - Jika `updatedVoucher.count === 0`, transaksi langsung di-abort dengan `BadRequestException`.
+1. **Penebusan Voucher Kondisional (First-Pay, First-Served & Anti-Double-Spending)**:
+   - `VoucherService.markVoucherRedeemedInTx()` mengeksekusi dua update atomik dalam transaksi yang sama:
+     1. `UPDATE vouchers SET "usedCount" = "usedCount" + 1 WHERE id = $1 AND "deletedAt" IS NULL AND "endedAt" IS NULL AND "isActive" = true AND "usedCount" < "quota"` (jika `0` baris terpengaruh → rollback dengan `409 VOUCHER_QUOTA_EXHAUSTED`).
+     2. `UPDATE user_vouchers SET "isUsed" = true, "usedAt" = NOW() WHERE id = $1 AND "isUsed" = false` (jika `0` baris → rollback dengan `409 VOUCHER_ALREADY_USED`).
 2. **Pembuatan `ParentOrder`**: Status awal `PENDING`, `paymentStatus: UNPAID`, lengkap dengan snapshot alamat penerima (perhatikan: `shippingAddressCityCode` dibaca dari DTO untuk hitung ongkir, namun tidak ikut ditulis ke kolom `ParentOrder.shippingAddressCityCode` di blok `create`).
-3. **Pembuatan `N` `SubOrder` + `SubOrderItem`**: Status awal `PENDING`, `paymentStatus: UNPAID`, beserta *nested create* snapshot nama produk, gambar, harga terverifikasi, kuantitas, dan subtotal item.
+3. **Pembuatan `N` `SubOrder` + `SubOrderItem`**: Status awal `PENDING`, `paymentStatus: UNPAID`, termasuk `SubOrder.discountAmount` persisten serta *nested create* snapshot nama produk, gambar, `categoryId`, harga terverifikasi, kuantitas, subtotal item, dan `allocatedDiscount`.
 
 Setelah transaksi berhasil di-*commit*:
 
@@ -191,9 +193,8 @@ Setelah klien menerima `201 Created` beserta `data.id` (`parentOrderId`), klien 
 
 ## 5. Concurrency & Race Conditions
 
-1. **Double-Spending Voucher via Checkout Paralel**:
-   - **Terlindungi (untuk voucher PostgreSQL)**: Penggunaan `tx.userVoucher.updateMany({ where: { id: userVoucherToMark, isUsed: false }, data: { isUsed: true } })` di dalam `$transaction` memanfaatkan *row-level lock* PostgreSQL. Jika dua request checkout dengan voucher sama masuk bersamaan, hanya satu yang memperoleh `count === 1`; request kedua mendapat `count === 0` dan langsung di-*rollback*.
-   - **Celah In-Memory Fallback**: Untuk voucher yang hanya ada di array `inMemoryUserVouchers`, `inMemClaim.isUsed = true` diset sebelum `$transaction` tanpa rollback jika transaksi DB gagal.
+1. **Double-Spending & Race Kuota Pakai Voucher via Checkout Paralel**:
+   - **Terlindungi (PostgreSQL Atomik)**: `VoucherService.markVoucherRedeemedInTx()` memanfaatkan atomic conditional SQL `WHERE "usedCount" < "quota"` pada `vouchers` dan `WHERE id = $1 AND "isUsed" = false` pada `user_vouchers` dalam `$transaction` yang sama. Jika beberapa pembeli berlomba memperebutkan kuota pakai terakhir, hanya transaksi yang lolos guard SQL yang berhasil; sisanya rollback otomatis dengan `409 VOUCHER_QUOTA_EXHAUSTED` (0 in-memory fallback).
 2. **Duplicate Order Submission (Double-Click Checkout)**:
    - Karena belum ada `Idempotency-Key`, dua klik tombol *"Buat Pesanan"* yang lolos *debounce* frontend (tanpa voucher) akan menghasilkan dua `ParentOrder` terpisah.
    - `ApiRateLimitGuard` membatasi endpoint `/orders` pada profil `transactional_write` (`30 req/menit`).
