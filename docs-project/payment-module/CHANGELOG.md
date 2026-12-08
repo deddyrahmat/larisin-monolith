@@ -16,6 +16,21 @@ Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `payment-mod
 
 ---
 
+## [2026.2-Rounding-Hardening] - 2026-12-08
+
+### Added
+
+- Kolom rekonsiliasi `Payment.gatewayGrossAmount` (`Decimal(15,0)?`) dan `Payment.roundingAdjustment` (`Int @default(0)`), serta relasi FK resmi `Refund.paymentId → Payment.id` (`onDelete: Restrict`).
+- Kontrak internal `IPaymentContract.getPaymentsReconciliationByOrderIds()` (`OrderPaymentReconciliationSummary`) dan helper `serializePayment()` / `serializeRefund()`.
+- Unit test `src/modules/payment/utils/midtrans-metadata.util.spec.ts`.
+
+### Changed
+
+- **Zero-Decimal IDR Migration**: Memigrasikan `Payment.amount` dan `Refund.amount` dari `Float` menjadi `Decimal(15, 0)`, serta menegakkan `@IsInt()` pada `CreatePaymentDto`, `CreateRefundDto`, dan `CreateAdminRefundDto`.
+- **Exact Gateway Parity & Audited Variance**: `isGatewayAmountMatched()` mewajibkan kesamaan eksak integer IDR; `PaymentAdminService` & `PaymentReconciliationService` menyediakan `SETTLE_WITH_ROUNDING_ADJUSTMENT` khusus selisih teraudit `1 <= |diff| <= 2`.
+
+---
+
 ## [2026.1-LTS] - 2026-11-24
 
 ### Added

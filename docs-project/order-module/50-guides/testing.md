@@ -94,7 +94,8 @@ interface SubOrderFinancialInput {
 function calculateSubOrderFinancials(input: SubOrderFinancialInput) {
   const adminFeeAmount = input.subtotal
     .times(input.adminFeePercent)
-    .dividedBy(100);
+    .dividedBy(100)
+    .ceil();
 
   // Pendapatan bersih penjual: subtotal + ongkir - komisi (subsidi voucher 100% ditanggung platform)
   const netPayoutAmount = input.subtotal
@@ -169,6 +170,14 @@ describe('Order Financial Math — Proportional Voucher Subsidy & 2% Commission'
   });
 });
 ```
+
+### Suite Unit Test Zero-Decimal IDR & Domain Policy Aktual (`npx tsx --test`)
+- `src/core/domain/idr-money.policy.spec.ts` (termasuk property test 10.000 transaksi acak)
+- `src/core/services/report-exporter.service.spec.ts` (XLSX true integer & CSV strict integer)
+- `src/modules/order/domain/order-pricing.policy.spec.ts`
+- `src/modules/order/domain/voucher-allocation.policy.spec.ts`
+- `src/modules/order/domain/voucher-eligibility.policy.spec.ts`
+- `src/modules/payment/utils/midtrans-metadata.util.spec.ts`
 
 ### Template 2: Validasi Transisi Status `SubOrder` & Pembatalan Berbasis Fase
 

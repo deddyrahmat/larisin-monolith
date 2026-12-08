@@ -169,7 +169,7 @@ Tab 2 — Buku besar transaksi (`sub_orders` berstatus `paymentStatus = 'PAID'`)
 - **Permission**: `report:read_all` ATAU `wallet:read_all` ATAU `report:read`.
 - **Query (`LedgerReportQueryDto`)**: `page` (`1`), `limit` (`10`, maks `100`), `search`, `startDate`, `endDate`, `status` (CSV), `vendorId` (juga menerima `shopId` di runtime), `type`, `sortBy` (`createdAt` default | `date` | `totalAmount` | `grossAmount` | `commission` | `netPayout` | `status`), `sortOrder` (`desc` | `asc`).
 - **Response `data[]`**: Setiap entri memuat `id` (`LDG-XXXXXX`), `orderId`, `parentOrderId`, `shopId`, `shopName`, `status`, `settlementStatus` (`SETTLED` | `IN_ESCROW` | `CANCELLED`), `subtotal`, `shippingCost`, `grossAmount`, `commission`, `netPayout`, `date`, dan breakdown `items[]` dengan komisi proporsional.
-- **Response `summary`**: `totalGross`, `totalCommission`, `totalPayout`, `totalOrders`, `completedGross`, `completedCommission`, `completedPayout`, `escrowGross`, `escrowCommission`, `escrowPayout`, `walletSummary` (jika difilter 1 toko), dan `dailySales[]`.
+- **Response `summary`**: `totalGross`, `totalCommission`, `totalPayout`, `totalSubsidy`, `totalBuyerPaid`, `totalRoundingAdjustment`, `totalOrders`, `completedGross`, `completedCommission`, `completedPayout`, `escrowGross`, `escrowCommission`, `escrowPayout`, `walletSummary` (jika difilter 1 toko), dan `dailySales[]`. Setiap row `data[]` juga menyertakan `discountAmount`, `platformSubsidy`, `buyerPaidAmount`, `gatewayGrossAmount`, `roundingAdjustment`, serta `items[].allocatedDiscount`.
 
 ### 3.4 `POST /api/v1/admin/reports/ledger/export`
 
@@ -229,8 +229,8 @@ Mengambil konfigurasi global dari Redis cache atau database (lazy seed otomatis 
 
 Memperbarui konfigurasi global via Prisma `upsert` lalu langsung menghapus cache Redis `platform:settings:global`.
 
-> [!WARNING] Implementation Note
-> Handler `updateSettings(@Body() data: any)` (`src/modules/order/controller/settings.controller.ts:20`) menerima `data: any` **tanpa kelas DTO `class-validator`**. Nilai `commissionRate` negatif, > 100%, `NaN`, atau `minWithdrawal` tidak valid tidak ditolak di lapisan validasi HTTP sebelum masuk ke Prisma `upsert`. Pastikan validasi sisi UI ketat dan jadwalkan pembuatan `UpdatePlatformSettingsDto` dengan `@Min`/`@Max`.
+> [!NOTE] Validasi Service-Layer `SettingsService.updateSettings`
+> `SettingsService.updateSettings()` memvalidasi `commissionRate` secara ketat (`0 <= rate <= 100`, dibulatkan `Decimal(5, 2)` `HALF_UP`) serta `minWithdrawal` sebagai integer Rupiah (`toIdrNumber(..., 'EXACT')`) dan melempar `400 BAD_REQUEST` apabila nilai tidak valid.
 
 ```bash
 curl -X PUT http://localhost:8010/api/v1/admin/settings \

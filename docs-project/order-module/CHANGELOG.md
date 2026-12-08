@@ -16,6 +16,22 @@ Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `order-modul
 
 ---
 
+## [2026.3-Rounding-Hardening] - 2026-12-08
+
+### Added
+
+- **Zero-Decimal IDR & Pure Domain Pricing (`idr-money.policy.ts`, `order-pricing.policy.ts`, `ADR-0008`)**:
+  - Menambahkan kebijakan pembulatan baku (`adminFee: CEIL`, `productDiscount: HALF_UP`, `voucherPercent: FLOOR`, `refund: locked/FLOOR`), Hamilton Largest Remainder (`subtotal tertinggi → indeks terakhir`), serta 5 hukum invarian akuntansi (`assertOrderAccountingInvariants()`).
+  - Menambahkan `scripts/migrations/2026-zero-decimal-idr-audit.ts` dan unit test `idr-money.policy.spec.ts` (10.000 fuzz test), `order-pricing.policy.spec.ts`, serta `report-exporter.service.spec.ts`.
+- **Ekspor & Rekonsiliasi Ledger**: Menambahkan kolom `platformSubsidy`, `buyerPaidAmount`, `gatewayGrossAmount`, dan `rounding_adjustment` (atribusi non-double-count ke `SubOrder` terakhir per `ParentOrder`) serta validasi strict integer pada `ReportExporterService` (XLSX/CSV).
+
+### Changed
+
+- **Migrasi Skema `Decimal(15, 0)`**: Memigrasikan seluruh kolom moneter aktif pada `CartItem`, `ParentOrder`, `SubOrder`, `SubOrderItem`, `SubOrderDispute`, `Voucher`, `PlatformSettings.minWithdrawal` ke `Decimal(15, 0)`, dan `PlatformSettings.commissionRate` ke `Decimal(5, 2)`.
+- **DTO & Paritas Harga**: Menegakkan `@IsInt()` pada DTO checkout, cart, voucher, dan dispute; menyelaraskan `validateVoucherForCart()` memakai `computeDiscountedUnitPrice()`; serta menyamakan 9 status escrow pada `getVendorDashboardStats()`.
+
+---
+
 ## [2026.2-Voucher-Hardening] - 2026-12-08
 
 ### Added

@@ -16,7 +16,7 @@ source_of_truth:
 
 Dokumen ini merupakan spesifikasi *code-verified* untuk seluruh **12 tabel relasional** (9 tabel multi-vendor aktif + 3 tabel single-vendor legacy) dan **12 enum** pada database PostgreSQL khusus Order Module (`larisin_orders`, environment variable `ORDER_DATABASE_URL`, skema PostgreSQL `public`, output Prisma Client `@prisma/client-order`).
 
-> **Catatan Tipe Data Prisma 7 → PostgreSQL**: Seluruh tabel multi-vendor aktif (`CartItem`, `parent_orders`, `sub_orders`, `sub_order_items`, `sub_order_disputes`, `vouchers`, `platform_settings.minWithdrawal`) menggunakan **`DECIMAL(12, 2)`** (dan **`DECIMAL(5, 2)`** untuk `adminFeePercent`). Sebaliknya, tabel legacy (`Order`, `OrderItem`) dan `PlatformSettings.commissionRate` masih menggunakan **`Float`** (`DOUBLE PRECISION`).
+> **Catatan Tipe Data Prisma 7 → PostgreSQL**: Seluruh tabel multi-vendor aktif (`CartItem`, `parent_orders`, `sub_orders`, `sub_order_items`, `sub_order_disputes`, `vouchers`, `platform_settings.minWithdrawal`) menggunakan **`DECIMAL(15, 0)`** (Zero-Decimal IDR — [ADR-0008](../90-decisions/ADR-0008-zero-decimal-idr-rounding-and-remainder-allocation.md)), sedangkan **`DECIMAL(5, 2)`** dipakai untuk `adminFeePercent` dan `platform_settings.commissionRate`. Sebaliknya, tabel legacy (`Order`, `OrderItem`) masih menggunakan **`Float`** (`DOUBLE PRECISION`).
 
 ---
 
@@ -46,7 +46,7 @@ erDiagram
         TEXT productId "ref ke DB product-catalog"
         TEXT shopId "ref ke DB vendor"
         INT quantity "default: 1"
-        DECIMAL price "Decimal(12,2)"
+        DECIMAL price "Decimal(15,0)"
     }
 
     parent_orders {
@@ -55,12 +55,12 @@ erDiagram
         TEXT customerName "PII-Umum"
         TEXT customerEmail "PII-Umum"
         TEXT shippingAddressStreet "nullable PII-Umum"
-        DECIMAL subtotal "Decimal(12,2)"
-        DECIMAL totalShippingCost "Decimal(12,2)"
-        DECIMAL totalAdminFee "Decimal(12,2)"
-        DECIMAL discountAmount "Decimal(12,2)"
+        DECIMAL subtotal "Decimal(15,0)"
+        DECIMAL totalShippingCost "Decimal(15,0)"
+        DECIMAL totalAdminFee "Decimal(15,0)"
+        DECIMAL discountAmount "Decimal(15,0)"
         TEXT voucherId "nullable (tanpa FK)"
-        DECIMAL totalAmount "Decimal(12,2)"
+        DECIMAL totalAmount "Decimal(15,0)"
         ParentOrderStatus status "default: PENDING"
         PaymentStatus paymentStatus "default: UNPAID"
     }
@@ -70,12 +70,12 @@ erDiagram
         TEXT parentOrderId FK
         TEXT shopId "indexed"
         TEXT userId "indexed"
-        DECIMAL subtotal "Decimal(12,2)"
-        DECIMAL shippingCost "Decimal(12,2)"
+        DECIMAL subtotal "Decimal(15,0)"
+        DECIMAL shippingCost "Decimal(15,0)"
         DECIMAL adminFeePercent "Decimal(5,2) default: 2"
-        DECIMAL adminFeeAmount "Decimal(12,2)"
-        DECIMAL discountAmount "nullable Decimal(12,2) prorata shop discount"
-        DECIMAL totalAmount "Decimal(12,2)"
+        DECIMAL adminFeeAmount "Decimal(15,0)"
+        DECIMAL discountAmount "nullable Decimal(15,0) prorata shop discount"
+        DECIMAL totalAmount "Decimal(15,0)"
         TEXT courierName "nullable"
         TEXT trackingNumber "nullable"
         SubOrderStatus status "default: PENDING"
@@ -92,10 +92,10 @@ erDiagram
         TEXT productName "snapshot"
         TEXT productImage "nullable snapshot"
         TEXT categoryId "nullable snapshot (prorata audit)"
-        DECIMAL price "Decimal(12,2)"
+        DECIMAL price "Decimal(15,0)"
         INT quantity
-        DECIMAL subtotal "Decimal(12,2)"
-        DECIMAL allocatedDiscount "nullable Decimal(12,2) prorata item discount"
+        DECIMAL subtotal "Decimal(15,0)"
+        DECIMAL allocatedDiscount "nullable Decimal(15,0) prorata item discount"
     }
 
     sub_order_disputes {
@@ -105,7 +105,7 @@ erDiagram
         TEXT shopId "indexed"
         DisputeSolutionType solutionType "REFUND_ONLY | RETURN_AND_REFUND"
         TEXT reasonCode
-        DECIMAL refundAmount "Decimal(12,2)"
+        DECIMAL refundAmount "Decimal(15,0)"
         TEXT_ARRAY evidenceImageUrls "PII-Umum"
         TEXT evidenceVideoUrl "nullable PII-Umum"
         DisputeStatus status "default: PENDING_SELLER_REVIEW"
@@ -118,10 +118,10 @@ erDiagram
         TEXT code UK
         TEXT description "default: '' (catatan opsional)"
         VoucherDiscountType discountType "FIXED_AMOUNT | PERCENTAGE"
-        DECIMAL discountAmount "Decimal(12,2) default: 0"
+        DECIMAL discountAmount "Decimal(15,0) default: 0"
         INT discountPercent "nullable (1-90)"
-        DECIMAL maxDiscountAmount "nullable Decimal(12,2)"
-        DECIMAL minPurchase "Decimal(12,2) default: 0"
+        DECIMAL maxDiscountAmount "nullable Decimal(15,0)"
+        DECIMAL minPurchase "Decimal(15,0) default: 0"
         VoucherMinPurchaseBasis minPurchaseBasis "ELIGIBLE_ITEMS | CART_TOTAL"
         INT quota "default: 100 (Kuota Pakai/Redeem)"
         INT claimQuota "nullable (null = Unlimited klaim)"
@@ -150,8 +150,8 @@ erDiagram
         TEXT id PK "default: global"
         TEXT platformName
         TEXT contactEmail
-        FLOAT commissionRate "default: 2.0"
-        DECIMAL minWithdrawal "Decimal(12,2) default: 100000"
+        DECIMAL commissionRate "Decimal(5,2) default: 2.00"
+        DECIMAL minWithdrawal "Decimal(15,0) default: 100000"
         BOOLEAN maintenanceMode "default: false"
         INT maxStaffPerShop "default: 20"
         INT maxCustomRolesPerShop "default: 10"
@@ -191,7 +191,7 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 |---|---|---|---|:---:|---|
 | `Cart` | `id`, `userId`, `createdAt`, `updatedAt` | `TEXT`, `TIMESTAMP(3)` | `id` PK, `@@index([userId])` | Non-PII | `userId` tidak `@unique` di schema, namun `CartService` mencari dengan `findFirst` |
 | `CartItem` | `id`, `cartId`, `productId`, `shopId` | `TEXT` | PK, FK → `Cart.id` (Cascade), indexed | Non-PII | `shopId` dipakai untuk mengelompokkan paket pengiriman per toko |
-| `CartItem` | `quantity`, `price`, `createdAt`, `updatedAt` | `INT`, `DECIMAL(12,2)`, `TIMESTAMP(3)` | `quantity @default(1)` | Non-PII | Harga awal di cart selalu diverifikasi ulang saat checkout |
+| `CartItem` | `quantity`, `price`, `createdAt`, `updatedAt` | `INT`, `DECIMAL(15,0)`, `TIMESTAMP(3)` | `quantity @default(1)` | Non-PII | Harga awal di cart selalu diverifikasi ulang saat checkout |
 
 ### B. Tabel `parent_orders` (Model `ParentOrder`)
 
@@ -200,7 +200,7 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 | `id`, `userId` | `TEXT` | `id` PK, `userId` Indexed | Non-PII | ID transaksi gabungan & pemilik pesanan |
 | `customerName`, `customerEmail` | `TEXT` | `NOT NULL` | PII-Umum | Snapshot identitas pembeli saat checkout |
 | `shippingAddressId`, `shippingAddressStreet`, `shippingAddressCity`, `shippingAddressCityCode`, `shippingAddressProvince`, `shippingAddressPostalCode`, `shippingAddressPhone` | `TEXT?` | `NULL` | **PII-Umum / Sensitif** | Snapshot alamat pengiriman permanen (`shippingAddressPhone` bersifat sensitif di log) |
-| `subtotal`, `totalShippingCost`, `totalAdminFee`, `discountAmount`, `totalAmount` | `DECIMAL(12,2)` | `default: 0` (kecuali `subtotal`, `totalAmount`) | Non-PII | Ringkasan finansial invoice gabungan |
+| `subtotal`, `totalShippingCost`, `totalAdminFee`, `discountAmount`, `totalAmount` | `DECIMAL(15,0)` | `default: 0` (kecuali `subtotal`, `totalAmount`) | Non-PII | Ringkasan finansial invoice gabungan |
 | `voucherId` | `TEXT?` | `NULL` (tanpa DB FK) | Non-PII | Referensi logis ke `vouchers.id` bila memakai voucher |
 | `status`, `paymentStatus` | `ParentOrderStatus`, `PaymentStatus` | `PENDING`, `UNPAID`, Indexed | Non-PII | Status agregat pesanan & pembayaran |
 | `createdAt`, `updatedAt` | `TIMESTAMP(3)` | `now()`, `@updatedAt` | Non-PII | Audit timestamp UTC |
@@ -210,7 +210,7 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 | Kolom | Tipe Prisma / PG | Constraint & Default | PII | Keterangan |
 |---|---|:---:|:---:|---|
 | `id`, `parentOrderId`, `shopId`, `userId` | `TEXT` | PK, FK → `parent_orders.id` (Cascade), Indexed | Non-PII | Kunci pemisahan per toko; **SSOT untuk GMV** |
-| `subtotal`, `shippingCost`, `adminFeeAmount`, `discountAmount`, `totalAmount` | `DECIMAL(12,2)` | `adminFeeAmount @default(0)`, `discountAmount` nullable | Non-PII | Nilai finansial per toko (`totalAmount = subtotal + shippingCost`). `discountAmount` persisten dari alokasi prorata item eligible (`0` eksplisit untuk toko non-eligible; `null` hanya untuk order legacy pra-migrasi). |
+| `subtotal`, `shippingCost`, `adminFeeAmount`, `discountAmount`, `totalAmount` | `DECIMAL(15,0)` | `adminFeeAmount @default(0)`, `discountAmount` nullable | Non-PII | Nilai finansial per toko (`totalAmount = subtotal + shippingCost`). `discountAmount` persisten dari alokasi prorata item eligible (`0` eksplisit untuk toko non-eligible; `null` hanya untuk order legacy pra-migrasi). |
 | `adminFeePercent` | `DECIMAL(5,2)` | `@default(2)` | Non-PII | Snapshot tarif komisi platform saat checkout |
 | `courierName`, `trackingNumber`, `shippingEstimate` | `TEXT?` | `NULL` | Non-PII | Kurir & nomor resi pengiriman (wajib saat `SHIPPED`) |
 | `status`, `paymentStatus` | `SubOrderStatus`, `PaymentStatus` | `PENDING`, `UNPAID` | Non-PII | Status operasional granular per toko |
@@ -224,7 +224,7 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 |---|---|:---:|:---:|---|
 | `id`, `subOrderId`, `productId` | `TEXT` | PK, FK → `sub_orders.id` (Cascade), Indexed | Non-PII | Item baris produk per toko |
 | `productName`, `productImage`, `categoryId` | `TEXT`, `TEXT?`, `TEXT?` | `NOT NULL` / `NULL` | Non-PII | Snapshot nama, gambar, dan `categoryId` produk saat checkout (audit alokasi voucher kategori) |
-| `price`, `quantity`, `subtotal`, `allocatedDiscount` | `DECIMAL(12,2)`, `INT`, `DECIMAL(12,2)`, `DECIMAL(12,2)?` | `allocatedDiscount` nullable | Non-PII | Harga terverifikasi server, subtotal baris, dan porsi diskon voucher prorata (*Largest Remainder Method*) agar partial refund & rekonsiliasi ledger selisih Rp 0 |
+| `price`, `quantity`, `subtotal`, `allocatedDiscount` | `DECIMAL(15,0)`, `INT`, `DECIMAL(15,0)`, `DECIMAL(15,0)?` | `allocatedDiscount` nullable | Non-PII | Harga terverifikasi server, subtotal baris, dan porsi diskon voucher prorata (*Largest Remainder Method*) agar partial refund & rekonsiliasi ledger selisih Rp 0 |
 | `createdAt`, `updatedAt` | `TIMESTAMP(3)` | `now()`, `@updatedAt` | Non-PII | Audit timestamp UTC |
 
 ### E. Tabel `sub_order_disputes` (Model `SubOrderDispute`)
@@ -233,7 +233,7 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 |---|---|:---:|:---:|---|
 | `id`, `subOrderId`, `userId`, `shopId` | `TEXT` | PK, `subOrderId @unique` FK → `sub_orders.id` (Cascade) | Non-PII | Maks 1 tiket sengketa per `SubOrder` |
 | `solutionType`, `reasonCode`, `reasonDescription`, `buyerNote` | `DisputeSolutionType`, `TEXT`, `TEXT?` | `default: REFUND_ONLY` | PII-Umum | Detail keluhan pembeli |
-| `refundAmount` | `DECIMAL(12,2)` | `NOT NULL` | Non-PII | Nominal refund diajukan (dibatasi ≤ `buyerPaidAmount`) |
+| `refundAmount` | `DECIMAL(15,0)` | `NOT NULL` | Non-PII | Nominal refund diajukan (dibatasi ≤ `buyerPaidAmount`) |
 | `evidenceImageUrls`, `evidenceVideoUrl`, `sellerCounterProofUrls` | `TEXT[]`, `TEXT?`, `TEXT[]` | `@default([])` | **PII-Sensitif** | URL bukti foto/video unboxing & bukti banding penjual di File Gateway |
 | `status`, `sellerResponseDeadline`, `sellerRejectReason` | `DisputeStatus`, `TIMESTAMP(3)?`, `TEXT?` | `PENDING_SELLER_REVIEW` | Non-PII | SLA respon penjual 3×24 jam |
 | `returnCourierName`, `returnTrackingNumber`, `returnShippedAt`, `returnReceivedAt` | `TEXT?`, `TIMESTAMP(3)?` | `NULL` | Non-PII | Logistik pengiriman balik (khusus `RETURN_AND_REFUND`) |
@@ -241,9 +241,9 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 
 ### F. Tabel Voucher & Pengaturan (`vouchers`, `user_vouchers`, `platform_settings`)
 
-- **`vouchers`**: `id` (PK), `name` (`TEXT`, default `""`), `code` (`UNIQUE`), `description` (`TEXT`, default `""`, catatan tambahan opsional), `discountType` (`VoucherDiscountType`, default `FIXED_AMOUNT`), `discountAmount` (`DECIMAL(12,2)`, default `0`), `discountPercent` (`INT?`, 1–90), `maxDiscountAmount` (`DECIMAL(12,2)?`), `minPurchase` (`DECIMAL(12,2)`, default `0`), `minPurchaseBasis` (`VoucherMinPurchaseBasis`, default `ELIGIBLE_ITEMS`), `quota` (`INT`, default `100` — **Kuota Pakai / Redeem** pendorong `EXHAUSTED` & `maxSubsidyExposure`), `claimQuota` (`INT?`, default `null` = Unlimited klaim, atau `>= quota`), `claimedCount` (`INT`, default `0`), `usedCount` (`INT`, default `0`), `maxUsagePerUser` (`INT`, default `1`), `visibility` (`VoucherVisibility`, default `PUBLIC`), `scopeType` (`VoucherScopeType`, default `ALL_PRODUCTS`), `targetCategoryIds` (`TEXT[]`, default `[]`), `isActive` (`BOOLEAN`, default `true`), `startsAt` (`TIMESTAMP(3)`), `expiresAt` (`TIMESTAMP(3)`), `endedAt?`, `endedByUserId?`, `deletedAt?`, `deletedByUserId?`, `createdByUserId?`, `createdByName?`, `updatedByUserId?`, `updatedByName?`, `createdAt`, `updatedAt`. Indexes: `@@index([deletedAt, visibility, isActive, startsAt, expiresAt])`, `@@index([deletedAt, endedAt, expiresAt])`, `@@index([createdAt])`.
+- **`vouchers`**: `id` (PK), `name` (`TEXT`, default `""`), `code` (`UNIQUE`), `description` (`TEXT`, default `""`, catatan tambahan opsional), `discountType` (`VoucherDiscountType`, default `FIXED_AMOUNT`), `discountAmount` (`DECIMAL(15,0)`, default `0`), `discountPercent` (`INT?`, 1–90), `maxDiscountAmount` (`DECIMAL(15,0)?`), `minPurchase` (`DECIMAL(15,0)`, default `0`), `minPurchaseBasis` (`VoucherMinPurchaseBasis`, default `ELIGIBLE_ITEMS`), `quota` (`INT`, default `100` — **Kuota Pakai / Redeem** pendorong `EXHAUSTED` & `maxSubsidyExposure`), `claimQuota` (`INT?`, default `null` = Unlimited klaim, atau `>= quota`), `claimedCount` (`INT`, default `0`), `usedCount` (`INT`, default `0`), `maxUsagePerUser` (`INT`, default `1`), `visibility` (`VoucherVisibility`, default `PUBLIC`), `scopeType` (`VoucherScopeType`, default `ALL_PRODUCTS`), `targetCategoryIds` (`TEXT[]`, default `[]`), `isActive` (`BOOLEAN`, default `true`), `startsAt` (`TIMESTAMP(3)`), `expiresAt` (`TIMESTAMP(3)`), `endedAt?`, `endedByUserId?`, `deletedAt?`, `deletedByUserId?`, `createdByUserId?`, `createdByName?`, `updatedByUserId?`, `updatedByName?`, `createdAt`, `updatedAt`. Indexes: `@@index([deletedAt, visibility, isActive, startsAt, expiresAt])`, `@@index([deletedAt, endedAt, expiresAt])`, `@@index([createdAt])`.
 - **`user_vouchers`**: `id` (PK), `userId`, `voucherId` (FK → `vouchers.id` **`onDelete: Restrict`**), `isUsed` (`BOOLEAN`, default `false`), `usedAt` (`TIMESTAMP(3)?`), `createdAt`, `updatedAt`. Composite unique `@@unique([userId, voucherId])`, indexes `@@index([userId, isUsed])` & `@@index([voucherId, isUsed])`.
-- **`platform_settings`**: Singleton `id = "global"`, `platformName`, `contactEmail`, `commissionRate` (`FLOAT`, default `2.0`), `minWithdrawal` (`DECIMAL(12,2)`, default `100000`), `maintenanceMode` (`BOOLEAN`, default `false`), `maxStaffPerShop` (`INT`, default `20`), `maxCustomRolesPerShop` (`INT`, default `10`), `staffInviteExpiryHours` (`INT`, default `72`), `shopAuditRetentionDays` (`INT`, default `180`), `updatedAt`.
+- **`platform_settings`**: Singleton `id = "global"`, `platformName`, `contactEmail`, `commissionRate` (`DECIMAL(5,2)`, default `2.00`), `minWithdrawal` (`DECIMAL(15,0)`, default `100000`), `maintenanceMode` (`BOOLEAN`, default `false`), `maxStaffPerShop` (`INT`, default `20`), `maxCustomRolesPerShop` (`INT`, default `10`), `staffInviteExpiryHours` (`INT`, default `72`), `shopAuditRetentionDays` (`INT`, default `180`), `updatedAt`.
 
 ### G. Tabel Legacy Single-Vendor (`Order`, `OrderItem`, `ShippingDetails`)
 

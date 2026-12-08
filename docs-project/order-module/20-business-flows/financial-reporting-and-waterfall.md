@@ -90,7 +90,7 @@ Untuk menjamin konsistensi 1-to-1 antara laporan keuangan Admin (`getAdminVendor
 | Tahap | Metrik | Rumus / Sumber Data | Keterangan Rekonsiliasi |
 |---|---|---|---|
 | **Langkah 1** | **Gross Completed (`completedGross`)** | `SUM(subtotal + shippingCost)` pada `sub_orders` berstatus `COMPLETED` | Bruto transaksi selesai (termasuk subsidi voucher platform 100%). |
-| **Langkah 2** | **(-) Platform Admin Fee (`completedCommission`)** | `- SUM(adminFeeAmount)` pada `sub_orders` berstatus `COMPLETED` | Komisi dinamis (default 2% dari subtotal produk saja, tanpa ongkir). |
+| **Langkah 2** | **(-) Platform Admin Fee (`completedCommission`)** | `- SUM(adminFeeAmount)` pada `sub_orders` berstatus `COMPLETED` | Komisi dinamis (default 2% dari subtotal produk saja, tanpa ongkir, dibulatkan `CEIL` per `SubOrder` sesuai [ADR-0008](../90-decisions/ADR-0008-zero-decimal-idr-rounding-and-remainder-allocation.md)). |
 | **Langkah 3** | **(=) Net Earnings (`completedNetPayout` / `totalEarnings`)** | `completedGross - completedCommission` | Harus sama 1-to-1 dengan `SellerWallet.totalEarnings` di `VendorModule` dan `totalRevenue` pada `getVendorDashboardStats()`. |
 | **Langkah 4** | **(-) Withdrawals & Frozen (`totalWithdrawn` + `frozenBalance`)** | Data `shop.wallet` via `VENDOR_CONTRACT.getShopsDetailsBatch()` / `getShopById()` | Dana yang sudah ditarik ke bank atau sedang diproses pencairan (*frozen*). |
 | **Langkah 5** | **(=) Active Wallet Balance (`balance`)** | `totalEarnings - totalWithdrawn - frozenBalance` | Saldo aktif di dompet penjual (dengan buffer wajib Rp 600.000 dikelola di `VendorModule`). |
@@ -113,15 +113,20 @@ Jika `hasReportPerm === false`, seluruh **6 metrik finansial** di-mask menjadi *
 
 ### 3.4 Komisi Proporsional Item pada Top Products (`$queryRaw`) & Ledger
 
-Karena biaya admin (`SubOrder.adminFeeAmount`) dicatat di level `SubOrder` (bukan per baris `SubOrderItem`), laporan *Top Products* (`getVendorTopProducts`, `exportVendorTopProducts`, `getAdminTopProducts`) menghitung alokasi komisi per produk secara proporsional langsung di PostgreSQL melalui `$queryRaw`:
+Karena biaya admin (`SubOrder.adminFeeAmount`) dicatat di level `SubOrder` (bukan per baris `SubOrderItem`):
+- Pada **Admin Ledger (`getLedgerReports`)**, pemecahan komisi ke tiap `items[]` menggunakan `allocateProrataIdr()` (Hamilton Largest Remainder) sehingga `SUM(items.adminFeeAmount) === SubOrder.adminFeeAmount` tepat **Rp 0**.
+- Pada **Top Products** (`getVendorTopProducts`, `exportVendorTopProducts`, `getAdminTopProducts`, `exportAdminTopProducts`), alokasi komisi per produk dihitung dan dibulatkan integer di PostgreSQL melalui `$queryRaw`:
 
 ```sql
-COALESCE(
-  SUM(
-    CASE
-      WHEN so."subtotal" > 0 THEN (soi."subtotal" / so."subtotal") * so."adminFeeAmount"
-      ELSE 0
-    END
+ROUND(
+  COALESCE(
+    SUM(
+      CASE
+        WHEN so."subtotal" > 0 THEN (soi."subtotal"::numeric / so."subtotal") * so."adminFeeAmount"
+        ELSE 0
+      END
+    ),
+    0
   ),
   0
 )::numeric AS "estimatedCommission"
@@ -147,12 +152,9 @@ Seluruh endpoint ekspor menerima `ExportReportRequestDto` (`format: 'xlsx' | 'cs
 
 Controller mengatur header `Content-Type`, `Content-Disposition: attachment; filename="..."`, `Content-Length`, dan mengembalikan `new StreamableFile(result.buffer, ...)` yang secara otomatis **melewati (*bypass*) JSON envelope `ResponseInterceptor`**.
 
-> [!WARNING] Implementation Note
-> Beberapa detail penting pada kode pelaporan aktual:
-> 1. **Perbedaan Cakupan Status Escrow di Admin vs Vendor Dashboard**: `getPlatformDashboardStats()`, `getLedgerReports()`, dan `getAdminVendorsSummary()` memasukkan 4 status sengketa (`RETURN_REQUESTED`, `RETURN_APPROVED`, `RETURN_SHIPPED`, `DISPUTE_IN_MEDIATION`) ke dalam `escrowGross`/`escrowNetPayout`, sedangkan `getVendorDashboardStats()` saat ini hanya memasukkan 5 status normal (`PAID`, `PROCESSING`, `PACKED`, `SHIPPED`, `DELIVERED`) pada `escrowStatuses`.
-> 2. **Ketidaksinkronan Filter `shopId` vs `vendorId` pada `getLedgerReports()`**: Pada `getLedgerReports()` baris 3225–3257, query Prisma `whereClause` memakai `targetShopId = query.shopId || vendorId` (dan mengabaikan `'ALL'`), sedangkan `sqlConditions` untuk `$queryRaw` hanya mengecek `if (vendorId)` tanpa memeriksa `query.shopId` maupun nilai `'ALL'`. Klien disarankan selalu mengirim parameter `vendorId` yang valid (atau mengosongkannya jika ingin seluruh toko).
-> 3. **Kolom `estimatedCommission` pada `exportAdminTopProducts()`**: Tidak seperti `getAdminTopProducts()` dan `exportVendorTopProducts()`, ekspor Excel/CSV `exportAdminTopProducts()` saat ini hanya mengekspor `totalRevenue` (bruto) tanpa kolom `estimatedCommission` dan `netRevenue`.
-> 4. **Risiko Memori & Pengurutan In-Memory di `getAdminVendorsSummary()`**: Method ini memuat seluruh agregat vendor hasil `GROUP BY shopId` ke memori Node.js untuk di-`sort()` dan di-`slice()` guna pagination; untuk skala ribuan vendor aktif, sebaiknya pindahkan `ORDER BY`, `LIMIT`, dan `OFFSET` ke SQL.
+> [!NOTE] Status Pembaruan & Catatan Skalabilitas
+> 1. **Paritas 9 Status Escrow, Filter `shopId`, & Kolom Ekspor Selesai**: `getVendorDashboardStats()` kini menyertakan seluruh **9 status escrow** yang sama dengan Admin (`PAID`..`DISPUTE_IN_MEDIATION`); `getLedgerReports()` telah menyeragamkan filter `shopId` / `vendorId` + `'ALL'` dan menambahkan kolom ekspor `platformSubsidy`, `buyerPaidAmount`, `gatewayGrossAmount`, serta `rounding_adjustment` (diatribusikan ke `SubOrder` terakhir per `ParentOrder` untuk mencegah *double-counting*); serta `exportAdminTopProducts()` kini mengekspor `estimatedCommission` dan `netRevenue` dalam integer IDR murni.
+> 2. **Risiko Memori & Pengurutan In-Memory di `getAdminVendorsSummary()`**: Method ini memuat seluruh agregat vendor hasil `GROUP BY shopId` ke memori Node.js untuk di-`sort()` dan di-`slice()` guna pagination; untuk skala ribuan vendor aktif, sebaiknya pindahkan `ORDER BY`, `LIMIT`, dan `OFFSET` ke SQL.
 
 ---
 

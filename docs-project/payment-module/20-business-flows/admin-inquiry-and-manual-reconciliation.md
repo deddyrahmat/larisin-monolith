@@ -102,17 +102,20 @@ Keduanya dilindungi `@RequirePermissions({ action: 'payment:read' })` dan menduk
 3. Menghitung objek diagnostik `matchStatus`:
    - `fraudChallenge`: `true` jika `transaction_status === 'capture'` dan `fraud_status === 'challenge'`.
    - `isSettlement`: hasil `isMidtransSettlementConfirmed(transaction_status, fraud_status)` (`true` hanya untuk `settlement` atau `capture` + `accept`/kosong).
-   - `amountMatch`: hasil `isGatewayAmountMatched(gross_amount, payment.amount)` (`Decimal.js`, toleransi `< Rp 0.01`).
+   - `amountMatch`: hasil `isGatewayAmountMatched(gross_amount, Number(payment.amount))` (`Decimal.js`, mewajibkan kesamaan eksak integer IDR).
+   - `roundingDifference`: hasil `calculateGatewayRoundingAdjustment(gross_amount, payment.amount)` (`ROUND_HALF_UP(gatewayGross) - payment.amount`).
    - `canReconcile`: `isSettlement && amountMatch && payment.status !== 'PAID'`.
+   - `canReconcileWithVariance`: `isSettlement && !fraudChallenge && payment.status !== 'PAID' && roundingDifference !== null && Math.abs(roundingDifference) >= 1 && Math.abs(roundingDifference) <= 2`.
 
-Berikut matriks 4 nilai `recommendedAction` yang dikembalikan endpoint inquiry:
+Berikut matriks 5 nilai `recommendedAction` yang dikembalikan endpoint inquiry:
 
 | Nilai `recommendedAction` | Kondisi Pemicu | Tindakan Operasional Finance |
 |---|---|---|
 | `SETTLE_AS_PAID` | `canReconcile === true` (`isSettlement && amountMatch && status !== 'PAID'`) | Aman mengeksekusi `POST /admin/payments/:orderId/reconcile` |
+| `SETTLE_WITH_ROUNDING_ADJUSTMENT` | `canReconcileWithVariance === true` (selisih pembulatan gateway `±Rp 1–2`) | Admin meninjau selisih di `ReconcileDrawer`, lalu menyetujui rekonsiliasi sehingga `gatewayGrossAmount` & `roundingAdjustment` tercatat permanen |
 | `ALREADY_PAID` | `payment.status === 'PAID'` (dan `canReconcile === false`) | Tidak perlu tindakan; pembayaran sudah lunas di sistem |
 | `REVIEW_FDS_CHALLENGE` | `fraudChallenge === true` (dan belum `PAID`) | Buka Midtrans Dashboard, tinjau transaksi FDS, lalu Approve/Deny di sisi Midtrans terlebih dahulu |
-| `WAIT_OR_INVESTIGATE` | Kondisi lainnya (`pending`, `expire`, `deny`, `amountMatch === false`, atau error jaringan Midtrans) | Tunggu pembayaran, investigasi selisih nominal, atau cek log error Midtrans |
+| `WAIT_OR_INVESTIGATE` | Kondisi lainnya (`pending`, `expire`, `deny`, selisih `> Rp 2`, atau error jaringan Midtrans) | Tunggu pembayaran, investigasi selisih nominal, atau cek log error Midtrans |
 
 ### 3.3 Zero-Trust Manual Reconciliation (`POST /api/v1/admin/payments/:orderId/reconcile`)
 
@@ -124,8 +127,9 @@ Mengapa disebut **Zero-Trust**? Karena sistem **tidak pernah mempercayai hasil i
 4. **FDS Challenge & Settlement Guard**:
    - Jika `capture` + `challenge` → tolak `400 PAYMENT_FAILED` (wajib disetujui di Midtrans Dashboard lebih dulu).
    - Jika `!isMidtransSettlementConfirmed(txStatus, fraudStatus)` → tolak `400 PAYMENT_FAILED`.
-5. **Decimal Amount Integrity Guard**:
-   - Jika `!isGatewayAmountMatched(gatewayStatus.gross_amount, payment.amount)` → tolak `400 BAD_REQUEST` dengan detail `{ grossNum, paymentAmount }`.
+5. **Decimal Amount & Audited Rounding Variance Guard**:
+   - Jika `!isGatewayAmountMatched(gatewayStatus.gross_amount, Number(payment.amount))` dan tidak memenuhi `1 <= |roundingDifference| <= 2` → tolak `400 BAD_REQUEST` dengan detail `{ grossNum, paymentAmount, roundingDifference }`.
+   - Jika `1 <= |roundingDifference| <= 2`, rekonsiliasi diteruskan dengan `allowRoundingVariance: true` agar `Payment.gatewayGrossAmount` & `Payment.roundingAdjustment` tercatat di database dan audit log.
 6. **Eksekusi Atomik & Audit Trail**:
    - Mendelegasikan ke `PaymentReconciliationService.reconcilePaymentStatus()` dengan opsi audit:
      - `logStatus: 'reconciled_by_admin'`

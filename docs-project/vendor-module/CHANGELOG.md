@@ -16,6 +16,15 @@ Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `vendor-modu
 
 ---
 
+## [2026.2-Rounding-Hardening] - 2026-12-08
+
+### Changed
+
+- **Zero-Decimal IDR Migration**: Memigrasikan seluruh kolom moneter pada `SellerWallet`, `WalletTransaction`, dan `Withdrawal` dari `DECIMAL(15, 2)` menjadi `DECIMAL(15, 0)`.
+- **Strict Integer Guard**: Menegakkan `toIdrInt(..., 'EXACT')` pada `WalletService.addFunds/deductFunds` & `WithdrawalService.createWithdrawal`, serta `@IsInt()` pada `CreateWithdrawalDto.amount`.
+
+---
+
 ## [2026.1-LTS] - 2026-11-24
 
 ### Added

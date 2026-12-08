@@ -22,13 +22,15 @@ Dokumen ini mendefinisikan struktur penuh database PostgreSQL khusus **`larisin_
 ```mermaid
 erDiagram
     Payment ||--o{ PaymentLog : "has many (FK onDelete: Cascade)"
-    Payment ||..o{ Refund : "logical link via paymentId (NO DB FK)"
+    Payment ||--o{ Refund : "has many (FK onDelete: Restrict)"
 
     Payment {
         String id PK "cuid()"
         String orderId UK "Unique ParentOrder/Order ID"
         String userId "Buyer User ID (indexed)"
-        Float amount "Nominal tagihan (Implementation Note: Float)"
+        Decimal amount "Decimal(15,0) Zero-Decimal IDR"
+        Decimal gatewayGrossAmount "Nullable Decimal(15,0) Midtrans gross_amount"
+        Int roundingAdjustment "Default: 0 (gateway - expected)"
         String paymentMethod "Default: bank_transfer"
         PaymentStatus status "Default: UNPAID (indexed)"
         String transactionId UK "Nullable Midtrans transaction_id"
@@ -57,8 +59,8 @@ erDiagram
 
     Refund {
         String id PK "cuid()"
-        String paymentId "Indexed Payment.id (TANPA @relation FK)"
-        Float amount "Nominal refund (Implementation Note: Float)"
+        String paymentId FK "References Payment.id (Restrict)"
+        Decimal amount "Decimal(15,0) Zero-Decimal IDR"
         String reason "Alasan pengembalian dana"
         RefundStatus status "Default: PENDING"
         String transactionId "Nullable ID transaksi refund Midtrans / ref-auto-*"
@@ -67,10 +69,8 @@ erDiagram
     }
 ```
 
-> [!WARNING] Implementation Note
-> 1. **Tipe Data `Float` untuk Kolom Uang**: Baik `Payment.amount` maupun `Refund.amount` di `src/prisma/payment/schema.prisma` saat ini didefinisikan sebagai **`Float`** (IEEE-754 double precision), **bukan `Decimal(12, 2)`**. Untuk mencegah *floating-point drift* pada perbandingan nominal webhook dan kalkulasi sisa plafon refund, lapisan aplikasi wajib menggunakan `Decimal.js` (`isGatewayAmountMatched()` di `midtrans-metadata.util.ts` dan `PaymentRefundService`). Migrasi ke `@db.Decimal(12, 2)` dicatat pada *technical debt backlog*.
-> 2. **Ketiadaan Foreign Key pada `Refund.paymentId`**: Model `Refund` hanya memiliki kolom `paymentId String` dengan `@@index([paymentId])`, **tanpa deklarasi `@relation` FK** ke `Payment.id`. Integritas relasi dijaga oleh logika aplikasi (`PaymentRefundService` melakukan `SELECT ... FOR UPDATE` pada `Payment` sebelum membuat baris `Refund`).
-> 3. **Tidak Ada Tabel Buyer Refund Wallet**: Seluruh skema Prisma di monolith tidak memiliki tabel dompet refund pembeli. Refund untuk kanal Virtual Account / transfer bank hanya mencatat baris `Refund` berstatus `PROCESSED` beserta metadata tujuan di `PaymentLog`.
+> [!NOTE] Kebijakan Zero-Decimal IDR & Relasi Refund
+> Seluruh nominal pada `Payment` dan `Refund` menggunakan **`Decimal(15, 0)`** (bilangan bulat Rupiah) dan `Refund.paymentId` dilindungi Foreign Key resmi ke `Payment.id` (`onDelete: Restrict`). Tidak ada tabel dompet refund pembeli; refund kanal Virtual Account / transfer bank hanya mencatat baris `Refund` berstatus `PROCESSED` beserta metadata tujuan di `PaymentLog`.
 
 ---
 
@@ -85,7 +85,9 @@ Menyimpan status otoritatif setiap pembayaran masuk (*Pay-In*) yang terhubung 1-
 | `id` | `String` | `@id @default(cuid())` | Non-PII | Primary key unik catatan pembayaran. |
 | `orderId` | `String` | `@unique`, `@@index` | Non-PII (Ref) | Referensi ID `ParentOrder` (atau order) dari `OrderModule`. Menjamin 1 baris pembayaran aktif per pesanan. |
 | `userId` | `String` | `@@index` | Pseudonymous ID | ID pembeli pemilik pesanan; digunakan untuk anti-IDOR (`canAccessOrderPayment`, `getPaymentByOrderId`). |
-| `amount` | `Float` | Required | Non-PII (Finansial) | Nominal resmi IDR yang ditarik dari `ORDER_CONTRACT.getOrderById(orderId)`. |
+| `amount` | `Decimal` | `@db.Decimal(15, 0)` Required | Non-PII (Finansial) | Nominal resmi Zero-Decimal IDR yang ditarik dari `ORDER_CONTRACT.getOrderById(orderId)`. |
+| `gatewayGrossAmount` | `Decimal?` | `@db.Decimal(15, 0)` Nullable | Non-PII (Finansial) | Nominal `gross_amount` aktual yang dilaporkan oleh Midtrans saat settlement. |
+| `roundingAdjustment` | `Int` | `@default(0)` | Non-PII (Finansial) | Selisih pembulatan teraudit (`ROUND_HALF_UP(gatewayGrossAmount) - amount`) untuk transparansi rekonsiliasi CSV/Ledger. |
 | `paymentMethod` | `String` | `@default("bank_transfer")` | Non-PII | Metode bayar (diisi dari DTO saat inisiasi lalu diperbarui oleh webhook Midtrans seperti `gopay`, `qris`, `credit_card`, `bank_transfer`, `echannel`, `cstore`). |
 | `status` | `PaymentStatus` | `@default(UNPAID)`, `@@index` | Non-PII | Status internal pembayaran (`UNPAID`, `PENDING`, `PAID`, `FAILED`, `EXPIRED`, `REFUNDED`). |
 | `transactionId` | `String?` | `@unique` | Non-PII (Gateway Ref) | `transaction_id` dari Midtrans setelah webhook/status inquiry masuk. |
@@ -126,8 +128,8 @@ Menyimpan setiap permintaan dan realisasi pengembalian dana (baik parsial per su
 | Kolom | Tipe Prisma | Constraint / Default | Klasifikasi PII (UU PDP) | Deskripsi & Penggunaan Aktual |
 |---|---|---|---|---|
 | `id` | `String` | `@id @default(cuid())` | Non-PII | Primary key unik catatan refund. |
-| `paymentId` | `String` | `@@index` *(Tanpa FK DB)* | Non-PII | ID `Payment` yang di-refund. Digunakan juga oleh `PaymentRefundService` untuk menghitung akumulasi nominal refund. |
-| `amount` | `Float` | Required | Non-PII (Finansial) | Nominal IDR yang dikembalikan. Diaplikasikan validasi sisa plafon via `Decimal.js` di dalam kunci `FOR UPDATE`. |
+| `paymentId` | `String` | FK → `Payment.id` (`onDelete: Restrict`), `@@index` | Non-PII | ID `Payment` yang di-refund. Digunakan juga oleh `PaymentRefundService` untuk menghitung akumulasi nominal refund. |
+| `amount` | `Decimal` | `@db.Decimal(15, 0)` Required | Non-PII (Finansial) | Nominal IDR bilangan bulat yang dikembalikan. Diaplikasikan validasi `toIdrInt` & sisa plafon via `Decimal.js` di dalam kunci `FOR UPDATE`. |
 | `reason` | `String` | Required | Non-PII | Alasan pengembalian dana (dari dropdown admin atau alasan otomatis pembatalan sub-order). |
 | `status` | `RefundStatus` | `@default(PENDING)` | Non-PII | Status siklus refund (`PENDING` saat Fase 1 → `PROCESSED` setelah Fase 2/3 selesai). |
 | `transactionId` | `String?` | Nullable | Non-PII (Ref) | Menyimpan `refund_key` / `transaction_id` dari Midtrans Direct Refund atau kunci idempoten otomatis `ref-auto-{paymentId}-{subOrderId}` untuk pencegahan refund ganda. |

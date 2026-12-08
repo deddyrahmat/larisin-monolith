@@ -57,11 +57,24 @@ export interface OrderPaymentRefundSummary {
   } | null;
 }
 
+export interface OrderPaymentReconciliationSummary {
+  orderId: string;
+  paymentId: string;
+  amount: number;
+  gatewayGrossAmount: number | null;
+  roundingAdjustment: number;
+  paymentMethod: string;
+  status: string;
+}
+
 export interface IPaymentContract {
   createPayment(orderId: string, amount: number, userId: string): Promise<any>;
   getPaymentsRefundSummaryByOrderIds(
     orderIds: string[],
   ): Promise<Map<string, OrderPaymentRefundSummary>>;
+  getPaymentsReconciliationByOrderIds(
+    orderIds: string[],
+  ): Promise<Map<string, OrderPaymentReconciliationSummary>>;
 }
 ```
 
@@ -70,7 +83,8 @@ export interface IPaymentContract {
 | Method | Implementasi | Pemanggil Aktual di Codebase | Catatan |
 | --- | --- | --- | --- |
 | `createPayment(orderId, amount, userId)` | Mendelegasikan ke `PaymentService.createPayment({ orderId, amount, userId })` | **0 caller** (tidak dipanggil oleh modul mana pun saat ini) | Inisiasi pembayaran dilakukan oleh client melalui REST `POST /api/v1/payments/charge` |
-| `getPaymentsRefundSummaryByOrderIds(orderIds)` | Mendelegasikan ke `PaymentAdminService.getPaymentsRefundSummaryByOrderIds(orderIds)` (batch query O(n) + 1 query `refund.findMany` + `resolveRefundDestinationMeta`) | `ParentOrderService` (`src/modules/order/service/parent-order.service.ts` baris 882 & 2653 via `@Inject(forwardRef(() => PAYMENT_CONTRACT))`) | Menyediakan label tujuan refund, estimasi SLA, dan detail refund terbaru pada riwayat pesanan pembeli |
+| `getPaymentsRefundSummaryByOrderIds(orderIds)` | Mendelegasikan ke `PaymentAdminService.getPaymentsRefundSummaryByOrderIds(orderIds)` (batch query O(n) + 1 query `refund.findMany` + `resolveRefundDestinationMeta`) | `ParentOrderService` (`src/modules/order/service/parent-order.service.ts` via `@Inject(forwardRef(() => PAYMENT_CONTRACT))`) | Menyediakan label tujuan refund, estimasi SLA, dan detail refund terbaru pada riwayat pesanan pembeli |
+| `getPaymentsReconciliationByOrderIds(orderIds)` | Mendelegasikan ke `PaymentAdminService.getPaymentsReconciliationByOrderIds(orderIds)` | `ParentOrderService.getLedgerReports()` & `exportAdminLedgerReports()` | Menyediakan `gatewayGrossAmount` dan `roundingAdjustment` agar Ledger & CSV Admin terekonciliasi tepat Rp 0 |
 
 > [!WARNING] Implementation Note
 > 1. **`PAYMENT_CONTRACT.createPayment` Tidak Terpakai**: Method ini memiliki **0 pemanggil** di seluruh repository, dan `PaymentModule` menggunakan `forwardRef(() => OrderModule)` untuk mengatasi circular dependency dengan `OrderModule`.

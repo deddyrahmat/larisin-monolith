@@ -112,9 +112,8 @@ sequenceDiagram
 
 1. **Verifikasi Harga & Diskon Toko di Sisi Server**:
    - `ParentOrderService.createParentOrder()` memanggil `PRODUCT_CONTRACT.getProductsBatch(productIds)` sekali untuk semua produk unik di keranjang.
-   - Untuk setiap item yang ditemukan di `productMap`, sistem menghitung harga resmi memakai `Decimal.js`:
-     - `realPrice = realProd.price × (100 - discountPercent) / 100` (jika `discountPercent > 0`).
-   - Jika selisih absolut `Math.abs(Number(realPrice) - Number(item.price)) > 1` (toleransi **Rp 1** untuk pembulatan), sistem mencatat log warning `[Anti-Price Tampering]` dan **menimpa** `item.price` dengan `realPrice`.
+   - Untuk setiap item yang ditemukan di `productMap`, sistem menghitung harga resmi menggunakan **`computeDiscountedUnitPrice(realProd.price, realProd.discountPercent || 0)`** (`HALF_UP` pada nominal diskon: `base - ROUND_HALF_UP(base * discountPercent / 100)`), identik 100% dengan `@larisin/utils` di B2C.
+   - Jika `Number(realPrice) !== Number(item.price)` (tanpa toleransi Rp 1), sistem mencatat log warning `[Anti-Price Tampering]` dan **menimpa** `item.price` dengan `realPrice.toNumber()`.
 2. **Pengelompokan Paket per Toko (`groupItemsByShop`)**:
    - Seluruh `items` dikelompokkan berdasarkan `shopId` sehingga **1 toko = 1 `SubOrder` = 1 paket pengiriman**.
 3. **Validasi Toko Aktif**:
@@ -136,12 +135,13 @@ Untuk setiap entri pada `createParentOrderDto.selectedShipping` (`parent-order.s
 
 ### 3.3 Komisi Platform Dinamis, Alokasi Voucher Prorata & Formula Total Pembayaran
 
-1. **Tarif Komisi Dinamis**:
-   - Mengambil `commissionRate` dari `PlatformSettings` (`id = 'global'`); jika belum ada atau query gagal, fallback ke **`2%`** (`new Decimal(2)`).
-   - **Aturan Dasar Komisi**: `adminFee = shopSubtotal × (adminFeePercent / 100)`. Biaya admin **hanya** dikenakan pada subtotal produk dan **tidak pernah** dikenakan pada biaya pengiriman (`shippingCost`).
+1. **Tarif Komisi Dinamis & Pembulatan `CEIL`**:
+   - Mengambil `commissionRate` (`Decimal(5, 2)`) dari `PlatformSettings` (`id = 'global'`); jika belum ada atau query gagal, fallback ke **`2%`** (`new Decimal(2)`).
+   - **Aturan Dasar Komisi (`computePlatformCommission`)**: `adminFee = CEIL(shopSubtotal × (adminFeePercent / 100))` (setara Excel `=ROUNDUP(Subtotal * Tarif%, 0)`). Biaya admin **hanya** dikenakan pada subtotal produk dan **tidak pernah** dikenakan pada biaya pengiriman (`shippingCost`).
 2. **Subsidi Voucher 100% Ditanggung Platform & Alokasi Prorata Item-Level**:
    - Aturan **1 Transaksi = 1 Voucher** (hanya 1 `voucherId` per `ParentOrder`).
-   - Jika `voucherId` valid, `VoucherService.prepareCheckoutVoucher()` mengevaluasi kelayakan (termasuk `minPurchaseBasis`: `ELIGIBLE_ITEMS` vs `CART_TOTAL`, dengan diskon selalu di-cap terhadap `qualifyingSubtotal`) dan menjalankan `allocateVoucherDiscountProrata()` (*Largest Remainder Method*) untuk menghasilkan alokasi presisi per item (`SubOrderItem.allocatedDiscount`) dan per toko (`SubOrder.discountAmount`) dengan selisih Rp 0.
+   - Jika `voucherId` valid, `VoucherService.prepareCheckoutVoucher()` mengevaluasi kelayakan (termasuk `minPurchaseBasis`: `ELIGIBLE_ITEMS` vs `CART_TOTAL`, dengan diskon `PERCENTAGE` dibulatkan `FLOOR` dan selalu di-cap terhadap `qualifyingSubtotal`) lalu menjalankan `allocateVoucherDiscountProrata()` (*Hamilton Largest Remainder Method*, tie-breaker `subtotal tertinggi → item terakhir`) untuk menghasilkan alokasi presisi per item (`SubOrderItem.allocatedDiscount`) dan per toko (`SubOrder.discountAmount`) dengan selisih **Rp 0**.
+   - `calculateCheckoutPricing()` menegakkan `assertOrderAccountingInvariants()` sebelum persistensi sehingga seluruh 5 invarian akuntansi (`SUM(item) == shop`, `SUM(shop) == parent`, `totalAmount + discount == SUM(netPayout) + totalAdminFee`) terpenuhi tepat **Rp 0**.
    - *(Catatan: Voucher Gratis Ongkir khusus dijadwalkan di Phase 2 setelah perbaikan verifikasi ongkir fail-open; voucher seed `ONGKIRFREE` telah diganti menjadi voucher potongan belanja `HEMAT20K`.)*
    - Tagihan `ParentOrder`: `totalAmount = Decimal.max(0, subtotal + totalShippingCost - discountAmount)`.
    - Tagihan `SubOrder`: `totalAmount = shopSubtotal + shippingCost` (tetap penuh, tidak dipotong diskon voucher), `SubOrder.discountAmount` menyimpan porsi subsidi toko tersebut (`0` untuk toko non-eligible), dan `NetPayout = shopSubtotal + shippingCost - adminFee`.

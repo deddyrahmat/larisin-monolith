@@ -280,6 +280,7 @@ Membandingkan data transaksi internal (beserta maksimum **20 `logs` terbaru**) t
 | `recommendedAction` | Kondisi Kode | Aksi yang Disarankan di Admin UI |
 | --- | --- | --- |
 | `SETTLE_AS_PAID` | `isSettlement && amountMatch && payment.status !== 'PAID'` (`canReconcile === true`) | Aktifkan tombol **Rekonsiliasi Manual** (`POST /admin/payments/:orderId/reconcile`) |
+| `SETTLE_WITH_ROUNDING_ADJUSTMENT` | `canReconcileWithVariance === true` (selisih pembulatan gateway `1 <= |roundingDifference| <= 2`) | Tampilkan peringatan selisih pembulatan dan aktifkan tombol **Setujui & Catat Penyesuaian** |
 | `ALREADY_PAID` | `payment.status === 'PAID'` | Tampilkan badge sudah lunas; tidak perlu rekonsiliasi |
 | `REVIEW_FDS_CHALLENGE` | `transaction_status === 'capture'` dan `fraud_status === 'challenge'` | Arahkan admin memeriksa & approve/deny transaksi di Midtrans Dashboard terlebih dahulu |
 | `WAIT_OR_INVESTIGATE` | Kondisi lainnya (misal masih `pending`, `expire`, nominal tidak cocok, atau Midtrans unreachable) | Jangan paksa settlement; tampilkan detail `gatewayStatus` untuk investigasi |

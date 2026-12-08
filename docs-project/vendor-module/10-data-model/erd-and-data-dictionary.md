@@ -16,7 +16,7 @@ source_of_truth:
 
 Dokumen ini merupakan spesifikasi *code-verified* untuk seluruh **10 tabel relasional** dan **11 enum** pada database PostgreSQL khusus Vendor Module (`larisin_vendors`, environment variable `VENDOR_DATABASE_URL`, skema PostgreSQL `public`, output Prisma Client `@prisma/client-vendor`).
 
-> **Catatan Tipe Data Prisma 7 → PostgreSQL**: Kolom `String` tanpa atribut dipetakan ke **`TEXT`**, `DateTime` dipetakan ke **`TIMESTAMP(3)`** (UTC), `Json` ke **`JSONB`**, dan seluruh kolom moneter pada `seller_wallets`, `wallet_transactions`, serta `withdrawals` secara eksplisit memakai **`DECIMAL(15, 2)`** (`@db.Decimal(15, 2)`) guna mencegah galat *floating-point*.
+> **Catatan Tipe Data Prisma 7 → PostgreSQL**: Kolom `String` tanpa atribut dipetakan ke **`TEXT`**, `DateTime` dipetakan ke **`TIMESTAMP(3)`** (UTC), `Json` ke **`JSONB`**, dan seluruh kolom moneter pada `seller_wallets`, `wallet_transactions`, serta `withdrawals` secara eksplisit memakai **`DECIMAL(15, 0)`** (`@db.Decimal(15, 0)`, Zero-Decimal IDR) guna menjamin tidak ada pecahan sen.
 
 ---
 
@@ -63,12 +63,12 @@ erDiagram
         TEXT id PK "cuid()"
         TEXT shopId UK,FK
         WalletTier tier "BASIC | VERIFIED"
-        DECIMAL balance "Decimal(15,2)"
-        DECIMAL frozenBalance "Decimal(15,2)"
-        DECIMAL totalEarnings "Decimal(15,2)"
-        DECIMAL totalWithdrawn "Decimal(15,2)"
-        DECIMAL monthlyWithdrawalLimit "nullable Decimal(15,2)"
-        DECIMAL monthlyWithdrawnAmount "Decimal(15,2)"
+        DECIMAL balance "Decimal(15,0)"
+        DECIMAL frozenBalance "Decimal(15,0)"
+        DECIMAL totalEarnings "Decimal(15,0)"
+        DECIMAL totalWithdrawn "Decimal(15,0)"
+        DECIMAL monthlyWithdrawalLimit "nullable Decimal(15,0)"
+        DECIMAL monthlyWithdrawnAmount "Decimal(15,0)"
         TEXT currentMonthYear "nullable YYYY-MM"
     }
 
@@ -76,7 +76,7 @@ erDiagram
         TEXT id PK "cuid()"
         TEXT walletId FK
         TransactionType transactionType "CREDIT | DEBIT"
-        DECIMAL amount "Decimal(15,2)"
+        DECIMAL amount "Decimal(15,0)"
         TEXT description
         TEXT referenceId UK "nullable idempotency key"
         TIMESTAMP createdAt
@@ -86,7 +86,7 @@ erDiagram
         TEXT id PK "cuid()"
         TEXT walletId FK
         TEXT shopId FK
-        DECIMAL amount "Decimal(15,2)"
+        DECIMAL amount "Decimal(15,0)"
         WithdrawalStatus status "default: PENDING"
         TEXT shopBankAccountId FK "nullable"
         TEXT bankCode
@@ -211,11 +211,11 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (dokumen 
 |---|---|:---:|:---:|---|
 | `id`, `shopId` | `String` (`TEXT`) | PK, `shopId` `UNIQUE` FK → `shops.id` | Non-PII | Relasi `1:1` dompet per toko |
 | `tier` | `WalletTier` | `@default(BASIC)` | Non-PII | `BASIC` (limit Rp 5.000.000/bulan) atau `VERIFIED` (tanpa batas bulanan). *Catatan kode aktual*: upgrade `BASIC` → `VERIFIED` bersifat satu arah (tidak otomatis turun saat `verifyShop(REJECT)` atau `approveShop(ACTIVE_BASIC/SUSPENDED)`) |
-| `balance` | `Decimal` (`DECIMAL(15,2)`) | `@default(0)` | Non-PII | Saldo tersedia kotor (belum dikurangi mandatory buffer Rp 600.000) |
-| `frozenBalance` | `Decimal` (`DECIMAL(15,2)`) | `@default(0)` | Non-PII | Dana yang dibekukan selama ada penarikan `PENDING_REVIEW` / `PROCESSING` |
-| `totalEarnings`, `totalWithdrawn` | `Decimal` (`DECIMAL(15,2)`) | `@default(0)` | Non-PII | Akumulator historis pemasukan escrow & total dana berhasil ditarik |
-| `monthlyWithdrawalLimit` | `Decimal?` (`DECIMAL(15,2)`) | `NULL` (`5000000` saat `BASIC`) | Non-PII | Limit bulanan; diubah menjadi `NULL` saat KYC disetujui (*satu arah* — tidak di-reset kembali ke `5000000` saat penolakan/suspensi, dan `WithdrawalService` hanya memeriksa `wallet.tier` tanpa `shop.verificationStatus`) |
-| `monthlyWithdrawnAmount`, `currentMonthYear` | `Decimal(15,2)`, `String?` | `@default(0)`, `NULL` | Non-PII | Pelacak akumulasi penarikan bulan berjalan (`YYYY-MM`) untuk reset bulanan (*catatan kode aktual*: belum di-increment oleh `WithdrawalService`) |
+| `balance` | `Decimal` (`DECIMAL(15,0)`) | `@default(0)` | Non-PII | Saldo tersedia kotor (belum dikurangi mandatory buffer Rp 600.000) |
+| `frozenBalance` | `Decimal` (`DECIMAL(15,0)`) | `@default(0)` | Non-PII | Dana yang dibekukan selama ada penarikan `PENDING_REVIEW` / `PROCESSING` |
+| `totalEarnings`, `totalWithdrawn` | `Decimal` (`DECIMAL(15,0)`) | `@default(0)` | Non-PII | Akumulator historis pemasukan escrow & total dana berhasil ditarik |
+| `monthlyWithdrawalLimit` | `Decimal?` (`DECIMAL(15,0)`) | `NULL` (`5000000` saat `BASIC`) | Non-PII | Limit bulanan; diubah menjadi `NULL` saat KYC disetujui (*satu arah* — tidak di-reset kembali ke `5000000` saat penolakan/suspensi, dan `WithdrawalService` hanya memeriksa `wallet.tier` tanpa `shop.verificationStatus`) |
+| `monthlyWithdrawnAmount`, `currentMonthYear` | `Decimal(15,0)`, `String?` | `@default(0)`, `NULL` | Non-PII | Pelacak akumulasi penarikan bulan berjalan (`YYYY-MM`) untuk reset bulanan (*catatan kode aktual*: belum di-increment oleh `WithdrawalService`) |
 | `createdAt`, `updatedAt` | `DateTime` | `now()`, `@updatedAt` | Non-PII | Audit timestamp |
 
 ### D. Tabel `wallet_transactions` (Model `WalletTransaction`)
@@ -224,7 +224,7 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (dokumen 
 |---|---|:---:|:---:|---|
 | `id`, `walletId` | `String` (`TEXT`) | PK, FK → `seller_wallets.id` (Cascade) | Non-PII | Baris ledger immutable |
 | `transactionType` | `TransactionType` | `CREDIT` \| `DEBIT` | Non-PII | `CREDIT` (settlement order / refund payout) atau `DEBIT` (pencairan dana) |
-| `amount` | `Decimal` (`DECIMAL(15,2)`) | `NOT NULL` | Non-PII | Nominal mutasi selalu bernilai positif |
+| `amount` | `Decimal` (`DECIMAL(15,0)`) | `NOT NULL` | Non-PII | Nominal mutasi bilangan bulat IDR selalu bernilai positif |
 | `description` | `String` (`TEXT`) | `NOT NULL` | Non-PII | Keterangan manusiawi untuk tampilan mutasi penjual |
 | `referenceId` | `String?` (`TEXT`) | `UNIQUE`, Indexed | Non-PII | Kunci idempoten (contoh: `subOrderId`, `payout-failed-{withdrawalId}`) |
 | `createdAt` | `DateTime` | `@default(now())` | Non-PII | Timestamp pencatatan ledger (tanpa `updatedAt` karena immutable) |
@@ -234,7 +234,7 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (dokumen 
 | Kolom | Tipe Prisma / PG | Constraint & Default | PII | Keterangan |
 |---|---|:---:|:---:|---|
 | `id`, `walletId`, `shopId` | `String` (`TEXT`) | PK, FKs (Cascade) | Non-PII | Tiket penarikan dana |
-| `amount` | `Decimal` (`DECIMAL(15,2)`) | `NOT NULL` | Non-PII | Nominal penarikan kotor (*gross*, sebelum potong biaya IRIS Rp 5.000) |
+| `amount` | `Decimal` (`DECIMAL(15,0)`) | `NOT NULL` | Non-PII | Nominal penarikan kotor (*gross*, bilangan bulat IDR sebelum potong biaya IRIS Rp 5.000) |
 | `status` | `WithdrawalStatus` | `@default(PENDING)` | Non-PII | Status alur pencairan |
 | `shopBankAccountId` | `String?` (`TEXT`) | Optional FK → `shop_bank_accounts.id` | Non-PII | Referensi rekening tujuan |
 | `bankCode`, `bankAccountNumber`, `bankAccountName` | `String` (`TEXT`) | `NOT NULL` | **PII-Sensitif** | Snapshot data rekening saat tiket dibuat (immutable terhadap ubah rekening nanti) |

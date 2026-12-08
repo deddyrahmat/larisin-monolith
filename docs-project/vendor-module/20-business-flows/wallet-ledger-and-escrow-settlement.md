@@ -130,7 +130,7 @@ Semua rute di `WalletController` menyediakan alias pola `:shopId` dan `shop/:sho
 | Skenario / Edge Case | Perilaku Sistem | HTTP Status & `error.code` | Dampak / Rollback |
 |---|---|---|---|
 | Event `suborder.completed` terkirim dua kali (retry/duplikat) | Cek `walletTransaction.findUnique({ where: { referenceId } })` di dalam lock `FOR UPDATE` | Tidak relevan (event handler) | Idempoten; saldo tidak ditambah ganda |
-| `amount <= 0` dikirim ke `addFunds` / `deductFunds` | Ditolak sebelum memulai transaksi | `400 BAD_REQUEST` | Tidak ada perubahan saldo |
+| `amount <= 0` atau pecahan desimal dikirim ke `addFunds` / `deductFunds` | Divalidasi oleh `toIdrInt(amount, 'EXACT')` sebelum transaksi | `400 BAD_REQUEST` | Tidak ada perubahan saldo |
 | Dompet belum terdaftar untuk `shopId` | `getWallet` / `addFunds` melempar exception (di event handler dicatat `logger.warn`) | `404 WALLET_NOT_FOUND` | Tidak ada perubahan state |
 | Saldo kurang saat `deductFunds` (`balance < amount`) | Validasi di dalam `$transaction` setelah `FOR UPDATE` | `400 BAD_REQUEST` ("Saldo tidak mencukupi") | Transaksi di-rollback atomik |
 | Non-admin mencoba membaca `GET /wallets/:shopId` milik toko lain | Ditolak `PermissionsGuard` (tenant-specific) dan cek `userShop.id !== shopId` | `403 INSUFFICIENT_PERMISSION` / `403 FORBIDDEN` | Tidak ada kebocoran data |

@@ -119,7 +119,8 @@ expectedSignature = SHA512(order_id + status_code + gross_amount + MIDTRANS_SERV
 Setelah baris `Payment` ditemukan (`404 PAYMENT_NOT_FOUND` jika tidak ada), sistem menjalankan `isGatewayAmountMatched(grossAmount, payment.amount)`:
 
 - Mengonversi nilai gateway dan `payment.amount` ke `Decimal` (`decimal.js`).
-- Menolak nilai `NaN`, non-positif (`<= 0`), atau selisih absolut `>= Rp 0.01` (`gwDecimal.minus(expectedDecimal).abs().lt(new Decimal('0.01'))`).
+- Menolak nilai `NaN`, non-positif (`<= 0`), atau ketidakcocokan nominal (`!gwDecimal.eq(expectedDecimal)` — mewajibkan kesamaan eksak integer IDR, kecuali jalur rekonsiliasi admin teraudit dengan `allowRoundingVariance: true` dan `1 <= |roundingAdjustment| <= 2`).
+- Saat settlement berhasil (`PAID`), `reconcilePaymentStatus()` mencatat permanen `Payment.gatewayGrossAmount` (`Decimal(15,0)`) dan `Payment.roundingAdjustment` (`ROUND_HALF_UP(gatewayGross) - expectedAmount`) ke database dan `PaymentLog.rawData`.
 - Jika tidak cocok:
   1. Menulis catatan forensik ke `PaymentLog` dengan `status: 'amount_mismatch_alert'` dan `rawData: callbackData`.
   2. Melempar `400 BAD_REQUEST` (`Nominal pembayaran gateway tidak sesuai dengan tagihan sistem`).
