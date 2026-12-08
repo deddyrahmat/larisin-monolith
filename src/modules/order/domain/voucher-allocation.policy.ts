@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { allocateProrataIdr, toIdrNumber } from '../../../core/domain/idr-money.policy.js';
 
 /**
  * Pure Domain Policy for Item-Level & SubOrder-Level Prorata Voucher Discount Allocation.
@@ -52,34 +53,12 @@ export function allocateVoucherDiscountProrata(params: {
     };
   }
 
-  interface EligibleEntry {
-    key: string;
-    shopId: string;
-    subtotal: Decimal;
-    originalIndex: number;
-    floorAmount: Decimal;
-    remainderFraction: Decimal;
-  }
-
-  const eligibleEntries: EligibleEntry[] = [];
-  let eligibleSubtotal = new Decimal(0);
-
-  for (let i = 0; i < params.items.length; i += 1) {
-    const item = params.items[i];
-    const sub = new Decimal(item.subtotal || 0);
-    if (!item.isEligible || sub.lte(0)) continue;
-    eligibleSubtotal = eligibleSubtotal.plus(sub);
-    eligibleEntries.push({
-      key: item.key,
-      shopId: item.shopId,
-      subtotal: sub,
-      originalIndex: i,
-      floorAmount: new Decimal(0),
-      remainderFraction: new Decimal(0),
-    });
-  }
-
-  if (eligibleSubtotal.lte(0) || eligibleEntries.length === 0) {
+  const eligibleSubtotal = params.items.reduce(
+    (sum, item) =>
+      item.isEligible ? sum.plus(new Decimal(item.subtotal || 0).floor()) : sum,
+    new Decimal(0),
+  );
+  if (eligibleSubtotal.lte(0)) {
     return {
       itemDiscounts,
       shopDiscounts,
@@ -87,46 +66,23 @@ export function allocateVoucherDiscountProrata(params: {
     };
   }
 
-  // Never allocate more than total eligible subtotal
-  const effectiveDiscount = Decimal.min(rawTotalDiscount, eligibleSubtotal.floor());
-
-  let allocatedSum = new Decimal(0);
-  for (const entry of eligibleEntries) {
-    const exact = entry.subtotal.times(effectiveDiscount).dividedBy(eligibleSubtotal);
-    const floored = Decimal.min(exact.floor(), entry.subtotal.floor());
-    entry.floorAmount = floored;
-    entry.remainderFraction = exact.minus(floored);
-    allocatedSum = allocatedSum.plus(floored);
-  }
-
-  let remainderRupiah = effectiveDiscount.minus(allocatedSum).toNumber();
-
-  // Distribute integer rupiah remainder via Largest Remainder Method
-  // Deterministic tie-breaker: higher remainderFraction -> higher subtotal -> earlier index
-  if (remainderRupiah > 0) {
-    const ranked = [...eligibleEntries].sort((a, b) => {
-      const fracDiff = b.remainderFraction.comparedTo(a.remainderFraction);
-      if (fracDiff !== 0) return fracDiff;
-      const subDiff = b.subtotal.comparedTo(a.subtotal);
-      if (subDiff !== 0) return subDiff;
-      return a.originalIndex - b.originalIndex;
-    });
-
-    for (const entry of ranked) {
-      if (remainderRupiah <= 0) break;
-      if (entry.floorAmount.lt(entry.subtotal.floor())) {
-        entry.floorAmount = entry.floorAmount.plus(1);
-        remainderRupiah -= 1;
-      }
-    }
-  }
+  const allocation = allocateProrataIdr({
+    items: params.items.map((item) => ({
+      key: item.key,
+      weight: item.subtotal,
+      maxAllocation: item.subtotal,
+      isEligible: item.isEligible,
+    })),
+    totalAmount: Decimal.min(rawTotalDiscount, eligibleSubtotal),
+  });
 
   let totalAllocated = new Decimal(0);
-  for (const entry of eligibleEntries) {
-    itemDiscounts.set(entry.key, entry.floorAmount);
-    const prevShop = shopDiscounts.get(entry.shopId) ?? new Decimal(0);
-    shopDiscounts.set(entry.shopId, prevShop.plus(entry.floorAmount));
-    totalAllocated = totalAllocated.plus(entry.floorAmount);
+  for (const item of params.items) {
+    const itemAllocation = allocation.allocations.get(item.key) ?? new Decimal(0);
+    itemDiscounts.set(item.key, itemAllocation);
+    const prevShop = shopDiscounts.get(item.shopId) ?? new Decimal(0);
+    shopDiscounts.set(item.shopId, prevShop.plus(itemAllocation));
+    totalAllocated = totalAllocated.plus(itemAllocation);
   }
 
   return {
@@ -154,18 +110,27 @@ export function resolveSubOrderAllocatedDiscount(params: {
     params.subOrderDiscountAmount !== null &&
     params.subOrderDiscountAmount !== undefined
   ) {
-    return Math.max(0, Number(params.subOrderDiscountAmount));
+    return Math.max(0, toIdrNumber(params.subOrderDiscountAmount, 'HALF_UP'));
   }
 
-  const parentDiscount = Number(params.parentDiscountAmount || 0);
-  if (parentDiscount <= 0) {
+  const parentDiscount = new Decimal(params.parentDiscountAmount || 0);
+  if (parentDiscount.lte(0)) {
     return 0;
   }
 
-  const subTotal = Number(params.subOrderSubtotal || 0);
-  const parentSub = Number(params.parentSubtotal || 0);
-  if (parentSub > 0) {
-    return Math.max(0, Math.round((subTotal / parentSub) * parentDiscount));
+  const subTotal = new Decimal(params.subOrderSubtotal || 0);
+  const parentSub = new Decimal(params.parentSubtotal || 0);
+  if (parentSub.gt(0)) {
+    return Math.max(0, subTotal.times(parentDiscount).dividedBy(parentSub).floor().toNumber());
   }
-  return Math.max(0, parentDiscount);
+  return Math.max(0, parentDiscount.floor().toNumber());
+}
+
+export function resolveItemRefundableAmount(params: {
+  itemSubtotal: Decimal | number | string;
+  itemAllocatedDiscount: Decimal | number | string | null | undefined;
+}): number {
+  const subtotal = toIdrNumber(params.itemSubtotal, 'EXACT');
+  const discount = toIdrNumber(params.itemAllocatedDiscount ?? 0, 'HALF_UP');
+  return Math.max(0, subtotal - discount);
 }

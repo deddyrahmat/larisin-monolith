@@ -110,13 +110,13 @@ model SellerWallet {
   id                      String      @id @default(cuid())
   shopId                  String      @unique
   tier                    WalletTier  @default(BASIC)
-  balance                 Decimal     @default(0)         @db.Decimal(15, 2)
-  frozenBalance           Decimal     @default(0)         @db.Decimal(15, 2)
-  totalEarnings           Decimal     @default(0)         @db.Decimal(15, 2)
-  totalWithdrawn          Decimal     @default(0)         @db.Decimal(15, 2)
+  balance                 Decimal     @default(0)         @db.Decimal(15, 0)
+  frozenBalance           Decimal     @default(0)         @db.Decimal(15, 0)
+  totalEarnings           Decimal     @default(0)         @db.Decimal(15, 0)
+  totalWithdrawn          Decimal     @default(0)         @db.Decimal(15, 0)
   // Limit bulanan untuk tier BASIC
-  monthlyWithdrawalLimit  Decimal?    @db.Decimal(15, 2)
-  monthlyWithdrawnAmount  Decimal     @default(0)         @db.Decimal(15, 2)
+  monthlyWithdrawalLimit  Decimal?    @db.Decimal(15, 0)
+  monthlyWithdrawnAmount  Decimal     @default(0)         @db.Decimal(15, 0)
   currentMonthYear        String?
 
   shop         Shop                @relation(fields: [shopId], references: [id], onDelete: Cascade)
@@ -139,7 +139,7 @@ model WalletTransaction {
   id              String          @id @default(cuid())
   walletId        String
   transactionType TransactionType
-  amount          Decimal         @db.Decimal(15, 2)
+  amount          Decimal         @db.Decimal(15, 0)
   description     String
   referenceId     String?         @unique // ID dari suborder atau withdrawal
 
@@ -166,7 +166,7 @@ model Withdrawal {
   id     String           @id @default(cuid())
   walletId String
   shopId String
-  amount Decimal          @db.Decimal(15, 2)
+  amount Decimal          @db.Decimal(15, 0)
   status WithdrawalStatus @default(PENDING)
 
   // Bank Details Snapshot

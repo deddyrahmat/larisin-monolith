@@ -16,8 +16,10 @@ model Payment {
   orderId           String   @unique
   userId            String
   
-  // Amount
-  amount            Float
+  // Zero-decimal IDR amounts
+  amount            Decimal      @db.Decimal(15, 0)
+  gatewayGrossAmount Decimal?    @db.Decimal(15, 0)
+  roundingAdjustment Int         @default(0)
   
   // Payment Method
   paymentMethod     String   @default("bank_transfer") // bank_transfer, e_wallet, card, etc
@@ -46,6 +48,7 @@ model Payment {
   
   // Logs
   logs              PaymentLog[]
+  refunds           Refund[]
 
   @@index([orderId])
   @@index([userId])
@@ -86,7 +89,7 @@ model Refund {
   paymentId     String
   
   // Refund Details
-  amount        Float
+  amount        Decimal      @db.Decimal(15, 0)
   reason        String
   status        RefundStatus @default(PENDING)
   
@@ -95,6 +98,8 @@ model Refund {
   
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+
+  payment       Payment      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
 
   @@index([paymentId])
 }

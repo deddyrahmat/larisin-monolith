@@ -200,4 +200,20 @@ void describe('Voucher Eligibility Pure Domain Policy (2026)', () => {
     assert.equal(res.eligible, true);
     assert.equal(res.discountAmount.toNumber(), 12000);
   });
+
+  void it('fails closed with Rp 0 discount when PERCENTAGE voucher lacks positive maxDiscountAmount', () => {
+    const res = evaluateVoucherEligibility({
+      voucher: makeSubject({
+        discountPercent: 15,
+        maxDiscountAmount: null,
+        minPurchase: 100000,
+      }),
+      items: [{ productId: 'p1', quantity: 1, unitPrice: 200000 }],
+      resolvedAllowedCategoryIds: new Set(),
+      targetCategoryNames: [],
+      now: NOW,
+    });
+    assert.equal(res.eligible, true);
+    assert.equal(res.discountAmount.toNumber(), 0);
+  });
 });

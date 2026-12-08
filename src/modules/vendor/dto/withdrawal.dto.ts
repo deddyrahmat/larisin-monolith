@@ -18,6 +18,8 @@ export class CreateWithdrawalDto {
 
   @Type(() => Number)
   @IsNotEmpty()
+  @IsInt({ message: 'Nominal penarikan harus bilangan bulat Rupiah' })
+  @Min(100000)
   amount!: number;
 
   @IsString()

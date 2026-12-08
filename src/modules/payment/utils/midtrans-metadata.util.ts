@@ -1,5 +1,6 @@
 import { PaymentStatus } from '@prisma/client-payment';
 import { Decimal } from 'decimal.js';
+import { computeRoundingAdjustment } from '../../../core/domain/idr-money.policy.js';
 
 export interface PaymentMetadataSnapshot {
   paymentMethod: string;
@@ -12,6 +13,48 @@ export interface PaymentMetadataSnapshot {
 export interface RefundDestinationMeta {
   destinationLabel: string;
   estimatedSla: string;
+}
+
+export function serializePayment<T extends Record<string, any>>(payment: T) {
+  return {
+    ...payment,
+    amount: Number(payment.amount),
+    gatewayGrossAmount:
+      payment.gatewayGrossAmount === null || payment.gatewayGrossAmount === undefined
+        ? null
+        : Number(payment.gatewayGrossAmount),
+    roundingAdjustment: Number(payment.roundingAdjustment ?? 0),
+  };
+}
+
+export function serializeRefund<T extends Record<string, any>>(refund: T) {
+  return {
+    ...refund,
+    amount: Number(refund.amount),
+  };
+}
+
+export function parseMidtransGrossAmount(raw: unknown): Decimal | null {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  try {
+    const amount = new Decimal(String(raw).trim());
+    return amount.isFinite() && amount.gt(0) ? amount : null;
+  } catch {
+    return null;
+  }
+}
+
+export function calculateGatewayRoundingAdjustment(
+  gatewayGrossAmount: unknown,
+  expectedAmount: Decimal | number | string,
+): number | null {
+  const gatewayAmount = parseMidtransGrossAmount(gatewayGrossAmount);
+  if (!gatewayAmount) return null;
+  try {
+    return computeRoundingAdjustment(gatewayAmount, expectedAmount);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -76,11 +119,11 @@ export function isMidtransSettlementConfirmed(
 
 /**
  * Validates gateway gross_amount against expected internal amount using Decimal precision.
- * Rejects NaN, non-positive values, or discrepancies >= Rp 0.01.
+ * Requires exact amount parity and rejects NaN or non-positive values.
  */
 export function isGatewayAmountMatched(
   gatewayGrossAmount: unknown,
-  expectedAmount: number,
+  expectedAmount: Decimal | number | string,
 ): boolean {
   if (
     gatewayGrossAmount === undefined ||
@@ -99,7 +142,7 @@ export function isGatewayAmountMatched(
     if (gwDecimal.lte(0) || expectedDecimal.lte(0)) {
       return false;
     }
-    return gwDecimal.minus(expectedDecimal).abs().lt(new Decimal('0.01'));
+    return gwDecimal.eq(expectedDecimal);
   } catch {
     return false;
   }

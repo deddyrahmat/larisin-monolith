@@ -16,9 +16,13 @@ import {
   AdminRefundQueryDto,
   CreateAdminRefundDto,
 } from '../dto/admin-payment-query.dto.js';
-import { OrderPaymentRefundSummary } from '../contract/payment.contract.js';
+import {
+  OrderPaymentRefundSummary,
+  OrderPaymentReconciliationSummary,
+} from '../contract/payment.contract.js';
 import {
   buildDateRangeFilter,
+  calculateGatewayRoundingAdjustment,
   extractMidtransPaymentMetadata,
   isGatewayAmountMatched,
   isMidtransSettlementConfirmed,
@@ -100,7 +104,7 @@ export class PaymentAdminService {
     const countsMap = mapStatusCounts(statusCounts);
 
     const summary = {
-      totalGmv: paidAggregate._sum.amount || 0,
+      totalGmv: Number(paidAggregate._sum.amount || 0),
       paidCount: countsMap['PAID'] || 0,
       pendingCount: countsMap['PENDING'] || 0,
       failedCount: countsMap['FAILED'] || 0,
@@ -110,7 +114,13 @@ export class PaymentAdminService {
     };
 
     return {
-      data: payments,
+      data: payments.map((payment) => ({
+        ...payment,
+        amount: Number(payment.amount),
+        gatewayGrossAmount:
+          payment.gatewayGrossAmount === null ? null : Number(payment.gatewayGrossAmount),
+        roundingAdjustment: Number(payment.roundingAdjustment ?? 0),
+      })),
       meta: createPaginationMeta(total, page, limit),
       summary,
     };
@@ -160,20 +170,41 @@ export class PaymentAdminService {
     );
     const amountMatch = isGatewayAmountMatched(
       gatewayStatus?.gross_amount,
+      Number(payment.amount),
+    );
+    const roundingDifference = calculateGatewayRoundingAdjustment(
+      gatewayStatus?.gross_amount,
       payment.amount,
     );
     const canReconcile = isSettlement && amountMatch && payment.status !== 'PAID';
+    const canReconcileWithVariance =
+      isSettlement &&
+      !fraudChallenge &&
+      payment.status !== 'PAID' &&
+      roundingDifference !== null &&
+      Math.abs(roundingDifference) >= 1 &&
+      Math.abs(roundingDifference) <= 2;
 
     return {
-      internalPayment: payment,
+      internalPayment: {
+        ...payment,
+        amount: Number(payment.amount),
+        gatewayGrossAmount:
+          payment.gatewayGrossAmount === null ? null : Number(payment.gatewayGrossAmount),
+        roundingAdjustment: Number(payment.roundingAdjustment ?? 0),
+      },
       gatewayStatus,
       matchStatus: {
         amountMatch,
         isSettlement,
         fraudChallenge,
         canReconcile,
+        roundingDifference,
+        canReconcileWithVariance,
         recommendedAction: canReconcile
           ? 'SETTLE_AS_PAID'
+          : canReconcileWithVariance
+            ? 'SETTLE_WITH_ROUNDING_ADJUSTMENT'
           : payment.status === 'PAID'
             ? 'ALREADY_PAID'
             : fraudChallenge
@@ -231,7 +262,17 @@ export class PaymentAdminService {
       );
     }
 
-    if (!isGatewayAmountMatched(gatewayStatus?.gross_amount, payment.amount)) {
+    const roundingDifference = calculateGatewayRoundingAdjustment(
+      gatewayStatus?.gross_amount,
+      payment.amount,
+    );
+    const amountMatches = isGatewayAmountMatched(
+      gatewayStatus?.gross_amount,
+      Number(payment.amount),
+    );
+    const varianceAllowed =
+      roundingDifference !== null && Math.abs(roundingDifference) >= 1 && Math.abs(roundingDifference) <= 2;
+    if (!amountMatches && !varianceAllowed) {
       throw new BadRequestAppException(
         `Nominal di bank (Rp ${gatewayStatus?.gross_amount || 0}) tidak cocok dengan nominal tagihan sistem (Rp ${payment.amount})`,
         ErrorCode.BAD_REQUEST,
@@ -240,6 +281,7 @@ export class PaymentAdminService {
             ? Number.parseFloat(gatewayStatus.gross_amount)
             : 0,
           paymentAmount: payment.amount,
+          roundingDifference,
         },
       );
     }
@@ -260,6 +302,7 @@ export class PaymentAdminService {
         paidAtOverride: gatewayStatus.settlement_time
           ? new Date(gatewayStatus.settlement_time)
           : new Date(),
+        allowRoundingVariance: varianceAllowed && !amountMatches,
       },
     );
   }
@@ -316,7 +359,7 @@ export class PaymentAdminService {
     const countsMap = mapStatusCounts(statusCounts);
 
     const summary = {
-      totalRefundAmount: amountAggregate._sum.amount || 0,
+      totalRefundAmount: Number(amountAggregate._sum.amount || 0),
       processedCount: countsMap['PROCESSED'] || 0,
       pendingCount: countsMap['PENDING'] || 0,
       approvedCount: countsMap['APPROVED'] || 0,
@@ -326,7 +369,10 @@ export class PaymentAdminService {
     };
 
     return {
-      data: refunds,
+      data: refunds.map((refund) => ({
+        ...refund,
+        amount: Number(refund.amount),
+      })),
       meta: createPaginationMeta(total, page, limit),
       summary,
     };
@@ -413,7 +459,7 @@ export class PaymentAdminService {
           refund: matchedRefund
             ? {
                 id: matchedRefund.id,
-                amount: matchedRefund.amount,
+                amount: Number(matchedRefund.amount),
                 status: (matchedRefund.status as any) || 'PROCESSED',
                 transactionId: matchedRefund.transactionId,
                 reason: matchedRefund.reason,
@@ -430,5 +476,41 @@ export class PaymentAdminService {
     }
 
     return map;
+  }
+
+  async getPaymentsReconciliationByOrderIds(
+    orderIds: string[],
+  ): Promise<Map<string, OrderPaymentReconciliationSummary>> {
+    const uniqueIds = Array.from(new Set(orderIds.filter(Boolean)));
+    const result = new Map<string, OrderPaymentReconciliationSummary>();
+    if (uniqueIds.length === 0) return result;
+
+    const payments = await this.prisma.payment.findMany({
+      where: { orderId: { in: uniqueIds } },
+      select: {
+        id: true,
+        orderId: true,
+        amount: true,
+        gatewayGrossAmount: true,
+        roundingAdjustment: true,
+        paymentMethod: true,
+        status: true,
+      },
+    });
+    for (const payment of payments) {
+      result.set(payment.orderId, {
+        orderId: payment.orderId,
+        paymentId: payment.id,
+        amount: Number(payment.amount),
+        gatewayGrossAmount:
+          payment.gatewayGrossAmount === null
+            ? null
+            : Number(payment.gatewayGrossAmount),
+        roundingAdjustment: Number(payment.roundingAdjustment ?? 0),
+        paymentMethod: payment.paymentMethod,
+        status: payment.status,
+      });
+    }
+    return result;
   }
 }

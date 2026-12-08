@@ -73,7 +73,7 @@ export class CreateVoucherDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsInt({ message: 'Nominal potongan harus berupa bilangan bulat Rupiah' })
   @Min(0, { message: 'Nominal potongan tidak boleh negatif' })
   discountAmount?: number;
 
@@ -86,13 +86,13 @@ export class CreateVoucherDto {
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsInt({ message: 'Batas maksimal potongan harus berupa bilangan bulat Rupiah' })
   @Min(1000, { message: 'Batas maksimal potongan minimal Rp 1.000' })
   maxDiscountAmount?: number | null;
 
   @IsOptional()
   @Type(() => Number)
-  @IsNumber()
+  @IsInt({ message: 'Syarat minimal belanja harus berupa bilangan bulat Rupiah' })
   @Min(0, { message: 'Syarat minimal belanja minimal Rp 0' })
   minPurchase?: number;
 

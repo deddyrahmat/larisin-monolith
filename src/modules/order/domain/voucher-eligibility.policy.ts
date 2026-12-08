@@ -1,4 +1,5 @@
 import { Decimal } from 'decimal.js';
+import { computePercentageVoucherDiscount } from '../../../core/domain/idr-money.policy.js';
 import type {
   VoucherDiscountTypeValue,
   VoucherMinPurchaseBasisValue,
@@ -266,10 +267,14 @@ export function evaluateVoucherEligibility(params: {
   // Discount is ALWAYS calculated & capped against `qualifyingSubtotal` (eligible items only)
   let computedDiscount: Decimal;
   if (voucher.discountType === 'PERCENTAGE') {
-    const pct = new Decimal(voucher.discountPercent || 0);
-    const rawPercentDiscount = qualifyingSubtotal.times(pct).dividedBy(100).floor();
-    const maxCap = new Decimal(voucher.maxDiscountAmount || 0);
-    computedDiscount = Decimal.min(rawPercentDiscount, maxCap, qualifyingSubtotal.floor());
+    const cap = new Decimal(voucher.maxDiscountAmount ?? 0).floor();
+    computedDiscount = cap.lte(0)
+      ? new Decimal(0)
+      : computePercentageVoucherDiscount(
+          qualifyingSubtotal,
+          voucher.discountPercent || 0,
+          cap,
+        );
   } else {
     const fixed = new Decimal(voucher.discountAmount || 0).floor();
     computedDiscount = Decimal.min(fixed, qualifyingSubtotal.floor());

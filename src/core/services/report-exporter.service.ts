@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import ExcelJS from 'exceljs';
+import { toIdrNumber } from '../domain/idr-money.policy.js';
 
 export interface ReportColumnConfig<T = any> {
   key: string;
@@ -192,9 +193,12 @@ export class ReportExporterService {
 
         // Formatting tipe data
         if (col.format === 'currency') {
-          const num = typeof val === 'number' ? val : parseFloat(String(val) || '0');
-          cell.value = isNaN(num) ? 0 : num;
-          cell.numFmt = '"Rp"#,##0';
+          if (val === null || val === undefined || val === '') {
+            cell.value = null;
+          } else {
+            cell.value = toIdrNumber(val as number | string, 'EXACT');
+            cell.numFmt = '"Rp"#,##0';
+          }
         } else if (col.format === 'number') {
           const num = typeof val === 'number' ? val : parseFloat(String(val) || '0');
           cell.value = isNaN(num) ? 0 : num;
@@ -254,6 +258,12 @@ export class ReportExporterService {
         .map((col) => {
           const raw = (item as any)?.[col.key];
           const val = col.render ? col.render(raw, item, index) : raw;
+          if (col.format === 'currency') {
+            if (val === null || val === undefined || val === '') {
+              return '""';
+            }
+            return `"${toIdrNumber(val as number | string, 'EXACT')}"`;
+          }
           return `"${this.escapeCsv(val ?? '')}"`;
         })
         .join(',');

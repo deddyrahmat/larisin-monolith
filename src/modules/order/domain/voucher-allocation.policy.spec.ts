@@ -8,7 +8,7 @@ import {
 
 void describe('Voucher Prorata Allocation Pure Domain Policy (Zero-Drift Ledger)', () => {
   void it('splits indivisible discount using Largest Remainder Method with Rp 0 rounding drift', () => {
-    // 25.000 split across 3 equal items (100.000 each) -> 8.334 + 8.333 + 8.333 = 25.000
+    // Equal remainders go to the last item: 8.333 + 8.333 + 8.334 = 25.000
     const res = allocateVoucherDiscountProrata({
       items: [
         { key: 'shopA:0', shopId: 'shopA', subtotal: new Decimal(100000), isEligible: true },
@@ -19,11 +19,11 @@ void describe('Voucher Prorata Allocation Pure Domain Policy (Zero-Drift Ledger)
     });
 
     assert.equal(res.totalAllocated.toNumber(), 25000);
-    assert.equal(res.itemDiscounts.get('shopA:0')?.toNumber(), 8334);
+    assert.equal(res.itemDiscounts.get('shopA:0')?.toNumber(), 8333);
     assert.equal(res.itemDiscounts.get('shopA:1')?.toNumber(), 8333);
-    assert.equal(res.itemDiscounts.get('shopB:2')?.toNumber(), 8333);
-    assert.equal(res.shopDiscounts.get('shopA')?.toNumber(), 16667);
-    assert.equal(res.shopDiscounts.get('shopB')?.toNumber(), 8333);
+    assert.equal(res.itemDiscounts.get('shopB:2')?.toNumber(), 8334);
+    assert.equal(res.shopDiscounts.get('shopA')?.toNumber(), 16666);
+    assert.equal(res.shopDiscounts.get('shopB')?.toNumber(), 8334);
     assert.equal(
       (res.shopDiscounts.get('shopA')?.toNumber() ?? 0) +
         (res.shopDiscounts.get('shopB')?.toNumber() ?? 0),

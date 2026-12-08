@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsEnum, IsArray, IsNumber, Min } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsEnum, IsArray, IsNumber, IsInt, Min } from 'class-validator';
 
 export enum DisputeSolutionTypeDto {
   REFUND_ONLY = 'REFUND_ONLY',
@@ -57,11 +57,13 @@ export class CreateSubOrderDisputeDto {
   evidenceVideoUrl?: string;
 
   @IsNumber()
+  @IsInt({ message: 'Nominal refund harus berupa bilangan bulat Rupiah' })
   @Min(0)
   @IsOptional()
   requestedRefundAmount?: number;
 
   @IsNumber()
+  @IsInt({ message: 'Nominal refund harus berupa bilangan bulat Rupiah' })
   @Min(0)
   @IsOptional()
   requestedAmount?: number; // Fallback jika frontend mengirim requestedAmount

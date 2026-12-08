@@ -11,6 +11,8 @@ import { PaymentPrismaService } from '../repository/payment-prisma.service.js';
 import { MidtransService } from './midtrans.service.js';
 import { CreateRefundDto } from '../dto/payment.dto.js';
 import { CreateAdminRefundDto } from '../dto/admin-payment-query.dto.js';
+import { toIdrInt } from '../../../core/domain/idr-money.policy.js';
+import { serializeRefund } from '../utils/midtrans-metadata.util.js';
 
 export interface ExecuteClosedLoopRefundInput {
   paymentId: string;
@@ -42,8 +44,20 @@ export class PaymentRefundService {
    * - Phase 4: Emits post-commit `payment.refund_processed` event.
    */
   async executeClosedLoopRefund(input: ExecuteClosedLoopRefundInput) {
-    const requestedDecimal = new Decimal(String(input.requestedAmount));
-    if (!requestedDecimal.isFinite() || requestedDecimal.lte(0)) {
+    let requestedDecimal: Decimal;
+    try {
+      requestedDecimal = toIdrInt(
+        input.requestedAmount,
+        input.clampToRemaining ? 'FLOOR' : 'EXACT',
+      );
+    } catch {
+      throw new BadRequestAppException(
+        'Nominal refund harus berupa bilangan bulat Rupiah',
+        ErrorCode.BAD_REQUEST,
+        { paymentId: input.paymentId, requestedAmount: input.requestedAmount },
+      );
+    }
+    if (requestedDecimal.lte(0)) {
       throw new BadRequestAppException(
         'Nominal refund harus lebih besar dari Rp 0',
         ErrorCode.BAD_REQUEST,
@@ -142,7 +156,7 @@ export class PaymentRefundService {
       const reservedRefund = await tx.refund.create({
         data: {
           paymentId: payment.id,
-          amount: effectiveAmount.toNumber(),
+          amount: toIdrInt(effectiveAmount, 'EXACT'),
           reason: input.reason,
           status: 'PENDING',
           transactionId: initialRefundKey,
@@ -168,7 +182,7 @@ export class PaymentRefundService {
       this.logger.log(
         `[Idempotent Refund] Returning existing refund id=${reservation.refund.id} for key=${input.idempotencyKey}`,
       );
-      return reservation.refund;
+      return serializeRefund(reservation.refund);
     }
 
     if (reservation.skipped) {
@@ -197,7 +211,7 @@ export class PaymentRefundService {
       try {
         const result = (await this.midtransService.refundTransaction(
           payment.transactionId,
-          Math.round(effectiveAmount),
+          effectiveAmount,
           initialRefundKey,
         )) as any;
         if (result?.refund_key) {
@@ -257,7 +271,7 @@ export class PaymentRefundService {
       timestamp: new Date().toISOString(),
     });
 
-    return finalizedRefund;
+    return serializeRefund(finalizedRefund);
   }
 
   /**

@@ -25,6 +25,7 @@ import {
 } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
 import { OtpPurpose } from '../../notification/dto/otp.dto.js';
+import { toIdrInt } from '../../../core/domain/idr-money.policy.js';
 
 @Injectable()
 export class WithdrawalService {
@@ -162,7 +163,16 @@ export class WithdrawalService {
       throw new BadRequestAppException('Data rekening bank tidak lengkap', ErrorCode.BAD_REQUEST);
     }
 
-    const amountDecimal = new Decimal(amount.toString());
+    let amountDecimal: Decimal;
+    try {
+      amountDecimal = toIdrInt(amount, 'EXACT');
+    } catch {
+      throw new BadRequestAppException(
+        'Nominal penarikan harus berupa bilangan bulat Rupiah',
+        ErrorCode.BAD_REQUEST,
+        { shopId, amount },
+      );
+    }
     const minWithdrawal = new Decimal(100000); // Rp 100.000 (Standar withdrawal-system doc)
     const bufferBalance = new Decimal(600000); // Rp 600.000 (Deposito Wajib / Buffer Balance)
 

@@ -31,6 +31,13 @@ import type {
 import { InternalShippingService } from './internal-shipping.service.js';
 import { VoucherService } from './voucher.service.js';
 import { resolveSubOrderAllocatedDiscount } from '../domain/voucher-allocation.policy.js';
+import { calculateCheckoutPricing } from '../domain/order-pricing.policy.js';
+import {
+  allocateProrataIdr,
+  computeDiscountedUnitPrice,
+  toIdrInt,
+  toIdrNumber,
+} from '../../../core/domain/idr-money.policy.js';
 import { createPaginationMeta } from '../../../core/utils/pagination.js';
 import {
   VendorTopProductsQueryDto,
@@ -124,56 +131,6 @@ export class ParentOrderService {
   }
 
   /**
-   * Menghitung total order per toko beserta admin fee dinamis (dari PlatformSettings, default 2%).
-   */
-  private calculateOrderTotals(
-    itemsByShop: Map<string, any[]>,
-    shippingByShop: Map<string, number>,
-    adminFeePercent: Decimal = new Decimal(2),
-  ) {
-    let subtotal = new Decimal(0);
-    let totalShippingCost = new Decimal(0);
-    let totalAdminFee = new Decimal(0);
-
-    const shopTotals = new Map<
-      string,
-      { subtotal: Decimal; shippingCost: Decimal; adminFee: Decimal }
-    >();
-
-    for (const [shopId, items] of itemsByShop.entries()) {
-      let shopSubtotal = new Decimal(0);
-
-      for (const item of items) {
-        const itemTotal = new Decimal(item.price).times(item.quantity);
-        shopSubtotal = shopSubtotal.plus(itemTotal);
-        subtotal = subtotal.plus(itemTotal);
-      }
-
-      const shippingCost = new Decimal(shippingByShop.get(shopId) ?? 0);
-      const adminFee = shopSubtotal.times(adminFeePercent).dividedBy(100);
-
-      shopTotals.set(shopId, {
-        subtotal: shopSubtotal,
-        shippingCost,
-        adminFee,
-      });
-
-      totalShippingCost = totalShippingCost.plus(shippingCost);
-      totalAdminFee = totalAdminFee.plus(adminFee);
-    }
-
-    const totalAmount = subtotal.plus(totalShippingCost);
-
-    return {
-      subtotal,
-      totalShippingCost,
-      totalAdminFee,
-      totalAmount,
-      shopTotals,
-    };
-  }
-
-  /**
    * Membuat ParentOrder dan SubOrder untuk multi-vendor checkout.
    *
    * Flow:
@@ -203,18 +160,16 @@ export class ParentOrderService {
     for (const item of createParentOrderDto.items || []) {
       const realProd = productMap.get(item.productId);
       if (realProd) {
-        let realPrice = new Decimal(realProd.price);
-        if (realProd.discountPercent && realProd.discountPercent > 0) {
-          realPrice = realPrice
-            .times(100 - realProd.discountPercent)
-            .dividedBy(100);
-        }
-        if (Math.abs(Number(realPrice) - Number(item.price)) > 1) {
+        const realPrice = computeDiscountedUnitPrice(
+          realProd.price,
+          realProd.discountPercent || 0,
+        );
+        if (Number(realPrice) !== Number(item.price)) {
           this.logger.warn(
-            `[Anti-Price Tampering] Item ${item.productId} client price ${item.price} overridden with catalog price ${realPrice}`,
+            `[Anti-Price Tampering] Item ${item.productId} client price ${item.price} overridden with catalog price ${realPrice.toString()}`,
           );
-          item.price = Number(realPrice);
         }
+        item.price = realPrice.toNumber();
         if (!item.productName && realProd.name) {
           item.productName = realProd.name;
         }
@@ -305,14 +260,23 @@ export class ParentOrderService {
           );
         } else if (matchedCost !== null) {
           // Gunakan harga real untuk keamanan
-          shippingByShop.set(selection.shopId, matchedCost);
+          shippingByShop.set(
+            selection.shopId,
+            toIdrNumber(matchedCost, 'HALF_UP'),
+          );
         } else {
-          shippingByShop.set(selection.shopId, selection.shippingCost);
+          shippingByShop.set(
+            selection.shopId,
+            toIdrNumber(selection.shippingCost, 'HALF_UP'),
+          );
         }
       } catch (err) {
         if (err instanceof BadRequestException) throw err;
         // Jika API error, fallback ke data user (atau throw error)
-        shippingByShop.set(selection.shopId, selection.shippingCost);
+        shippingByShop.set(
+          selection.shopId,
+          toIdrNumber(selection.shippingCost, 'HALF_UP'),
+        );
       }
     }
 
@@ -334,17 +298,15 @@ export class ParentOrderService {
       );
     }
 
-    // Hitung total keseluruhan
-    const {
-      subtotal,
-      totalShippingCost,
-      totalAdminFee,
-      totalAmount: calculatedTotalAmount,
-      shopTotals,
-    } = this.calculateOrderTotals(
-      itemsByShop,
-      shippingByShop,
-      dynamicAdminFeePercent,
+    const pricingItems = indexedItems.map((item) => ({
+      key: item.__prorataKey,
+      shopId: item.shopId,
+      price: toIdrNumber(item.price, 'HALF_UP'),
+      quantity: item.quantity,
+    }));
+    const subtotal = pricingItems.reduce(
+      (sum, item) => sum.plus(new Decimal(item.price).times(item.quantity)),
+      new Decimal(0),
     );
 
     let discountAmount = new Decimal(0);
@@ -381,10 +343,19 @@ export class ParentOrderService {
       shopDiscounts = preparedVoucher.shopDiscounts;
     }
 
-    const totalAmount = Decimal.max(
-      0,
-      calculatedTotalAmount.minus(discountAmount),
-    );
+    const checkoutPricing = calculateCheckoutPricing({
+      items: pricingItems,
+      shippingByShop,
+      commissionRatePercent: dynamicAdminFeePercent,
+      itemDiscounts,
+    });
+    discountAmount = checkoutPricing.discountAmount;
+    const {
+      totalShippingCost,
+      totalAdminFee,
+      totalAmount,
+      shopTotals,
+    } = checkoutPricing;
 
     // P0-5: Synchronous atomic stock reservation BEFORE persisting orders (anti-overselling / anti-TOCTOU)
     const stockReservationItems: StockReservationItem[] = (
@@ -1284,6 +1255,10 @@ export class ParentOrderService {
       'PACKED',
       'SHIPPED',
       'DELIVERED',
+      'RETURN_REQUESTED',
+      'RETURN_APPROVED',
+      'RETURN_SHIPPED',
+      'DISPUTE_IN_MEDIATION',
     ] as const;
 
     const [todayOrdersAgg, completedOrdersAgg, escrowOrdersAgg, productsCount] =
@@ -1337,8 +1312,9 @@ export class ParentOrderService {
     const todaySubtotal = Number(todayOrdersAgg._sum.subtotal || 0);
     const todayShipping = Number(todayOrdersAgg._sum.shippingCost || 0);
     const todayAdminFee = Number(todayOrdersAgg._sum.adminFeeAmount || 0);
-    const todayNetRevenue = Number(
-      (todaySubtotal + todayShipping - todayAdminFee).toFixed(2),
+    const todayNetRevenue = toIdrNumber(
+      new Decimal(todaySubtotal).plus(todayShipping).minus(todayAdminFee),
+      'EXACT',
     );
 
     const completedSubtotal = Number(completedOrdersAgg._sum.subtotal || 0);
@@ -1350,15 +1326,17 @@ export class ParentOrderService {
     const completedAdminFee = Number(
       completedOrdersAgg._sum.adminFeeAmount || 0,
     );
-    const completedNetRevenue = Number(
-      (completedSubtotal + completedShipping - completedAdminFee).toFixed(2),
+    const completedNetRevenue = toIdrNumber(
+      new Decimal(completedSubtotal).plus(completedShipping).minus(completedAdminFee),
+      'EXACT',
     );
 
     const escrowSubtotal = Number(escrowOrdersAgg._sum.subtotal || 0);
     const escrowShipping = Number(escrowOrdersAgg._sum.shippingCost || 0);
     const escrowAdminFee = Number(escrowOrdersAgg._sum.adminFeeAmount || 0);
-    const escrowNetRevenue = Number(
-      (escrowSubtotal + escrowShipping - escrowAdminFee).toFixed(2),
+    const escrowNetRevenue = toIdrNumber(
+      new Decimal(escrowSubtotal).plus(escrowShipping).minus(escrowAdminFee),
+      'EXACT',
     );
 
     const completedOrdersCount = completedOrdersAgg._count.id || 0;
@@ -1450,8 +1428,8 @@ export class ParentOrderService {
     // Map to array format expected by chart
     return Object.entries(dailySales).map(([day, val]) => ({
       day,
-      total: Number(val.net.toFixed(2)),
-      grossTotal: Number(val.gross.toFixed(2)),
+      total: toIdrNumber(val.net, 'EXACT'),
+      grossTotal: toIdrNumber(val.gross, 'EXACT'),
     }));
   }
 
@@ -1609,9 +1587,9 @@ export class ParentOrderService {
           MAX(soi."productImage") AS "productImage",
           SUM(soi."quantity")::int AS "totalSold",
           SUM(soi."subtotal")::numeric AS "totalRevenue",
-          COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal" / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0)::numeric AS "estimatedCommission",
+          ROUND(COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal"::numeric / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0), 0)::numeric AS "estimatedCommission",
           COUNT(DISTINCT so."id")::int AS "totalOrders",
-          ROUND(AVG(soi."price"), 2)::numeric AS "averagePrice"
+          ROUND(AVG(soi."price"), 0)::numeric AS "averagePrice"
         FROM "sub_order_items" soi
         JOIN "sub_orders" so ON so."id" = soi."subOrderId"
         WHERE ${whereSql}
@@ -1631,7 +1609,7 @@ export class ParentOrderService {
           COUNT(DISTINCT soi."productId")::int AS "uniqueProductsCount",
           COALESCE(SUM(soi."quantity"), 0)::int AS "totalUnitsSold",
           COALESCE(SUM(soi."subtotal"), 0)::numeric AS "totalRevenue",
-          COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal" / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0)::numeric AS "totalCommission"
+          ROUND(COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal"::numeric / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0), 0)::numeric AS "totalCommission"
         FROM "sub_order_items" soi
         JOIN "sub_orders" so ON so."id" = soi."subOrderId"
         WHERE ${whereSql}
@@ -1849,9 +1827,9 @@ export class ParentOrderService {
         MAX(soi."productName") AS "productName",
         SUM(soi."quantity")::int AS "totalSold",
         SUM(soi."subtotal")::numeric AS "totalRevenue",
-        COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal" / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0)::numeric AS "estimatedCommission",
+        ROUND(COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal"::numeric / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0), 0)::numeric AS "estimatedCommission",
         COUNT(DISTINCT so."id")::int AS "totalOrders",
-        ROUND(AVG(soi."price"), 2)::numeric AS "averagePrice"
+        ROUND(AVG(soi."price"), 0)::numeric AS "averagePrice"
       FROM "sub_order_items" soi
       JOIN "sub_orders" so ON so."id" = soi."subOrderId"
       WHERE ${whereSql}
@@ -2040,10 +2018,19 @@ export class ParentOrderService {
       const shippingCost = Number(so.shippingCost || 0);
       const totalAmount = Number(so.totalAmount || subtotal + shippingCost);
       const adminFeeAmount = Number(so.adminFeeAmount || 0);
+      const platformSubsidy = resolveSubOrderAllocatedDiscount({
+        subOrderDiscountAmount: so.discountAmount,
+        subOrderSubtotal: so.subtotal,
+        parentDiscountAmount: so.parentOrder?.discountAmount,
+        parentSubtotal: so.parentOrder?.subtotal,
+      });
       const isCancelledOrReturned = ['CANCELLED', 'RETURNED'].includes(so.status);
       const netPayoutAmount = isCancelledOrReturned
         ? 0
-        : Number((subtotal + shippingCost - adminFeeAmount).toFixed(2));
+        : toIdrNumber(
+            new Decimal(subtotal).plus(shippingCost).minus(adminFeeAmount),
+            'EXACT',
+          );
       const settlementStatus =
         so.status === 'COMPLETED'
           ? 'Sudah Cair ke Dompet'
@@ -2064,6 +2051,8 @@ export class ParentOrderService {
         subtotal,
         shippingCost,
         totalAmount,
+        platformSubsidy,
+        buyerPaidAmount: Math.max(0, subtotal + shippingCost - platformSubsidy),
         adminFeeAmount: isCancelledOrReturned ? 0 : adminFeeAmount,
         netPayoutAmount,
         courierName: so.courierName || '-',
@@ -2082,6 +2071,8 @@ export class ParentOrderService {
       { key: 'subtotal', header: 'Subtotal Produk (Rp)', width: 22, align: 'right', format: 'currency' },
       { key: 'shippingCost', header: 'Ongkos Kirim (Rp)', width: 18, align: 'right', format: 'currency' },
       { key: 'totalAmount', header: 'Total Pembayaran Gross (Rp)', width: 26, align: 'right', format: 'currency' },
+      { key: 'platformSubsidy', header: 'Subsidi Voucher Platform (Rp)', width: 28, align: 'right', format: 'currency' },
+      { key: 'buyerPaidAmount', header: 'Dibayar Pembeli (Rp)', width: 24, align: 'right', format: 'currency' },
       { key: 'adminFeeAmount', header: 'Potongan Biaya Admin (Rp)', width: 24, align: 'right', format: 'currency' },
       { key: 'netPayoutAmount', header: 'Penghasilan Bersih Net (Rp)', width: 26, align: 'right', format: 'currency' },
       { key: 'courierName', header: 'Kurir', width: 16, align: 'left', format: 'string' },
@@ -2269,8 +2260,9 @@ export class ParentOrderService {
     const completedAdminFee = Number(
       completedAggregate._sum.adminFeeAmount ?? 0,
     );
-    const completedNetRevenue = Number(
-      (completedSubtotal + completedShipping - completedAdminFee).toFixed(2),
+    const completedNetRevenue = toIdrNumber(
+      new Decimal(completedSubtotal).plus(completedShipping).minus(completedAdminFee),
+      'EXACT',
     );
 
     const escrowOrdersCount = escrowAggregate._count.id ?? 0;
@@ -2280,8 +2272,9 @@ export class ParentOrderService {
       escrowAggregate._sum.totalAmount ?? escrowSubtotal + escrowShipping,
     );
     const escrowAdminFee = Number(escrowAggregate._sum.adminFeeAmount ?? 0);
-    const escrowNetRevenue = Number(
-      (escrowSubtotal + escrowShipping - escrowAdminFee).toFixed(2),
+    const escrowNetRevenue = toIdrNumber(
+      new Decimal(escrowSubtotal).plus(escrowShipping).minus(escrowAdminFee),
+      'EXACT',
     );
 
     const cancelledOrdersCount = cancelledAggregate._count.id ?? 0;
@@ -2328,11 +2321,11 @@ export class ParentOrderService {
         allActiveOrdersCount: completedOrdersCount + escrowOrdersCount,
         avgOrderValue:
           primaryOrdersCount > 0
-            ? Number((primaryNetRevenue / primaryOrdersCount).toFixed(2))
+            ? toIdrNumber(primaryNetRevenue / primaryOrdersCount, 'HALF_UP')
             : 0,
         avgGrossOrderValue:
           completedOrdersCount > 0
-            ? Number((completedGross / completedOrdersCount).toFixed(2))
+            ? toIdrNumber(completedGross / completedOrdersCount, 'HALF_UP')
             : 0,
       },
     };
@@ -2560,7 +2553,10 @@ export class ParentOrderService {
       parentDiscountAmount: subOrder.parentOrder?.discountAmount,
       parentSubtotal: subOrder.parentOrder?.subtotal,
     });
-    const effectiveBuyerPaidAmount = Math.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount).toNumber());
+    const effectiveBuyerPaidAmount = toIdrNumber(
+      Decimal.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount)),
+      'EXACT',
+    );
 
     // 2. Jika status PACKED: Pembatalan non-instan (SLA 24 Jam ke seller)
     if (subOrder.status === 'PACKED') {
@@ -2751,7 +2747,10 @@ export class ParentOrderService {
       parentDiscountAmount: subOrder.parentOrder?.discountAmount,
       parentSubtotal: subOrder.parentOrder?.subtotal,
     });
-    const effectiveBuyerPaidAmount = Math.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount).toNumber());
+    const effectiveBuyerPaidAmount = toIdrNumber(
+      Decimal.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount)),
+      'EXACT',
+    );
 
     const isPaid = subOrder.status === 'PAID' || subOrder.paymentStatus === 'PAID';
 
@@ -2943,6 +2942,7 @@ export class ParentOrderService {
     startDate?: string;
     endDate?: string;
     vendorId?: string;
+    shopId?: string;
     type?: string;
     page?: number;
     limit?: number;
@@ -2998,8 +2998,8 @@ export class ParentOrderService {
     const sqlConditions: Prisma.Sql[] = [
       Prisma.sql`"paymentStatus" = 'PAID'`,
     ];
-    if (vendorId) {
-      sqlConditions.push(Prisma.sql`"shopId" = ${vendorId}`);
+    if (targetShopId && targetShopId !== 'ALL') {
+      sqlConditions.push(Prisma.sql`"shopId" = ${targetShopId}`);
     }
     if (status?.length) {
       sqlConditions.push(
@@ -3054,6 +3054,7 @@ export class ParentOrderService {
           subtotal: true,
           shippingCost: true,
           adminFeeAmount: true,
+          discountAmount: true,
         },
       }),
       this.prisma.$queryRaw<Array<{ date: Date; revenue: Prisma.Decimal }>>(
@@ -3099,6 +3100,17 @@ export class ParentOrderService {
       .map(({ id }) => ordersById.get(id))
       .filter((order): order is NonNullable<typeof order> => Boolean(order));
 
+    const uniqueParentOrderIds = [
+      ...new Set(orderedSubOrders.map((order) => order.parentOrderId)),
+    ];
+    const [paymentReconciliationByParent, lastSubOrderByParent] =
+      await Promise.all([
+        this.paymentContract && uniqueParentOrderIds.length > 0
+          ? this.paymentContract.getPaymentsReconciliationByOrderIds(uniqueParentOrderIds)
+          : Promise.resolve(new Map()),
+        this.getLastSubOrderIdsByParent(uniqueParentOrderIds),
+      ]);
+
     // Ambil detail toko untuk shopName secara batch/unik
     const shopIds = [...new Set(orderedSubOrders.map((so) => so.shopId))];
     const shopMap = await this.vendorContract.getShopsDetailsBatch(shopIds);
@@ -3121,10 +3133,17 @@ export class ParentOrderService {
       const settlementStatus = isCompleted ? 'SETTLED' : isCancelled ? 'CANCELLED' : 'IN_ESCROW';
       const shop = shopMap.get(so.shopId);
 
+      const allocatedFees = allocateProrataIdr({
+        items: (so.items || []).map((item) => ({
+          key: item.id,
+          weight: item.subtotal,
+          maxAllocation: item.subtotal,
+        })),
+        totalAmount: commission,
+      }).allocations;
       const items = (so.items || []).map((it) => {
         const itemSub = Number(it.subtotal || 0);
-        const orderSub = Number(so.subtotal || 0);
-        const proportionalFee = orderSub > 0 ? (itemSub / orderSub) * Number(so.adminFeeAmount || 0) : 0;
+        const proportionalFee = allocatedFees.get(it.id)?.toNumber() ?? 0;
         const feePercent = itemSub > 0 ? Number(((proportionalFee / itemSub) * 100).toFixed(1)) : 0;
         return {
           id: it.id,
@@ -3134,10 +3153,19 @@ export class ParentOrderService {
           price: Number(it.price),
           quantity: it.quantity,
           subtotal: itemSub,
+          allocatedDiscount: toIdrNumber(it.allocatedDiscount ?? 0, 'HALF_UP'),
           adminFeePercent: feePercent,
           adminFeeAmount: proportionalFee,
         };
       });
+      const discountAmount = resolveSubOrderAllocatedDiscount({
+        subOrderDiscountAmount: so.discountAmount,
+        subOrderSubtotal: so.subtotal,
+        parentDiscountAmount: so.parentOrder?.discountAmount,
+        parentSubtotal: so.parentOrder?.subtotal,
+      });
+      const payment = paymentReconciliationByParent.get(so.parentOrderId);
+      const isLastSubOrder = lastSubOrderByParent.get(so.parentOrderId) === so.id;
 
       return {
         id: `LDG-${so.id.substring(so.id.length - 6).toUpperCase()}`,
@@ -3150,6 +3178,12 @@ export class ParentOrderService {
         subtotal: Number(so.subtotal),
         shippingCost: Number(so.shippingCost),
         grossAmount: grossAmount.toNumber(),
+        discountAmount,
+        platformSubsidy: discountAmount,
+        buyerPaidAmount: Math.max(0, grossAmount.toNumber() - discountAmount),
+        gatewayGrossAmount: isLastSubOrder ? payment?.gatewayGrossAmount ?? null : null,
+        roundingAdjustment:
+          isLastSubOrder ? payment?.roundingAdjustment ?? 0 : 0,
         commission: commission.toNumber(),
         netPayout: isCancelled ? 0 : netPayout.toNumber(),
         date: so.createdAt.toISOString(),
@@ -3161,6 +3195,24 @@ export class ParentOrderService {
       Number(aggregate._sum.subtotal ?? 0) +
       Number(aggregate._sum.shippingCost ?? 0);
     const totalCommission = Number(aggregate._sum.adminFeeAmount ?? 0);
+
+    const allMatchingParents = this.paymentContract
+      ? await this.prisma.subOrder.findMany({
+          where: whereClause,
+          select: { parentOrderId: true },
+          distinct: ['parentOrderId'],
+        })
+      : [];
+    const allParentPaymentMap =
+      this.paymentContract && allMatchingParents.length > 0
+        ? await this.paymentContract.getPaymentsReconciliationByOrderIds(
+            allMatchingParents.map((row) => row.parentOrderId),
+          )
+        : new Map();
+    const totalRoundingAdjustment = Array.from(allParentPaymentMap.values()).reduce(
+      (sum, paymentSummary) => sum + Number(paymentSummary.roundingAdjustment ?? 0),
+      0,
+    );
 
     return {
       data,
@@ -3176,6 +3228,10 @@ export class ParentOrderService {
         totalGross,
         totalCommission,
         totalPayout: totalGross - totalCommission,
+        totalSubsidy: Number(aggregate._sum.discountAmount ?? 0),
+        totalBuyerPaid:
+          totalGross - Number(aggregate._sum.discountAmount ?? 0),
+        totalRoundingAdjustment,
         totalOrders: total,
         completedGross: Number(statusAggregates[0]?.completedGross || 0),
         completedCommission: Number(statusAggregates[0]?.completedCommission || 0),
@@ -3203,6 +3259,21 @@ export class ParentOrderService {
       );
     }
     return date;
+  }
+
+  private async getLastSubOrderIdsByParent(
+    parentOrderIds: string[],
+  ): Promise<Map<string, string>> {
+    if (parentOrderIds.length === 0) return new Map();
+    const rows = await this.prisma.$queryRaw<
+      Array<{ parentOrderId: string; id: string }>
+    >(Prisma.sql`
+      SELECT DISTINCT ON ("parentOrderId") "parentOrderId", "id"
+      FROM "sub_orders"
+      WHERE "parentOrderId" IN (${Prisma.join(parentOrderIds)})
+      ORDER BY "parentOrderId", "createdAt" DESC, "id" DESC
+    `);
+    return new Map(rows.map((row) => [row.parentOrderId, row.id]));
   }
 
   /**
@@ -3607,6 +3678,13 @@ export class ParentOrderService {
       include: { parentOrder: true },
     });
 
+    const parentOrderIds = [...new Set(subOrders.map((order) => order.parentOrderId))];
+    const [paymentReconciliationByParent, lastSubOrderByParent] = await Promise.all([
+      this.paymentContract && parentOrderIds.length > 0
+        ? this.paymentContract.getPaymentsReconciliationByOrderIds(parentOrderIds)
+        : Promise.resolve(new Map()),
+      this.getLastSubOrderIdsByParent(parentOrderIds),
+    ]);
     const shopIds = [...new Set(subOrders.map((s) => s.shopId))];
     const shopMap = await this.vendorContract.getShopsDetailsBatch(shopIds);
 
@@ -3614,6 +3692,14 @@ export class ParentOrderService {
       const grossAmount = Number(so.subtotal) + Number(so.shippingCost);
       const commission = Number(so.adminFeeAmount);
       const netPayout = grossAmount - commission;
+      const platformSubsidy = resolveSubOrderAllocatedDiscount({
+        subOrderDiscountAmount: so.discountAmount,
+        subOrderSubtotal: so.subtotal,
+        parentDiscountAmount: so.parentOrder?.discountAmount,
+        parentSubtotal: so.parentOrder?.subtotal,
+      });
+      const isLastSubOrder = lastSubOrderByParent.get(so.parentOrderId) === so.id;
+      const payment = paymentReconciliationByParent.get(so.parentOrderId);
       const shop = shopMap.get(so.shopId);
       const isCompleted = so.status === 'COMPLETED';
       const isCancelled = ['CANCELLED', 'RETURNED'].includes(so.status);
@@ -3629,6 +3715,11 @@ export class ParentOrderService {
         subtotal: Number(so.subtotal),
         shippingCost: Number(so.shippingCost),
         grossAmount,
+        platformSubsidy,
+        buyerPaidAmount: Math.max(0, grossAmount - platformSubsidy),
+        gatewayGrossAmount: isLastSubOrder ? payment?.gatewayGrossAmount ?? null : null,
+        roundingAdjustment:
+          isLastSubOrder ? payment?.roundingAdjustment ?? 0 : 0,
         commission,
         netPayout: isCancelled ? 0 : netPayout,
         status: so.status,
@@ -3658,6 +3749,10 @@ export class ParentOrderService {
       { key: 'subtotal', header: 'Subtotal Produk (Rp)', width: 20, align: 'right', format: 'currency' },
       { key: 'shippingCost', header: 'Ongkos Kirim (Rp)', width: 18, align: 'right', format: 'currency' },
       { key: 'grossAmount', header: 'Nilai Bruto / GMV (Rp)', width: 22, align: 'right', format: 'currency' },
+      { key: 'platformSubsidy', header: 'Subsidi Voucher Platform (Rp)', width: 28, align: 'right', format: 'currency' },
+      { key: 'buyerPaidAmount', header: 'Dibayar Pembeli (Rp)', width: 24, align: 'right', format: 'currency' },
+      { key: 'gatewayGrossAmount', header: 'Gross Gateway Midtrans (Rp)', width: 28, align: 'right', format: 'currency' },
+      { key: 'roundingAdjustment', header: 'rounding_adjustment', width: 20, align: 'right', format: 'currency' },
       { key: 'commission', header: 'Komisi Platform (Rp)', width: 20, align: 'right', format: 'currency' },
       { key: 'netPayout', header: 'Net Payout Toko (Rp)', width: 22, align: 'right', format: 'currency' },
       { key: 'status', header: 'Status Pesanan', width: 16, align: 'center', format: 'string' },
@@ -3780,9 +3875,15 @@ export class ParentOrderService {
           MAX(so."shopId") AS "shopId",
           SUM(soi."quantity")::int AS "totalSold",
           SUM(soi."subtotal")::numeric AS "totalRevenue",
-          COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal" / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0)::numeric AS "estimatedCommission",
+          ROUND(COALESCE(SUM(
+            CASE
+              WHEN so."subtotal" > 0
+                THEN (soi."subtotal"::numeric / so."subtotal") * so."adminFeeAmount"
+              ELSE 0
+            END
+          ), 0), 0)::numeric AS "estimatedCommission",
           COUNT(DISTINCT so."id")::int AS "totalOrders",
-          ROUND(AVG(soi."price"), 2)::numeric AS "averagePrice"
+          ROUND(AVG(soi."price"), 0)::numeric AS "averagePrice"
         FROM "sub_order_items" soi
         JOIN "sub_orders" so ON so."id" = soi."subOrderId"
         WHERE ${whereSql}
@@ -3802,7 +3903,7 @@ export class ParentOrderService {
           COUNT(DISTINCT soi."productId")::int AS "uniqueProductsCount",
           COALESCE(SUM(soi."quantity"), 0)::int AS "totalUnitsSold",
           COALESCE(SUM(soi."subtotal"), 0)::numeric AS "totalRevenue",
-          COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal" / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0)::numeric AS "totalCommission"
+          ROUND(COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal"::numeric / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0), 0)::numeric AS "totalCommission"
         FROM "sub_order_items" soi
         JOIN "sub_orders" so ON so."id" = soi."subOrderId"
         WHERE ${whereSql}
@@ -3935,6 +4036,7 @@ export class ParentOrderService {
         shopId: string;
         totalSold: number;
         totalRevenue: Prisma.Decimal;
+        estimatedCommission: Prisma.Decimal;
         totalOrders: number;
         averagePrice: Prisma.Decimal;
       }>
@@ -3945,8 +4047,9 @@ export class ParentOrderService {
         MAX(so."shopId") AS "shopId",
         SUM(soi."quantity")::int AS "totalSold",
         SUM(soi."subtotal")::numeric AS "totalRevenue",
+        ROUND(COALESCE(SUM(CASE WHEN so."subtotal" > 0 THEN (soi."subtotal"::numeric / so."subtotal") * so."adminFeeAmount" ELSE 0 END), 0), 0)::numeric AS "estimatedCommission",
         COUNT(DISTINCT so."id")::int AS "totalOrders",
-        ROUND(AVG(soi."price"), 2)::numeric AS "averagePrice"
+        ROUND(AVG(soi."price"), 0)::numeric AS "averagePrice"
       FROM "sub_order_items" soi
       JOIN "sub_orders" so ON so."id" = soi."subOrderId"
       WHERE ${whereSql}
@@ -3974,6 +4077,11 @@ export class ParentOrderService {
         categoryName: product?.category?.name || 'Kategori Umum',
         totalSold: Number(row.totalSold || 0),
         totalRevenue: Number(row.totalRevenue || 0),
+        estimatedCommission: Number(row.estimatedCommission || 0),
+        netRevenue: Math.max(
+          0,
+          Number(row.totalRevenue || 0) - Number(row.estimatedCommission || 0),
+        ),
         totalOrders: Number(row.totalOrders || 0),
         averagePrice: Number(row.averagePrice || 0),
         currentStock: Number(product?.stock ?? 0),
@@ -4000,6 +4108,8 @@ export class ParentOrderService {
       { key: 'categoryName', header: 'Kategori', width: 22, align: 'left', format: 'string' },
       { key: 'totalSold', header: 'Unit Terjual', width: 14, align: 'right', format: 'number' },
       { key: 'totalRevenue', header: 'Total Omset (Rp)', width: 22, align: 'right', format: 'currency' },
+      { key: 'estimatedCommission', header: 'Komisi Platform (Rp)', width: 24, align: 'right', format: 'currency' },
+      { key: 'netRevenue', header: 'Penghasilan Bersih (Rp)', width: 24, align: 'right', format: 'currency' },
       { key: 'totalOrders', header: 'Jumlah Pesanan', width: 16, align: 'right', format: 'number' },
       { key: 'averagePrice', header: 'Harga Rata-Rata (Rp)', width: 22, align: 'right', format: 'currency' },
       { key: 'currentStock', header: 'Stok Terkini', width: 14, align: 'right', format: 'number' },
@@ -4309,7 +4419,7 @@ export class ParentOrderService {
         shippingCost: updatedSubOrder.shippingCost.toString(),
         adminFeePercent: updatedSubOrder.adminFeePercent.toString(),
         adminFeeAmount: updatedSubOrder.adminFeeAmount.toString(),
-        netAmount: netAmount.toString(),
+        netAmount: toIdrNumber(netAmount, 'EXACT'),
         timestamp: new Date().toISOString(),
       });
     } catch (err: any) {
@@ -4383,9 +4493,9 @@ export class ParentOrderService {
       parentDiscountAmount: subOrder.parentOrder?.discountAmount,
       parentSubtotal: subOrder.parentOrder?.subtotal,
     });
-    const maxRefund = Math.max(
-      0,
-      subtotalDec.plus(shippingDec).minus(allocatedDiscount).toNumber(),
+    const maxRefund = toIdrNumber(
+      Decimal.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount)),
+      'EXACT',
     );
 
     const rawRequested =
@@ -4394,7 +4504,7 @@ export class ParentOrderService {
         : (dto as any).requestedAmount && (dto as any).requestedAmount > 0
         ? (dto as any).requestedAmount
         : maxRefund;
-    const requestedAmount = Math.min(rawRequested, maxRefund);
+    const requestedAmount = Math.min(toIdrNumber(rawRequested, 'FLOOR'), maxRefund);
 
     const reasonCode = dto.reasonCode || dto.reason || 'OTHER';
     const reasonDesc =
@@ -4857,17 +4967,17 @@ export class ParentOrderService {
       shippingAddressProvince: parentOrder.shippingAddressProvince,
       shippingAddressPostalCode: parentOrder.shippingAddressPostalCode,
       shippingAddressPhone: parentOrder.shippingAddressPhone,
-      subtotal: parentOrder.subtotal,
-      totalShippingCost: parentOrder.totalShippingCost,
-      totalAdminFee: parentOrder.totalAdminFee,
+      subtotal: toIdrNumber(parentOrder.subtotal, 'HALF_UP'),
+      totalShippingCost: toIdrNumber(parentOrder.totalShippingCost, 'HALF_UP'),
+      totalAdminFee: toIdrNumber(parentOrder.totalAdminFee, 'HALF_UP'),
       discountAmount:
         parentOrder.discountAmount !== undefined &&
         parentOrder.discountAmount !== null
-          ? Number(parentOrder.discountAmount)
+          ? toIdrNumber(parentOrder.discountAmount, 'HALF_UP')
           : 0,
       voucherId: parentOrder.voucherId || null,
       voucherCode: voucher?.code || parentOrder.voucherCode || null,
-      totalAmount: parentOrder.totalAmount,
+      totalAmount: toIdrNumber(parentOrder.totalAmount, 'HALF_UP'),
       status: parentOrder.status,
       paymentStatus: parentOrder.paymentStatus,
       subOrders: formattedSubOrders,
@@ -4897,9 +5007,9 @@ export class ParentOrderService {
         productName: item.productName,
         productImage: img,
         imageUrl: img,
-        price: item.price,
+        price: toIdrNumber(item.price, 'HALF_UP'),
         quantity: item.quantity,
-        subtotal: item.subtotal,
+        subtotal: toIdrNumber(item.subtotal, 'HALF_UP'),
         allocatedDiscount:
           item.allocatedDiscount !== undefined && item.allocatedDiscount !== null
             ? Number(item.allocatedDiscount)
@@ -5087,9 +5197,9 @@ export class ParentOrderService {
         }
       : undefined;
 
-    const subtotalDec = new Decimal(subOrder.subtotal?.toString() || '0');
-    const shippingDec = new Decimal(subOrder.shippingCost?.toString() || '0');
-    const adminFeeDec = new Decimal(subOrder.adminFeeAmount?.toString() || '0');
+    const subtotalDec = toIdrInt(subOrder.subtotal?.toString() || '0', 'HALF_UP');
+    const shippingDec = toIdrInt(subOrder.shippingCost?.toString() || '0', 'HALF_UP');
+    const adminFeeDec = toIdrInt(subOrder.adminFeeAmount?.toString() || '0', 'HALF_UP');
 
     // Resolve persisted prorata SubOrder.discountAmount (with backward-compatible legacy null fallback)
     const allocatedDiscount = resolveSubOrderAllocatedDiscount({
@@ -5101,9 +5211,9 @@ export class ParentOrderService {
 
     // Platform subsidy: 100% of platform voucher discount is funded by platform (not deducted from vendor)
     const platformSubsidy = allocatedDiscount;
-    const buyerPaidAmount = Math.max(
-      0,
-      subtotalDec.plus(shippingDec).minus(allocatedDiscount).toNumber(),
+    const buyerPaidAmount = toIdrNumber(
+      Decimal.max(0, subtotalDec.plus(shippingDec).minus(allocatedDiscount)),
+      'EXACT',
     );
     const netPayoutAmount = subtotalDec
       .plus(shippingDec)
@@ -5113,13 +5223,13 @@ export class ParentOrderService {
     const parentOrderSummary = parent
       ? {
           id: parent.id,
-          subtotal: Number(parent.subtotal || 0),
-          totalShippingCost: Number(parent.totalShippingCost || 0),
-          totalAdminFee: Number(parent.totalAdminFee || 0),
-          discountAmount: Number(parent.discountAmount || 0),
+          subtotal: toIdrNumber(parent.subtotal || 0, 'HALF_UP'),
+          totalShippingCost: toIdrNumber(parent.totalShippingCost || 0, 'HALF_UP'),
+          totalAdminFee: toIdrNumber(parent.totalAdminFee || 0, 'HALF_UP'),
+          discountAmount: toIdrNumber(parent.discountAmount || 0, 'HALF_UP'),
           voucherId: parent.voucherId || null,
           voucherCode: voucher?.code || parent.voucherCode || null,
-          totalAmount: Number(parent.totalAmount || 0),
+          totalAmount: toIdrNumber(parent.totalAmount || 0, 'HALF_UP'),
         }
       : undefined;
 
@@ -5172,8 +5282,8 @@ export class ParentOrderService {
               : updateTime.toISOString()
             : null,
           breakdown: {
-            subtotal: subtotalDec.toNumber(),
-            shippingCost: shippingDec.toNumber(),
+            subtotal: toIdrNumber(subtotalDec, 'HALF_UP'),
+            shippingCost: toIdrNumber(shippingDec, 'HALF_UP'),
             discountAmount: allocatedDiscount,
             voucherCode: voucher?.code || parent?.voucherCode || null,
             courierName: subOrder.courierName || null,
@@ -5208,7 +5318,7 @@ export class ParentOrderService {
           reasonCode: subOrder.dispute.reasonCode,
           reasonDescription: subOrder.dispute.reasonDescription,
           buyerNote: subOrder.dispute.buyerNote,
-          refundAmount: Number(subOrder.dispute.refundAmount || 0),
+          refundAmount: toIdrNumber(subOrder.dispute.refundAmount || 0, 'HALF_UP'),
           evidenceImageUrls: subOrder.dispute.evidenceImageUrls || [],
           evidenceVideoUrl: subOrder.dispute.evidenceVideoUrl || null,
           status: subOrder.dispute.status,
@@ -5246,16 +5356,16 @@ export class ParentOrderService {
       customerEmail: parent?.customerEmail || undefined,
       customerPhone: parent?.shippingAddressPhone || undefined,
       shippingAddress,
-      subtotal: subOrder.subtotal,
-      shippingCost: subOrder.shippingCost,
+      subtotal: toIdrNumber(subOrder.subtotal, 'HALF_UP'),
+      shippingCost: toIdrNumber(subOrder.shippingCost, 'HALF_UP'),
       adminFeePercent:
         subOrder.adminFeePercent !== undefined &&
         subOrder.adminFeePercent !== null
           ? Number(subOrder.adminFeePercent)
           : 2,
-      adminFeeAmount: subOrder.adminFeeAmount,
-      totalAmount: subOrder.totalAmount,
-      netPayoutAmount,
+      adminFeeAmount: toIdrNumber(subOrder.adminFeeAmount, 'HALF_UP'),
+      totalAmount: toIdrNumber(subOrder.totalAmount, 'HALF_UP'),
+      netPayoutAmount: toIdrNumber(netPayoutAmount, 'EXACT'),
       discountAmount: allocatedDiscount,
       voucherId: parentVoucherId || null,
       voucherCode: voucher?.code || parent?.voucherCode || null,

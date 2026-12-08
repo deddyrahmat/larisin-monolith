@@ -7,6 +7,7 @@ import {
   VoucherVisibility,
 } from '@prisma/client-order';
 import { Decimal } from 'decimal.js';
+import { computeDiscountedUnitPrice } from '../../../core/domain/idr-money.policy.js';
 import { OrderPrismaService } from '../repository/order-prisma.service.js';
 import { PRODUCT_CONTRACT } from '../../product-catalog/contract/product.contract.js';
 import type {
@@ -1358,12 +1359,10 @@ export class VoucherService {
       if (!catalogProd || catalogProd.deletedAt || catalogProd.isActive === false) {
         continue;
       }
-      let authoritativePrice = new Decimal(catalogProd.price || 0);
-      if (catalogProd.discountPercent && Number(catalogProd.discountPercent) > 0) {
-        authoritativePrice = authoritativePrice
-          .times(100 - Number(catalogProd.discountPercent))
-          .dividedBy(100);
-      }
+      const authoritativePrice = computeDiscountedUnitPrice(
+        catalogProd.price || 0,
+        catalogProd.discountPercent || 0,
+      );
       evaluatedItems.push({
         productId: item.productId,
         quantity: item.quantity,

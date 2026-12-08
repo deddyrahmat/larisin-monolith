@@ -18,9 +18,22 @@ export interface OrderPaymentRefundSummary {
   } | null;
 }
 
+export interface OrderPaymentReconciliationSummary {
+  orderId: string;
+  paymentId: string;
+  amount: number;
+  gatewayGrossAmount: number | null;
+  roundingAdjustment: number;
+  paymentMethod: string;
+  status: string;
+}
+
 export interface IPaymentContract {
   createPayment(orderId: string, amount: number, userId: string): Promise<any>;
   getPaymentsRefundSummaryByOrderIds(
     orderIds: string[],
   ): Promise<Map<string, OrderPaymentRefundSummary>>;
+  getPaymentsReconciliationByOrderIds(
+    orderIds: string[],
+  ): Promise<Map<string, OrderPaymentReconciliationSummary>>;
 }

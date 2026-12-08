@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Decimal } from 'decimal.js';
 import { OrderPrismaService } from '../repository/order-prisma.service.js';
 import { RedisService } from '../../notification/service/redis.service.js';
 import type {
@@ -6,6 +7,9 @@ import type {
   PlatformSettingsDto,
   EffectiveShopLimits,
 } from '../contract/platform-settings.contract.js';
+import { BadRequestAppException } from '../../../core/exceptions/app.exception.js';
+import { ErrorCode } from '../../../core/exceptions/error-codes.js';
+import { toIdrNumber } from '../../../core/domain/idr-money.policy.js';
 
 @Injectable()
 export class SettingsService implements IPlatformSettingsContract {
@@ -54,7 +58,7 @@ export class SettingsService implements IPlatformSettingsContract {
     const dto: PlatformSettingsDto = {
       platformName: settings.platformName,
       contactEmail: settings.contactEmail,
-      commissionRate: settings.commissionRate,
+      commissionRate: Number(settings.commissionRate),
       minWithdrawal: Number(settings.minWithdrawal),
       maintenanceMode: settings.maintenanceMode,
       maxStaffPerShop: settings.maxStaffPerShop ?? 20,
@@ -96,16 +100,44 @@ export class SettingsService implements IPlatformSettingsContract {
   }
 
   async updateSettings(data: any): Promise<PlatformSettingsDto> {
+    let rawCommissionRate: Decimal;
+    let minWithdrawal: number | undefined;
+    try {
+      rawCommissionRate = new Decimal(
+        data.commissionRate === undefined ? 2 : String(data.commissionRate),
+      );
+      minWithdrawal =
+        data.minWithdrawal === undefined
+          ? undefined
+          : toIdrNumber(data.minWithdrawal, 'EXACT');
+    } catch {
+      throw new BadRequestAppException(
+        'Tarif komisi atau minimal penarikan tidak valid',
+        ErrorCode.BAD_REQUEST,
+      );
+    }
+    if (
+      !rawCommissionRate.isFinite() ||
+      rawCommissionRate.lt(0) ||
+      rawCommissionRate.gt(100)
+    ) {
+      throw new BadRequestAppException(
+        'Tarif komisi harus berada pada rentang 0 sampai 100 persen',
+        ErrorCode.BAD_REQUEST,
+      );
+    }
+    const commissionRate = rawCommissionRate.toDecimalPlaces(
+      2,
+      Decimal.ROUND_HALF_UP,
+    );
+
     const settings = await this.prisma.platformSettings.upsert({
       where: { id: 'global' },
       update: {
         platformName: data.platformName,
         contactEmail: data.contactEmail,
-        commissionRate:
-          typeof data.commissionRate === 'number'
-            ? data.commissionRate
-            : parseFloat(data.commissionRate || '2.0'),
-        minWithdrawal: data.minWithdrawal,
+        commissionRate,
+        minWithdrawal,
         maintenanceMode: data.maintenanceMode,
         maxStaffPerShop: data.maxStaffPerShop !== undefined ? Number(data.maxStaffPerShop) : undefined,
         maxCustomRolesPerShop: data.maxCustomRolesPerShop !== undefined ? Number(data.maxCustomRolesPerShop) : undefined,
@@ -116,8 +148,8 @@ export class SettingsService implements IPlatformSettingsContract {
         id: 'global',
         platformName: data.platformName || 'Larisin B2B Portal',
         contactEmail: data.contactEmail || 'b2b-support@larisin.com',
-        commissionRate: data.commissionRate || 2.0,
-        minWithdrawal: data.minWithdrawal || 100000,
+        commissionRate,
+        minWithdrawal: minWithdrawal ?? 100000,
         maintenanceMode: data.maintenanceMode || false,
         maxStaffPerShop: Number(data.maxStaffPerShop) || 20,
         maxCustomRolesPerShop: Number(data.maxCustomRolesPerShop) || 10,
@@ -136,7 +168,7 @@ export class SettingsService implements IPlatformSettingsContract {
     return {
       platformName: settings.platformName,
       contactEmail: settings.contactEmail,
-      commissionRate: settings.commissionRate,
+      commissionRate: Number(settings.commissionRate),
       minWithdrawal: Number(settings.minWithdrawal),
       maintenanceMode: settings.maintenanceMode,
       maxStaffPerShop: settings.maxStaffPerShop ?? 20,

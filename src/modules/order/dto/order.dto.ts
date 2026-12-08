@@ -7,6 +7,7 @@ import {
   ValidateNested,
   IsIn,
   Min,
+  IsInt,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -15,7 +16,6 @@ import {
   ParentOrderStatus,
   SubOrderStatus,
 } from '@prisma/client-order';
-import { Decimal } from 'decimal.js';
 
 // ========== MULTI-VENDOR PARENT ORDER DTOs ==========
 
@@ -28,12 +28,12 @@ export class CreateParentOrderItemDto {
   @IsNotEmpty()
   shopId!: string;
 
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt({ message: 'Jumlah produk harus berupa bilangan bulat' })
+  @Min(1)
   quantity!: number;
 
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt({ message: 'Harga harus berupa bilangan bulat Rupiah' })
+  @Min(0)
   price!: number;
 
   @IsString()
@@ -74,7 +74,7 @@ export class ShippingSelectionDto {
   })
   courierName!: string;
 
-  @IsNumber()
+  @IsInt({ message: 'Ongkos kirim harus berupa bilangan bulat Rupiah' })
   @Min(0)
   shippingCost!: number;
 
@@ -146,9 +146,9 @@ export class SubOrderItemResponseDto {
   productName!: string;
   productImage?: string | null;
   imageUrl?: string | null;
-  price!: Decimal | number;
+  price!: number;
   quantity!: number;
-  subtotal!: Decimal | number;
+  subtotal!: number;
   allocatedDiscount?: number;
   categoryId?: string | null;
 }
@@ -172,27 +172,27 @@ export class SubOrderResponseDto {
         postalCode: string;
       }
     | string;
-  subtotal!: Decimal | number;
-  shippingCost!: Decimal | number;
-  adminFeePercent!: Decimal | number;
-  adminFeeAmount!: Decimal | number;
-  totalAmount!: Decimal | number;
-  netPayoutAmount?: Decimal | number;
-  discountAmount?: Decimal | number;
+  subtotal!: number;
+  shippingCost!: number;
+  adminFeePercent!: number;
+  adminFeeAmount!: number;
+  totalAmount!: number;
+  netPayoutAmount?: number;
+  discountAmount?: number;
   voucherId?: string | null;
   voucherCode?: string | null;
   voucherDescription?: string | null;
-  platformSubsidy?: Decimal | number;
-  buyerPaidAmount?: Decimal | number;
+  platformSubsidy?: number;
+  buyerPaidAmount?: number;
   parentOrderSummary?: {
     id: string;
-    subtotal: Decimal | number;
-    totalShippingCost: Decimal | number;
-    totalAdminFee: Decimal | number;
-    discountAmount: Decimal | number;
+    subtotal: number;
+    totalShippingCost: number;
+    totalAdminFee: number;
+    discountAmount: number;
     voucherId?: string | null;
     voucherCode?: string | null;
-    totalAmount: Decimal | number;
+    totalAmount: number;
   };
   courierName?: string;
   trackingNumber?: string;
@@ -261,13 +261,13 @@ export class ParentOrderResponseDto {
   shippingAddressProvince?: string;
   shippingAddressPostalCode?: string;
   shippingAddressPhone?: string;
-  subtotal!: Decimal | number;
-  totalShippingCost!: Decimal | number;
-  totalAdminFee!: Decimal | number;
-  discountAmount?: Decimal | number;
+  subtotal!: number;
+  totalShippingCost!: number;
+  totalAdminFee!: number;
+  discountAmount?: number;
   voucherId?: string | null;
   voucherCode?: string | null;
-  totalAmount!: Decimal | number;
+  totalAmount!: number;
   status!: ParentOrderStatus;
   paymentStatus!: PaymentStatus;
   subOrders!: SubOrderResponseDto[];
@@ -281,8 +281,8 @@ export class UpdateSubOrderCourierDto {
   @IsNotEmpty()
   courierName!: string;
 
-  @IsNumber()
-  @IsNotEmpty()
+  @IsInt({ message: 'Ongkos kirim harus berupa bilangan bulat Rupiah' })
+  @Min(0)
   shippingCost!: number;
 
   @IsString()

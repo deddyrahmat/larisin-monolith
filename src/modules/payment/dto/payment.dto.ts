@@ -1,4 +1,4 @@
-import { IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsEnum, IsInt, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 
 export enum PaymentMethodEnum {
   GOPAY = 'gopay',
@@ -26,6 +26,7 @@ export class CreatePaymentDto {
 
   @IsOptional()
   @IsNumber()
+  @IsInt({ message: 'Nominal harus bilangan bulat Rupiah tanpa desimal' })
   @Min(1000, { message: 'Jumlah pembayaran minimum Rp 1.000' })
   amount?: number;
 
@@ -61,6 +62,7 @@ export class CreateRefundDto {
   paymentId!: string;
 
   @IsNumber()
+  @IsInt({ message: 'Nominal harus bilangan bulat Rupiah tanpa desimal' })
   @Min(1000, { message: 'Nominal refund minimal Rp 1.000' })
   amount!: number;
 

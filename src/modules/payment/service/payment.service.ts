@@ -1,6 +1,10 @@
 import { Injectable, Logger, Inject, Optional } from '@nestjs/common';
+import { Decimal } from 'decimal.js';
 import { ORDER_CONTRACT, type IOrderContract } from '../../order/contract/order.contract.js';
-import { OrderPaymentRefundSummary } from '../contract/payment.contract.js';
+import {
+  OrderPaymentRefundSummary,
+  OrderPaymentReconciliationSummary,
+} from '../contract/payment.contract.js';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { createPaginationMeta } from '../../../core/utils/pagination.js';
 import {
@@ -17,6 +21,8 @@ import { PaymentRefundService } from './payment-refund.service.js';
 import { PaymentAdminService } from './payment-admin.service.js';
 import { RedisService } from '../../notification/service/redis.service.js';
 import { CreatePaymentDto, CreateRefundDto } from '../dto/payment.dto.js';
+import { toIdrNumber } from '../../../core/domain/idr-money.policy.js';
+import { serializePayment } from '../utils/midtrans-metadata.util.js';
 import {
   AdminPaymentQueryDto,
   AdminRefundQueryDto,
@@ -60,6 +66,12 @@ export class PaymentService {
 
     return {
       ...payment,
+      amount: Number(payment.amount),
+      gatewayGrossAmount:
+        payment.gatewayGrossAmount === null || payment.gatewayGrossAmount === undefined
+          ? null
+          : Number(payment.gatewayGrossAmount),
+      roundingAdjustment: Number(payment.roundingAdjustment ?? 0),
       snapToken: token || null,
       redirectUrl:
         transaction?.redirect_url ||
@@ -122,7 +134,16 @@ export class PaymentService {
       );
     }
 
-    const realAmount = orderData.totalAmount;
+    let realAmount: number;
+    try {
+      realAmount = toIdrNumber(orderData.totalAmount, 'EXACT');
+    } catch {
+      throw new BadRequestAppException(
+        'Nominal pesanan harus berupa bilangan bulat Rupiah',
+        ErrorCode.BAD_REQUEST,
+        { orderId: dto.orderId },
+      );
+    }
     if (!Number.isFinite(realAmount) || realAmount <= 0) {
       throw new BadRequestAppException(
         'Nominal pesanan tidak valid untuk diproses pembayaran',
@@ -160,7 +181,7 @@ export class PaymentService {
     const transaction = (await this.midtransService.createTransaction({
       transaction_details: {
         order_id: dto.orderId,
-        gross_amount: Math.round(realAmount),
+        gross_amount: realAmount,
       },
       customer_details: {
         first_name: dto.customerName || 'Customer',
@@ -184,7 +205,7 @@ export class PaymentService {
       create: {
         orderId: dto.orderId,
         userId: dto.userId,
-        amount: realAmount,
+        amount: new Decimal(realAmount),
         paymentMethod: dto.paymentMethod || 'bank_transfer',
         transactionId: transaction.token || transaction.transaction_id || '',
         transactionToken: transaction.token || transaction.redirect_url || '',
@@ -316,7 +337,7 @@ export class PaymentService {
         { orderId, userId },
       );
     }
-    return payment;
+    return serializePayment(payment);
   }
 
   /**
@@ -365,7 +386,7 @@ export class PaymentService {
     ]);
 
     return {
-      data: payments,
+      data: payments.map((payment) => serializePayment(payment)),
       meta: createPaginationMeta(
         total,
         Math.floor(safeOffset / safeLimit) + 1,
@@ -435,11 +456,12 @@ export class PaymentService {
           this.logger.warn(`Failed to cancel Midtrans transaction: ${error}`),
         );
     }
-    return this.prisma.payment.update({
+    const updated = await this.prisma.payment.update({
       where: { id: payment.id },
       data: { status: 'FAILED' },
       include: { logs: true },
     });
+    return serializePayment(updated);
   }
 
   async createRefund(dto: CreateRefundDto, actorUser?: any) {
@@ -640,5 +662,11 @@ export class PaymentService {
     orderIds: string[],
   ): Promise<Map<string, OrderPaymentRefundSummary>> {
     return this.adminService.getPaymentsRefundSummaryByOrderIds(orderIds);
+  }
+
+  async getPaymentsReconciliationByOrderIds(
+    orderIds: string[],
+  ): Promise<Map<string, OrderPaymentReconciliationSummary>> {
+    return this.adminService.getPaymentsReconciliationByOrderIds(orderIds);
   }
 }

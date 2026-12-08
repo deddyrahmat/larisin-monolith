@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { toIdrNumber } from '../../../core/domain/idr-money.policy.js';
 import * as crypto from 'node:crypto';
 import snap from 'midtrans-client';
 
@@ -340,17 +341,17 @@ export class MidtransService implements OnModuleInit {
       );
     }
 
-    const roundedAmount = Math.round(Number(payload.netAmount ?? payload.amount));
-    if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+    const payoutAmount = toIdrNumber(payload.netAmount ?? payload.amount, 'EXACT');
+    if (payoutAmount <= 0) {
       throw new Error(`Invalid payout net amount: ${payload.netAmount ?? payload.amount}`);
     }
 
     // Anti-Over-Disbursement Guard: net transfer must never exceed gross withdrawal request
     if (payload.grossAmount !== undefined) {
-      const roundedGross = Math.round(Number(payload.grossAmount));
-      if (!Number.isFinite(roundedGross) || roundedAmount > roundedGross) {
+      const grossAmount = toIdrNumber(payload.grossAmount, 'EXACT');
+      if (payoutAmount > grossAmount) {
         throw new Error(
-          `Disbursement integrity check failed: netAmount (${roundedAmount}) exceeds grossAmount (${roundedGross})`,
+          `Disbursement integrity check failed: netAmount (${payoutAmount}) exceeds grossAmount (${grossAmount})`,
         );
       }
     }
@@ -373,7 +374,7 @@ export class MidtransService implements OnModuleInit {
             beneficiary_name: beneficiaryName,
             beneficiary_account: beneficiaryAccount,
             beneficiary_bank: beneficiaryBank,
-            amount: String(roundedAmount),
+            amount: String(payoutAmount),
             notes: sanitizedNotes || `Payout ${payload.referenceNo}`,
           },
         ],

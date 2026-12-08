@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { IPaymentContract, OrderPaymentRefundSummary } from './payment.contract.js';
+import {
+  IPaymentContract,
+  OrderPaymentRefundSummary,
+  OrderPaymentReconciliationSummary,
+} from './payment.contract.js';
 import { PaymentService } from '../service/payment.service.js';
 
 @Injectable()
@@ -18,5 +22,11 @@ export class PaymentContractImpl implements IPaymentContract {
     orderIds: string[],
   ): Promise<Map<string, OrderPaymentRefundSummary>> {
     return this.paymentService.getPaymentsRefundSummaryByOrderIds(orderIds);
+  }
+
+  async getPaymentsReconciliationByOrderIds(
+    orderIds: string[],
+  ): Promise<Map<string, OrderPaymentReconciliationSummary>> {
+    return this.paymentService.getPaymentsReconciliationByOrderIds(orderIds);
   }
 }

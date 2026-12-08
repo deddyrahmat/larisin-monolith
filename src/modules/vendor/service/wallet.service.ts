@@ -9,6 +9,7 @@ import {
   NotFoundAppException,
 } from '../../../core/exceptions/app.exception.js';
 import { ErrorCode } from '../../../core/exceptions/error-codes.js';
+import { toIdrInt } from '../../../core/domain/idr-money.policy.js';
 
 @Injectable()
 export class WalletService {
@@ -49,7 +50,16 @@ export class WalletService {
     description: string,
     referenceId?: string,
   ) {
-    const amountDecimal = new Decimal(amount.toString());
+    let amountDecimal: Decimal;
+    try {
+      amountDecimal = toIdrInt(amount, 'EXACT');
+    } catch {
+      throw new BadRequestAppException(
+        'Nominal saldo harus berupa bilangan bulat Rupiah',
+        ErrorCode.BAD_REQUEST,
+        { shopId, amount: amount.toString() },
+      );
+    }
     if (amountDecimal.lte(0)) {
       throw new BadRequestAppException(
         'Nominal penambahan saldo harus lebih besar dari 0',
@@ -121,7 +131,16 @@ export class WalletService {
     description: string,
     referenceId?: string,
   ) {
-    const amountDecimal = new Decimal(amount.toString());
+    let amountDecimal: Decimal;
+    try {
+      amountDecimal = toIdrInt(amount, 'EXACT');
+    } catch {
+      throw new BadRequestAppException(
+        'Nominal saldo harus berupa bilangan bulat Rupiah',
+        ErrorCode.BAD_REQUEST,
+        { shopId, amount: amount.toString() },
+      );
+    }
     if (amountDecimal.lte(0)) {
       throw new BadRequestAppException(
         'Nominal pengurangan saldo harus lebih besar dari 0',
@@ -273,7 +292,10 @@ export class WalletService {
     ]);
 
     return {
-      data: transactions,
+      data: transactions.map((transaction) => ({
+        ...transaction,
+        amount: Number(transaction.amount),
+      })),
       meta: createPaginationMeta(total, page, limit),
     };
   }
@@ -294,8 +316,8 @@ export class WalletService {
       );
     }
 
-    const balanceNum = wallet.balance.toNumber();
-    const frozenBalanceNum = wallet.frozenBalance.toNumber();
+    const balanceNum = toIdrInt(wallet.balance, 'HALF_UP').toNumber();
+    const frozenBalanceNum = toIdrInt(wallet.frozenBalance, 'HALF_UP').toNumber();
     const bufferBalance = 600000; // Deposito Wajib / Saldo Pengaman Operasional Toko
     const withdrawableBalance = Math.max(0, balanceNum - bufferBalance);
 
@@ -304,11 +326,15 @@ export class WalletService {
       frozenBalance: frozenBalanceNum,
       bufferBalance,
       withdrawableBalance,
-      totalEarnings: wallet.totalEarnings.toNumber(),
-      totalWithdrawn: wallet.totalWithdrawn.toNumber(),
+      totalEarnings: toIdrInt(wallet.totalEarnings, 'HALF_UP').toNumber(),
+      totalWithdrawn: toIdrInt(wallet.totalWithdrawn, 'HALF_UP').toNumber(),
       tier: wallet.tier,
-      monthlyWithdrawalLimit: wallet.monthlyWithdrawalLimit ? wallet.monthlyWithdrawalLimit.toNumber() : null,
-      monthlyWithdrawnAmount: wallet.monthlyWithdrawnAmount ? wallet.monthlyWithdrawnAmount.toNumber() : 0,
+      monthlyWithdrawalLimit: wallet.monthlyWithdrawalLimit
+        ? toIdrInt(wallet.monthlyWithdrawalLimit, 'HALF_UP').toNumber()
+        : null,
+      monthlyWithdrawnAmount: wallet.monthlyWithdrawnAmount
+        ? toIdrInt(wallet.monthlyWithdrawnAmount, 'HALF_UP').toNumber()
+        : 0,
     };
   }
 }

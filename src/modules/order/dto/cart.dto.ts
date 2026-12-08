@@ -1,4 +1,4 @@
-import { IsString, IsNumber, IsNotEmpty, Min, IsOptional } from 'class-validator';
+import { IsString, IsInt, IsNotEmpty, Min, IsOptional } from 'class-validator';
 
 export class CreateCartItemDto {
   @IsString()
@@ -9,11 +9,12 @@ export class CreateCartItemDto {
   @IsNotEmpty()
   shopId!: string;
 
-  @IsNumber()
+  @IsInt({ message: 'Jumlah produk harus berupa bilangan bulat' })
   @Min(1)
   quantity!: number;
 
-  @IsNumber()
+  @IsInt({ message: 'Harga harus berupa bilangan bulat Rupiah' })
+  @Min(0)
   price!: number;
 
   @IsOptional()
@@ -26,7 +27,7 @@ export class CreateCartItemDto {
 }
 
 export class UpdateCartItemDto {
-  @IsNumber()
+  @IsInt({ message: 'Jumlah produk harus berupa bilangan bulat' })
   @Min(1)
   quantity!: number;
 }

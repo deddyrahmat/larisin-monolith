@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Decimal } from 'decimal.js';
 import { PaymentStatus } from '@prisma/client-payment';
 import {
   BadRequestAppException,
@@ -10,8 +11,11 @@ import { PaymentPrismaService } from '../repository/payment-prisma.service.js';
 import { MidtransService } from './midtrans.service.js';
 import {
   extractMidtransPaymentMetadata,
+  calculateGatewayRoundingAdjustment,
   isGatewayAmountMatched,
+  parseMidtransGrossAmount,
   resolveMidtransPaymentStatus,
+  serializePayment,
 } from '../utils/midtrans-metadata.util.js';
 
 export interface ReconcileAuditOptions {
@@ -19,6 +23,7 @@ export interface ReconcileAuditOptions {
   logMessage?: string;
   logRawData?: Record<string, any>;
   paidAtOverride?: Date;
+  allowRoundingVariance?: boolean;
 }
 
 @Injectable()
@@ -177,16 +182,25 @@ export class PaymentReconciliationService {
     }
 
     // Defense-in-depth: verify amount before finalizing to PAID when rawData provides gross_amount
-    if (
-      status === 'PAID' &&
-      rawData?.gross_amount !== undefined &&
-      rawData?.gross_amount !== null &&
-      !isGatewayAmountMatched(rawData.gross_amount, payment.amount)
-    ) {
+    const parsedGatewayGross = parseMidtransGrossAmount(rawData?.gross_amount);
+    const roundingAdjustment =
+      parsedGatewayGross === null
+        ? null
+        : calculateGatewayRoundingAdjustment(rawData?.gross_amount, payment.amount);
+    const amountMatches =
+      rawData?.gross_amount === undefined || rawData?.gross_amount === null
+        ? status !== 'PAID'
+        : isGatewayAmountMatched(rawData.gross_amount, payment.amount);
+    const varianceAllowed =
+      auditOptions?.allowRoundingVariance === true &&
+      roundingAdjustment !== null &&
+      Math.abs(roundingAdjustment) >= 1 &&
+      Math.abs(roundingAdjustment) <= 2;
+    if (status === 'PAID' && !amountMatches && !varianceAllowed) {
       throw new BadRequestAppException(
-        `Nominal di bank (Rp ${rawData.gross_amount}) tidak cocok dengan nominal tagihan sistem (Rp ${payment.amount})`,
+        `Nominal di bank (Rp ${rawData?.gross_amount ?? 0}) tidak cocok dengan nominal tagihan sistem (Rp ${payment.amount})`,
         ErrorCode.BAD_REQUEST,
-        { gatewayGrossAmount: rawData.gross_amount, paymentAmount: payment.amount },
+        { gatewayGrossAmount: rawData?.gross_amount ?? null, paymentAmount: Number(payment.amount) },
       );
     }
 
@@ -222,6 +236,10 @@ export class PaymentReconciliationService {
           cardType: detectedMeta.cardType,
           maskedCard: detectedMeta.maskedCard,
           paidAt: resolvedPaidAt,
+          ...(parsedGatewayGross !== null && {
+            gatewayGrossAmount: parsedGatewayGross.toDecimalPlaces(0, Decimal.ROUND_HALF_UP),
+            roundingAdjustment: roundingAdjustment ?? 0,
+          }),
         },
       });
 
@@ -241,7 +259,15 @@ export class PaymentReconciliationService {
             message:
               auditOptions?.logMessage ||
               `Status transitioned to ${status} (${transactionStatus}${fraudStatus ? `, fraud=${fraudStatus}` : ''})`,
-            rawData: auditOptions?.logRawData || rawData,
+            rawData: {
+              ...(auditOptions?.logRawData ?? rawData),
+              ...(roundingAdjustment !== null && roundingAdjustment !== 0
+                ? {
+                    gatewayGrossAmount: parsedGatewayGross?.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber(),
+                    roundingAdjustment,
+                  }
+                : {}),
+            },
           },
         });
       }
@@ -258,7 +284,7 @@ export class PaymentReconciliationService {
       this.logger.log(
         `[Idempotent Reconciliation] Skipped duplicate transition for orderId=${payment.orderId} -> ${status}`,
       );
-      return updated;
+      return serializePayment(updated);
     }
 
     // Post-commit event emission (guarantees DB state is durable before Order/WS/Notification react)
@@ -273,7 +299,7 @@ export class PaymentReconciliationService {
       parentOrderId: updated.orderId,
       orderId: updated.orderId,
       userId: updated.userId,
-      amount: updated.amount,
+      amount: Number(updated.amount),
       timestamp: new Date().toISOString(),
     };
 
@@ -300,6 +326,6 @@ export class PaymentReconciliationService {
     }
 
     this.eventEmitter.emit('payment.events', { ...event, status });
-    return updated;
+    return serializePayment(updated);
   }
 }

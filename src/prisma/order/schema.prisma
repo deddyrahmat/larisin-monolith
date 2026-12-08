@@ -28,7 +28,7 @@ model CartItem {
   productId String
   shopId    String   // Multi-vendor: Which shop this product belongs to
   quantity  Int      @default(1)
-  price     Decimal  @db.Decimal(12, 2)
+  price     Decimal  @db.Decimal(15, 0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
@@ -68,12 +68,12 @@ model ParentOrder {
   shippingAddressPhone  String?
   
   // Order Summary
-  subtotal              Decimal @db.Decimal(12, 2)
-  totalShippingCost     Decimal @db.Decimal(12, 2) @default(0)
-  totalAdminFee         Decimal @db.Decimal(12, 2) @default(0)
-  discountAmount        Decimal @db.Decimal(12, 2) @default(0)
+  subtotal              Decimal @db.Decimal(15, 0)
+  totalShippingCost     Decimal @db.Decimal(15, 0) @default(0)
+  totalAdminFee         Decimal @db.Decimal(15, 0) @default(0)
+  discountAmount        Decimal @db.Decimal(15, 0) @default(0)
   voucherId             String?
-  totalAmount           Decimal @db.Decimal(12, 2)
+  totalAmount           Decimal @db.Decimal(15, 0)
   
   // Status
   status                ParentOrderStatus @default(PENDING)
@@ -138,12 +138,12 @@ model SubOrder {
   userId                String
   
   // Order Summary per Shop
-  subtotal              Decimal  @db.Decimal(12, 2)
-  shippingCost          Decimal  @db.Decimal(12, 2)
+  subtotal              Decimal  @db.Decimal(15, 0)
+  shippingCost          Decimal  @db.Decimal(15, 0)
   adminFeePercent       Decimal  @db.Decimal(5, 2) @default(2) // 2% default
-  adminFeeAmount        Decimal  @db.Decimal(12, 2) @default(0)
-  discountAmount        Decimal? @db.Decimal(12, 2) // Persisted prorata SUM(items.allocatedDiscount); null = legacy order
-  totalAmount           Decimal  @db.Decimal(12, 2)
+  adminFeeAmount        Decimal  @db.Decimal(15, 0) @default(0)
+  discountAmount        Decimal? @db.Decimal(15, 0) // Persisted prorata SUM(items.allocatedDiscount); null = legacy order
+  totalAmount           Decimal  @db.Decimal(15, 0)
   
   // Shipping
   courierName           String?
@@ -193,7 +193,7 @@ model SubOrderDispute {
   reasonCode             String              // DAMAGED, WRONG_ITEM, INCOMPLETE, NOT_AS_DESCRIBED, DEFECTIVE, OTHER
   reasonDescription      String
   buyerNote              String?
-  refundAmount           Decimal             @db.Decimal(12, 2)
+  refundAmount           Decimal             @db.Decimal(15, 0)
   
   // Bukti Digital (Decoupled URLs)
   evidenceImageUrls      String[]            @default([])
@@ -234,10 +234,10 @@ model SubOrderItem {
   // Product Snapshot at Purchase Time
   productName       String
   productImage      String?
-  price             Decimal  @db.Decimal(12, 2)
+  price             Decimal  @db.Decimal(15, 0)
   quantity          Int
-  subtotal          Decimal  @db.Decimal(12, 2)
-  allocatedDiscount Decimal? @db.Decimal(12, 2) // Persisted prorata item discount (Rp); null = legacy order
+  subtotal          Decimal  @db.Decimal(15, 0)
+  allocatedDiscount Decimal? @db.Decimal(15, 0) // Persisted prorata item discount (Rp); null = legacy order
   categoryId        String?                     // Product categoryId snapshot at checkout for audit & refund
   
   subOrder         SubOrder @relation(fields: [subOrderId], references: [id], onDelete: Cascade)
@@ -384,10 +384,10 @@ model Voucher {
 
   // Skema Diskon (Opsi A: FIXED_AMOUNT + PERCENTAGE dengan maxDiscountAmount cap)
   discountType      VoucherDiscountType     @default(FIXED_AMOUNT)
-  discountAmount    Decimal                 @db.Decimal(12, 2) @default(0)
+  discountAmount    Decimal                 @db.Decimal(15, 0) @default(0)
   discountPercent   Int?
-  maxDiscountAmount Decimal?                @db.Decimal(12, 2)
-  minPurchase       Decimal                 @db.Decimal(12, 2) @default(0)
+  maxDiscountAmount Decimal?                @db.Decimal(15, 0)
+  minPurchase       Decimal                 @db.Decimal(15, 0) @default(0)
   minPurchaseBasis  VoucherMinPurchaseBasis @default(ELIGIBLE_ITEMS)
 
   // Kuota & Counter Atomik (First-Pay, First-Served gaya Shopee):
@@ -449,8 +449,8 @@ model PlatformSettings {
   id              String   @id @default("global")
   platformName    String   @default("Larisin B2B Portal")
   contactEmail    String   @default("b2b-support@larisin.com")
-  commissionRate  Float    @default(2.0)
-  minWithdrawal   Decimal  @db.Decimal(12, 2) @default(100000)
+  commissionRate  Decimal  @db.Decimal(5, 2) @default(2.00)
+  minWithdrawal   Decimal  @db.Decimal(15, 0) @default(100000)
   maintenanceMode Boolean  @default(false)
 
   // Vendor Governance & Audit Settings

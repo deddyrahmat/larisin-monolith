@@ -145,6 +145,7 @@ export class CreateAdminRefundDto {
 
   @Type(() => Number)
   @IsNumber({}, { message: 'Nominal refund harus berupa angka' })
+  @IsInt({ message: 'Nominal harus bilangan bulat Rupiah tanpa desimal' })
   @Min(1000, { message: 'Nominal refund minimal Rp 1.000' })
   amount: number;
 
