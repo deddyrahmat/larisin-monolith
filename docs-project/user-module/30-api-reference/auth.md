@@ -4,10 +4,15 @@ module: user-module
 doc_type: api-reference
 status: active
 owner: Core Platform / User & Identity Engineering
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/auth.service.ts
+  - src/modules/auth/service/password-management.service.ts
+  - src/modules/auth/service/sso-auth.service.ts
+  - src/modules/auth/service/session-logout.service.ts
+  - src/modules/auth/session/auth-http.helper.ts
+  - src/modules/auth/utils/password-policy.util.ts
   - src/modules/auth/dto/register.dto.ts
   - src/modules/auth/dto/login.dto.ts
   - src/modules/auth/dto/otp.dto.ts

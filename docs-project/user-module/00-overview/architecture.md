@@ -4,11 +4,17 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/main.ts
   - src/app.module.ts
   - src/modules/auth/auth.module.ts
+  - src/modules/auth/auth.service.ts
+  - src/modules/auth/service/password-management.service.ts
+  - src/modules/auth/service/sso-auth.service.ts
+  - src/modules/auth/service/session-logout.service.ts
+  - src/modules/auth/session/auth-http.helper.ts
+  - src/modules/auth/utils/password-policy.util.ts
   - src/modules/user/user.module.ts
   - src/modules/user/contract/user.contract.ts
   - src/modules/auth/contract/auth.contract.ts
@@ -101,8 +107,8 @@ Setiap sub-domain di dalam `user-module` memisahkan lapisan transport HTTP, logi
 flowchart LR
     REQ["HTTP Request"] --> CTRL["Controller Layer<br/>(AuthController, UserController,<br/>ProfileController, RolesController,<br/>AddressController, RegionsController,<br/>WishlistController)"]
     CTRL --> DTO["ValidationPipe<br/>(whitelist: true, transform: true)<br/>DTOs & @IsSafeStorageUrl"]
-    DTO --> SVC["Domain Service Layer<br/>(AuthService, RegisterService,<br/>PasswordAuthService, OtpAuthService,<br/>TokenService, UserService, ProfileService,<br/>RolesService, AddressService, WishlistService)"]
-    SVC --> SESSION["Session & Policy Helpers<br/>(AuthClaimsService, AuthCookieService,<br/>AuthSessionStore, TrustedDeviceService,<br/>BruteForceProtectionService, SecurityAuditService)"]
+    DTO --> SVC["Domain Service Layer<br/>(AuthService Facade, RegisterService,<br/>PasswordAuthService, OtpAuthService,<br/>PasswordManagementService, SsoAuthService,<br/>SessionLogoutService, TokenService,<br/>UserService, ProfileService,<br/>RolesService, AddressService, WishlistService)"]
+    SVC --> SESSION["Session & Policy Helpers<br/>(AuthClaimsService, AuthCookieService,<br/>AuthHttpHelper, PasswordPolicyUtil,<br/>AuthSessionStore, TrustedDeviceService,<br/>BruteForceProtectionService, SecurityAuditService)"]
     SVC --> REPO["Data & Integration Layer<br/>(UserPrismaService, RedisService,<br/>FileUploaderService, PRODUCT_CONTRACT)"]
     SVC --> OUT["Outbound<br/>(EventEmitter2 &<br/>USER_CONTRACT / AUTH_CONTRACT)"]
 ```

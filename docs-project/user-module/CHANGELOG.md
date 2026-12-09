@@ -4,7 +4,7 @@ module: user-module
 doc_type: reference
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 source_of_truth:
   - docs-project/user-module/README.md
   - docs-project/user-module/MIGRATION-MAP.md
@@ -13,6 +13,17 @@ source_of_truth:
 # Changelog: User Module & IAM
 
 Semua perubahan signifikan pada spesifikasi dokumentasi dan arsitektur `user-module` dicatat dalam berkas ini. Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
+
+---
+
+## [2026.2.1-LTS] - 2026-12-09
+
+### Changed
+
+- **Clean Architecture Auth Refactor (`AUTH-13`)**: Pecah `AuthService` (1.034 baris) menjadi thin facade (198 baris) yang mendelegasikan sub-domain ke `PasswordManagementService`, `SsoAuthService`, dan `SessionLogoutService` tanpa perubahan kontrak HTTP/API.
+- **Single-Source Password Policy**: Ekstrak aturan kompleksitas dan batas 72 byte UTF-8 bcrypt ke `src/modules/auth/utils/password-policy.util.ts`, dipakai bersama oleh `RegisterDto`, `ChangePasswordDto`/`ResetPasswordDto`, `RegisterService`, dan `PasswordManagementService` (disertai 6 unit test baru).
+- **Transport Helper & Zero-`any`**: Ekstrak helper request metadata, cookie writer, dan redaksi token web ke `src/modules/auth/session/auth-http.helper.ts`; perbarui `ProfileController` agar memakai `@CurrentUser() user: AuthUser` dengan 0 `any`.
+- **Sinkronisasi Klien Frontend**: Selaraskan B2B Profile API ke `GET/PATCH /api/v1/profile/me` + `POST /api/v1/media/upload/profile-avatar`, ekstrak komponen auth B2B reusable (`B2BAuthLayout`, `B2BOtpInput`, `useB2BChangePassword`), serta pusatkan validator password B2C & B2B.
 
 ---
 

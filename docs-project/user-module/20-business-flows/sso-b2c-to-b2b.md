@@ -4,9 +4,10 @@ module: user-module
 doc_type: explanation
 status: stable
 owner: "@team-identity"
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/auth/auth.service.ts
+  - src/modules/auth/service/sso-auth.service.ts
   - src/modules/auth/auth.controller.ts
   - src/modules/auth/session/client-app.ts
   - src/modules/auth/session/auth-cookie.service.ts
