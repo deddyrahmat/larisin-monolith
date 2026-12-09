@@ -48,6 +48,13 @@ export class CartController {
     );
   }
 
+  @Delete('items/unavailable')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  async removeUnavailableItems(@Request() req: any) {
+    return await this.cartService.removeUnavailableItems(req.user.id);
+  }
+
   @Delete('items/:itemId')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.NO_CONTENT)

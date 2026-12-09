@@ -13,13 +13,12 @@ datasource db {
 
 model Cart {
   id        String   @id @default(cuid())
-  userId    String
+  userId    String   @unique
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
   items     CartItem[]
 
-  @@index([userId])
 }
 
 model CartItem {
@@ -27,13 +26,26 @@ model CartItem {
   cartId    String
   productId String
   shopId    String   // Multi-vendor: Which shop this product belongs to
+  variantId   String?
+  variantName String?
+  variantKey  String   @default("")
   quantity  Int      @default(1)
   price     Decimal  @db.Decimal(15, 0)
+
+  productNameSnapshot  String?
+  productSlugSnapshot  String?
+  productImageSnapshot String?
+  shopNameSnapshot     String?
+  categoryIdSnapshot   String?
+  categorySlugSnapshot String?
+  categoryNameSnapshot String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   
   cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
 
+  @@unique([cartId, productId, shopId, variantKey])
   @@index([cartId])
   @@index([productId])
   @@index([shopId])

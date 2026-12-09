@@ -64,7 +64,7 @@ export class ProductContractImpl implements IProductContract {
     return this.prisma.product.findUnique({
       where: { id: productId },
       include: {
-        images: true,
+        images: { orderBy: { createdAt: 'asc' } },
         variants: true,
         category: {
           include: { parent: true },
@@ -74,10 +74,12 @@ export class ProductContractImpl implements IProductContract {
   }
 
   async getProductsBatch(productIds: string[]): Promise<Map<string, any>> {
+    const uniqueProductIds = Array.from(new Set(productIds ?? []));
+    if (uniqueProductIds.length === 0) return new Map();
     const products = await this.prisma.product.findMany({
-      where: { id: { in: productIds } },
+      where: { id: { in: uniqueProductIds } },
       include: {
-        images: true,
+        images: { orderBy: { createdAt: 'asc' } },
         variants: true,
         category: {
           include: { parent: true },

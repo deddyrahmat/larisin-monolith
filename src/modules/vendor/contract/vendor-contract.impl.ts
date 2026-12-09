@@ -35,8 +35,10 @@ export class VendorContractImpl implements IVendorContract {
   }
 
   async getShopsDetailsBatch(shopIds: string[]): Promise<Map<string, any>> {
+    const uniqueShopIds = Array.from(new Set(shopIds ?? []));
+    if (uniqueShopIds.length === 0) return new Map();
     const shops = await this.prisma.shop.findMany({
-      where: { id: { in: shopIds } },
+      where: { id: { in: uniqueShopIds } },
       include: { wallet: true },
     });
     return new Map(
