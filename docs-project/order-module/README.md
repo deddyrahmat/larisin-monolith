@@ -4,20 +4,22 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/order/order.module.ts
   - src/modules/order/contract/order.contract.ts
   - src/modules/order/contract/platform-settings.contract.ts
   - src/modules/order/repository/order-prisma.service.ts
+  - src/modules/order/domain/cart-availability.policy.ts
+  - src/modules/order/presenter/cart.presenter.ts
   - src/prisma/order/schema.prisma
   - scripts/seed/seed-order.ts
 ---
 
 # Order Module & Multi-Vendor Commerce Engine
 
-> **Versi Dokumen**: 2026.1-LTS | **Standar Industri**: E-Commerce Enterprise 2026 (Clean Architecture & Multi-Store Split Checkout)
-> **Subsystem**: `src/modules/order/` (29 file, 12 controller classes, 65+ endpoints)
+> **Versi Dokumen**: 2026.4-Cart-Hardening | **Standar Industri**: E-Commerce Enterprise 2026 (Clean Architecture & Multi-Store Split Checkout)
+> **Subsystem**: `src/modules/order/` (12 controller classes, 72 handler methods / 107 route paths)
 > **Base Rute**: `/api/v1/` | **Port Server**: `PORT=8010` (`.env.example`, fallback `8000` di `src/main.ts`)
 > **Database**: PostgreSQL Dedicated DB `larisin_orders` (`ORDER_DATABASE_URL`, Prisma Schema `src/prisma/order/schema.prisma`)
 
@@ -58,7 +60,7 @@ flowchart TD
 
 | Sub-Domain | Controller / Komponen Utama | Tanggung Jawab Inti |
 |---|---|---|
-| **Cart Management** | `CartController`, `CartService` | Keranjang belanja wajib login (tanpa guest cart), cek stok & batch hydration via `PRODUCT_CONTRACT` |
+| **Cart Management** | `CartController`, `CartService`, `cart-availability.policy.ts`, `cart.presenter.ts` | Keranjang belanja wajib login per user, validasi zero-trust (produk/toko/varian/stok/harga), evaluasi 7-state availability non-destruktif saat baca, snapshot fallback, dan bulk hapus item unavailable |
 | **Multi-Store Checkout & Lifecycle** | `OrderController`, `ParentOrderService`, `OrderEventHandler` | Split 1 `ParentOrder` + N `SubOrder`, snapshot harga/alamat/komisi, transisi status, completion idempoten |
 | **Vouchers & Promos** | `VoucherController`, `ParentOrderService` | CRUD voucher admin, klaim pembeli, validasi kelayakan kategori (`POST /vouchers/validate`), penebusan atomik |
 | **Cancellation, Dispute & Media** | `OrderController`, `VendorSubOrderController`, `AdminOrderController`, `DisputeMediaController` | Pembatalan berbasis fase, jendela retur 7 hari, arbitrase admin, upload foto 10MB & video 3-fase 50MB |
@@ -194,9 +196,9 @@ order-module/
 │   ├── b2c-order-history-and-dispute-ux.md
 │   ├── b2c-promo-and-voucher-ux.md
 │   └── b2b-order-fulfillment-and-reports-ui.md
-├── 90-decisions/                                         # [ADR] 7 Architectural Decision Records (MADR 4.0)
+├── 90-decisions/                                         # [ADR] 9 Architectural Decision Records (MADR 4.0)
 │   ├── README.md
-│   └── ADR-0001..0007
+│   └── ADR-0001..0009
 └── 99-history/                                           # [History] 6 Catatan Audit, RCA & Perbaikan Lampau
     ├── README.md
     └── 2026-*.md

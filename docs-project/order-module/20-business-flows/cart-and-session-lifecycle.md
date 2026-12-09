@@ -4,18 +4,21 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/order/controller/cart.controller.ts
   - src/modules/order/service/cart.service.ts
   - src/modules/order/dto/cart.dto.ts
+  - src/modules/order/domain/cart-availability.policy.ts
+  - src/modules/order/presenter/cart.presenter.ts
   - src/prisma/order/schema.prisma
   - src/modules/product-catalog/contract/product.contract.ts
+  - src/modules/vendor/contract/vendor.contract.ts
 ---
 
 # Siklus Hidup Keranjang Belanja & Sinkronisasi Sesi (Cart & Session Lifecycle)
 
-Dokumen ini menjelaskan arsitektur keranjang belanja berbasis **Force-Login Cart** di `OrderModule`, alur CRUD `GET/POST/PATCH/DELETE /api/v1/cart`, validasi stok sinkron terhadap `ProductCatalogModule`, hidrasi produk secara *batch* (*anti-N+1*), pengelompokan multi-toko (*multi-vendor grouping* berdasarkan `shopId`) beserta kalkulasi berat paket (default 300 gram/item), pola *Optimistic UI* dengan *rollback* di klien Storefront, serta urutan wajib pembersihan keranjang lokal saat logout.
+Dokumen ini menjelaskan arsitektur **Force-Login Cart** per user, validasi *zero-trust*, state availability yang dievaluasi ulang saat dibaca, hidrasi katalog/toko secara batch, serta sinkronisasi UX B2C tanpa menghapus item hanya karena produk sedang tidak tersedia.
 
 ---
 
@@ -23,8 +26,8 @@ Dokumen ini menjelaskan arsitektur keranjang belanja berbasis **Force-Login Cart
 
 - **Tujuan Bisnis**: Menyediakan satu keranjang belanja terpusat per akun pembeli yang mendukung pembelian lintas beberapa toko sekaligus (*multi-vendor cart*), memastikan ketersediaan stok dicek sebelum item tersimpan di database, serta mencegah kebocoran data keranjang antar-pengguna di perangkat bersama.
 - **Aktor Terlibat**:
-  - **Customer (Pembeli Terautentikasi)**: Membaca isi keranjang, menambah produk, mengubah kuantitas, menghapus satu item, atau mengosongkan seluruh keranjang.
-  - **Sistem (`CartController`, `CartService`, `PRODUCT_CONTRACT`)**: Menegakkan autentikasi JWT, mengecek stok ke `ProductCatalogModule`, menghidrasi metadata produk, dan menyimpan data di PostgreSQL (`larisin_orders`).
+  - **Customer (Pembeli Terautentikasi)**: Membaca isi keranjang, menambah produk/varian, mengubah kuantitas, menghapus item tertentu atau seluruh item unavailable.
+  - **Sistem (`CartController`, `CartService`, `PRODUCT_CONTRACT`, `VENDOR_CONTRACT`)**: Menegakkan autentikasi JWT, memverifikasi katalog/toko/stok/harga, mengevaluasi availability, dan menyimpan data di PostgreSQL (`larisin_orders`).
   - **Klien Storefront B2C (Next.js / Zustand)**: Mengelola *optimistic update*, mengelompokkan item per `shopId` untuk estimasi ongkir, dan membersihkan memori lokal saat logout.
 - **Prakondisi**:
   - **Force-Login Cart**: Seluruh endpoint di `CartController` diproteksi oleh `@UseGuards(JwtAuthGuard)`. Backend **tidak** menyediakan *guest cart* anonim maupun endpoint `/api/v1/cart/merge`.
@@ -44,44 +47,27 @@ sequenceDiagram
     participant Prod as PRODUCT_CONTRACT
     participant DB as OrderPrismaService (PostgreSQL)
 
-    Note over Buyer,DB: Fase 1 — Tambah Item ke Keranjang (POST /api/v1/cart/items)
-    Buyer->>Ctrl: POST /api/v1/cart/items { productId, shopId, quantity, price }
+    Note over Buyer,DB: POST — verifikasi identitas produk/varian, toko, stok, dan harga dari sumber server
+    Buyer->>Ctrl: POST /api/v1/cart/items { productId, variantId?, quantity }
     Ctrl->>Svc: addItemToCart(req.user.id, dto)
-    Svc->>DB: Cari cart & item yang sudah ada (tanpa membuat cart baru)
-    Svc->>Prod: checkStockAvailability(productId, existingQuantity + quantity)
-    alt Stok tidak cukup atau produk tidak aktif
-        Prod-->>Svc: false
-        Svc-->>Ctrl: throw BadRequestAppException (400 BAD_REQUEST)
-        Ctrl-->>Buyer: 400 Error Envelope (UI rollback optimistic item)
-    else Stok tersedia
-        Prod-->>Svc: true
-        alt Item sudah ada di keranjang
-            Svc->>DB: cartItem.update({ quantity: existing.quantity + quantity })
-        else Item baru
-            opt Cart belum ada
-                Svc->>DB: cart.create({ data: { userId } })
-            end
-            Svc->>DB: cartItem.create({ cartId, productId, shopId, quantity, price })
-        end
-        DB-->>Svc: CartItem
-        Svc-->>Ctrl: CartItem
-        Ctrl-->>Buyer: 201 Created (ResponseInterceptor Envelope)
-    end
+    Svc->>Prod: Ambil produk aktif, varian, harga, stok
+    Svc->>DB: Serializable upsert dengan unique key (cart, product, shop, variant)
+    Ctrl-->>Buyer: 201 Created / canonical error envelope
 
-    Note over Buyer,DB: Fase 2 — Ambil & Hidrasi Keranjang (GET /api/v1/cart)
+    Note over Buyer,DB: GET — evaluate-on-read, tanpa cascade delete
     Buyer->>Ctrl: GET /api/v1/cart
     Ctrl->>Svc: getCartByUserId(req.user.id)
-    Svc->>DB: cart.findFirst({ where: { userId }, include: { items: true } })
-    alt Cart belum ada
-        Svc->>DB: cart.create({ data: { userId }, include: { items: true } })
-    end
-    opt cart.items.length > 0
-        Svc->>Prod: getProductsBatch(productIds)
-        Prod-->>Svc: Map<productId, ProductSnapshot>
-        Svc->>Svc: Hydrate setiap item dengan field product (atau null)
-    end
-    Svc-->>Ctrl: Cart dengan hydratedItems
-    Ctrl-->>Buyer: 200 OK (Frontend groupBy shopId & hitung berat)
+    Svc->>DB: Upsert cart unik + ambil seluruh CartItem
+    Svc->>Prod: Parallel batch hydration (PRODUCT_CONTRACT + VENDOR_CONTRACT)
+    Svc->>Svc: Evaluasi availability, stok efektif, harga aktif, dan snapshot fallback
+    Svc-->>Ctrl: Cart + summary + status per item
+    Ctrl-->>Buyer: 200 OK (active & unavailable sections)
+
+    Note over Buyer,DB: DELETE unavailable — ownership tetap terikat ke cart user
+    Buyer->>Ctrl: DELETE /api/v1/cart/items/unavailable
+    Ctrl->>Svc: removeUnavailableItems(req.user.id)
+    Svc->>DB: Hapus hanya baris yang availability-nya UNAVAILABLE
+    Ctrl-->>Buyer: 200 OK { deletedCount, deletedItemIds, cart }
 ```
 
 ---
@@ -94,15 +80,14 @@ Seluruh rute berada di bawah prefix `/api/v1/cart` dengan guard `@UseGuards(JwtA
 
 | Method & Path | HTTP Status | DTO & Aturan Validasi | Perilaku Service |
 |---|---|---|---|
-| `GET /api/v1/cart` | `200 OK` | Tidak ada body | Auto-create `Cart` jika belum ada, lalu hidrasi seluruh `items` memakai `PRODUCT_CONTRACT.getProductsBatch(productIds)`. |
-| `POST /api/v1/cart/items` | `201 Created` | `CreateCartItemDto`: `productId` (`@IsString`, `@IsNotEmpty`), `shopId` (`@IsString`, `@IsNotEmpty`), `quantity` (`@IsNumber`, `@Min(1)`), `price` (`@IsNumber`), opsional `variantId`, `variantName`. | Cari cart dan item yang sudah ada, lalu cek stok terhadap jumlah kumulatif (`existingItem.quantity + quantity`, atau `quantity` untuk item baru). Jika stok kurang, pesan tidak membocorkan ID produk dan `details` memuat `{ productId, requestedQuantity, existingQuantity }`. Cart baru dibuat hanya setelah validasi stok lolos. |
-| `PATCH /api/v1/cart/items/:itemId` | `200 OK` | `UpdateCartItemDto`: `quantity` (`@IsNumber`, `@Min(1)`). | Verifikasi kepemilikan (*anti-IDOR*) via `where: { id: cartItemId, cart: { userId } }`. Cek stok terhadap `quantity` baru lalu update. |
+| `GET /api/v1/cart` | `200 OK` | Tidak ada body | Upsert `Cart` unik milik user, lalu hidrasi seluruh `items` secara paralel via `PRODUCT_CONTRACT.getProductsBatch()` + `VENDOR_CONTRACT.getShopsDetailsBatch()` dan evaluasi via `cart-availability.policy.ts`. |
+| `POST /api/v1/cart/items` | `201 Created` | `CreateCartItemDto`: `productId`, `quantity` (`@IsInt`, `@Min(1)`), opsional `shopId`, `price`, `variantId`, `variantName`. | `shopId`, harga, stok, dan label varian kanonis diverifikasi server; harga klien tidak dipercaya. Upsert transaksi Serializable memakai `(cartId, productId, shopId, variantKey)` dan membatasi 100 line unik. |
+| `PATCH /api/v1/cart/items/:itemId` | `200 OK` | `UpdateCartItemDto`: `quantity` (`@IsInt`, `@Min(1)`). | Anti-IDOR dengan ownership user. Qty boleh turun saat stok berkurang (Opsi A); kenaikan di atas stok terbaru ditolak. |
+| `DELETE /api/v1/cart/items/unavailable` | `200 OK` | Tidak ada body | Menghapus hanya item berstatus `UNAVAILABLE`, lalu mengembalikan cart terkini. `INSUFFICIENT_STOCK` tetap dipertahankan. |
 | `DELETE /api/v1/cart/items/:itemId` | `204 No Content` | Param `itemId` | Verifikasi kepemilikan `where: { id: cartItemId, cart: { userId } }`, lalu hapus baris `CartItem`. |
-| `DELETE /api/v1/cart` | `204 No Content` | Tidak ada body | Panggil `getCartByUserId(userId)` lalu `cartItem.deleteMany({ where: { cartId: cart.id } })`. Header `Cart` tetap dipertahankan. |
+| `DELETE /api/v1/cart` | `204 No Content` | Tidak ada body | Cari `cart` via `cart.findUnique({ where: { userId } })` lalu `cartItem.deleteMany({ where: { cartId: cart.id } })`. Header `Cart` tetap dipertahankan. |
 
-> [!WARNING] Implementation Note
-> 1. **Field Varian di DTO Belum Disimpan ke Database**: `CreateCartItemDto` menerima properti opsional `variantId` dan `variantName`, tetapi model `CartItem` di `src/prisma/order/schema.prisma` belum memiliki kolom varian, dan `CartService.addItemToCart()` hanya mendestrukturisasi `{ productId, shopId, quantity, price }`.
-> 2. **Harga di `CartItem` Bersifat Snapshot Sementara**: Kolom `CartItem.price` (`Decimal(12, 2)`) menyimpan nilai `price` yang dikirim klien saat *add-to-cart*. Harga tersebut **bukan** sumber kebenaran saat checkout; `ParentOrderService.createParentOrder()` memverifikasi ulang harga resmi terhadap `ProductCatalogModule` saat checkout (lihat [Multi-Store Split Checkout](./multi-store-split-checkout.md)).
+Harga baseline tersimpan untuk mendeteksi perubahan; harga aktif response dihitung ulang dari katalog. Checkout tetap memverifikasi ulang harga/stoknya sebagai gerbang final.
 
 ### 3.2 Batch Hydration (Anti-N+1 Query)
 
@@ -110,7 +95,10 @@ Saat `GET /api/v1/cart` dipanggil dan `cart.items.length > 0`:
 
 1. `CartService` mengumpulkan seluruh `productId` menjadi array `productIds`.
 2. Memanggil `this.productContract.getProductsBatch(productIds)` dalam satu panggilan *in-process* (bukan *loop* query per item).
-3. Mengembalikan setiap item dengan properti tambahan `product: productMap.get(item.productId) || null` agar Storefront bisa menampilkan nama terbaru, gambar, stok terkini, berat produk, serta mendeteksi produk yang sudah dihapus/diarsipkan (`product === null`).
+3. Menghidrasi produk dan toko dalam batch lalu mengevaluasi tujuh state: `AVAILABLE`, `INSUFFICIENT_STOCK`, `OUT_OF_STOCK`, `PRODUCT_INACTIVE`, `PRODUCT_DELETED`, `SHOP_UNAVAILABLE`, dan `VARIANT_UNAVAILABLE`.
+4. Jika produk sudah tidak ada, response menggunakan snapshot nama/gambar/toko/kategori. `GET` tidak menghapus data: item out-of-stock dapat kembali `AVAILABLE` secara otomatis setelah restock dan item nonaktif tetap bisa ditinjau/hapus pembeli.
+5. Stok efektif varian adalah minimum stok produk dan stok varian. `INSUFFICIENT_STOCK` tetap di grup aktif namun tidak dapat dipilih; pembeli memakai aksi eksplisit satu klik untuk menurunkan qty ke stok tersedia (Opsi A).
+6. Harga aktif mengambil katalog; `addedPrice` menjadi pembanding untuk badge perubahan harga. Produk yang tidak ditemukan tidak menghasilkan false-positive perubahan harga.
 
 ### 3.3 Multi-Vendor Grouping & Kalkulasi Berat Paket
 
@@ -138,30 +126,28 @@ Pada sisi frontend Storefront (lihat juga [Optimistic Auth & Cart Sync](../../us
 | Skenario / Edge Case | Perilaku Sistem | HTTP Status & `error.code` | Dampak / Rollback |
 |---|---|---|---|
 | Pengunjung anonim mengakses `/api/v1/cart` | Ditolak oleh `JwtAuthGuard` sebelum masuk controller | `401 UNAUTHORIZED` | Klien mengarahkan pengguna ke modal/halaman login (*Force-Login Cart*) |
-| `quantity < 1` atau `productId`/`shopId` kosong | Ditolak `ValidationPipe` global | `400 VALIDATION_ERROR` | Tidak ada query ke DB atau `ProductCatalogModule` |
-| Stok produk tidak mencukupi / produk tidak ditemukan saat `POST` atau `PATCH` | `productContract.checkStockAvailability()` mengembalikan `false`, service melempar `BadRequestAppException` | `400 BAD_REQUEST` | Tidak ada mutasi `CartItem`; frontend melakukan *rollback* optimistic state |
+| `quantity < 1` atau `productId` kosong | Ditolak `ValidationPipe` global | `400 VALIDATION_ERROR` | Tidak ada query ke DB atau modul lain |
+| Produk nonaktif/terhapus, toko nonaktif, varian wajib/hilang, atau stok habis/kurang saat `POST` / `PATCH` | `CartService` melempar canonical `BadRequestAppException` | `400 CART_PRODUCT_UNAVAILABLE`, `CART_SHOP_UNAVAILABLE`, `CART_VARIANT_REQUIRED`, `CART_VARIANT_UNAVAILABLE`, `CART_OUT_OF_STOCK`, `CART_INSUFFICIENT_STOCK` | Tidak ada mutasi `CartItem`; `details` membawa `availableStock` tanpa membocorkan CUID di `message`; frontend rollback state |
+| Jumlah baris unik mencapai batas maksimal (`100`) saat `POST` item baru | `CartService` melempar `ConflictAppException` | `409 CART_LIMIT_REACHED` | Tidak ada mutasi `CartItem`; pengguna diminta menghapus item lama terlebih dahulu |
 | User A mencoba `PATCH` atau `DELETE` `itemId` milik User B | Query `where: { id: cartItemId, cart: { userId } }` mengembalikan `null` (*anti-IDOR*), melempar `NotFoundAppException` | `404 NOT_FOUND` | Data User B terlindungi; keberadaan ID tidak dibocorkan (`404`, bukan `403`) |
-| Produk dihapus penjual setelah masuk keranjang | `getProductsBatch()` tidak memuat ID tersebut; `GET /api/v1/cart` tetap sukses dengan `item.product = null` | `200 OK` | Frontend menandai item tidak tersedia dan menonaktifkan tombol checkout untuk item tersebut |
+| Produk dihapus/dinonaktifkan/habis/toko suspended setelah masuk keranjang | `GET /api/v1/cart` tetap sukses (non-destructive); item dievaluasi menjadi `UNAVAILABLE` dengan fallback snapshot | `200 OK` | Frontend memindahkan item ke section *"Produk Tidak Tersedia"* (`selected: false`), tidak masuk subtotal/badge Navbar, dan otomatis pulih bila restock |
 | Rate limit mutasi terlampaui | `ApiRateLimitGuard` membatasi profil `mutation` (`90 req/menit` untuk `/cart`) | `429 TOO_MANY_REQUESTS` + header `Retry-After` | Klien menahan retry dan memulihkan state UI |
 
 ---
 
 ## 5. Concurrency & Race Conditions
 
-1. **Duplicate `Cart` Row pada Request Paralel Pertama Kali**:
-   - Skema `Cart` di `src/prisma/order/schema.prisma` hanya memiliki `@@index([userId])` (bukan `@unique` pada `userId`). Jika dua tab browser memanggil `GET /api/v1/cart` atau `POST /api/v1/cart/items` pada milidetik yang sama untuk pengguna baru, keduanya dapat melewati `findFirst()` dan mengeksekusi `cart.create()`, menghasilkan lebih dari satu baris `Cart` untuk `userId` yang sama.
-2. **Duplicate `CartItem` atau Lost Update Kuantitas**:
-   - `CartItem` tidak memiliki *composite unique constraint* `@@unique([cartId, productId, shopId])` dan `addItemToCart()` memakai pola `findFirst()` diikuti `update({ quantity: existingItem.quantity + quantity })` tanpa transaksi atau operasi atomik `increment`. Klik tombol *"Tambah ke Keranjang"* ganda secara bersamaan dapat menyebabkan *lost update* atau baris `CartItem` terduplikasi.
-   - **Mitigasi Klien Saat Ini**: Frontend wajib menerapkan *debounce* / *in-flight lock* per `productId` pada tombol tambah dan stepper kuantitas.
+1. **Cart/CartItem Concurrent Writes**: `Cart.userId @unique`, `CartItem @@unique([cartId, productId, shopId, variantKey])`, transaksi Serializable, dan retry terbatas untuk konflik unik/serialisasi mencegah cart/line ganda dan lost updates.
+2. **Migrasi Data Existing**: sebelum unique constraints diterapkan, audit/deduplicate cart dan baris lama, lalu backfill snapshot secara terkontrol. Jalankan dry-run dan backup terlebih dahulu; jangan menjalankan migrasi perubahan data tanpa persetujuan operasional.
 3. **TOCTOU Stok Antara Cart & Checkout**:
-   - Stok yang valid saat masuk keranjang bisa habis sebelum pembeli menekan *Bayar*. **Catatan realitas kode saat ini**: `ParentOrderService.createParentOrder()` saat ini **tidak** memanggil `PRODUCT_CONTRACT.checkStockAvailability()` secara sinkron saat checkout (hanya `CartService` dan legacy `OrderService` yang memanggilnya); pengurangan stok dijalankan secara asinkron pasca-checkout melalui listener event `parent_order.created` di `ProductCatalogModule`. Lihat detail risiko *overselling* di [Multi-Store Split Checkout](./multi-store-split-checkout.md) dan [Rating & Inventory Sync](../../product-catalog-module/20-business-flows/rating-and-inventory-sync.md).
+   - Stok yang valid saat masuk keranjang bisa habis sebelum pembeli menekan *Bayar*. `ParentOrderService.createParentOrder()` melindungi gerbang checkout secara sinkron melalui `PRODUCT_CONTRACT.reserveStockAtomic()` (P0-5) sebelum menyimpan order ke PostgreSQL, serta melakukan kompensasi `releaseStockAtomic()` bila transaksi/pembayaran dibatalkan atau kedaluwarsa.
 
 ---
 
 ## 6. Observability, Audit & Domain Events
 
 - **Audit Log**: Operasi keranjang tidak menulis ke tabel audit khusus karena sifatnya volatil dan berfrekuensi tinggi; semua request HTTP tetap tercatat oleh `HttpLoggerInterceptor` dengan header `x-trace-id` dan `x-response-time`.
-- **Domain Events**: `CartService` **tidak** memancarkan domain event `EventEmitter2`. Seluruh integrasi dengan `ProductCatalogModule` bersifat sinkron via `PRODUCT_CONTRACT` (`checkStockAvailability`, `getProductsBatch`).
+- **Domain Events**: `CartService` **tidak** memancarkan domain event `EventEmitter2`. Seluruh integrasi lintas modul bersifat sinkron via `PRODUCT_CONTRACT` (`getProductById`, `getProductsBatch`) dan `VENDOR_CONTRACT` (`getShopDetails`, `getShopsDetailsBatch`).
 - **Sinyal Monitoring**:
   - Lonjakan error `400 BAD_REQUEST` pada `POST /api/v1/cart/items` menandakan ketidaksinkronan cache stok di etalase produk.
   - Latensi `GET /api/v1/cart` yang melebihi `DB_SLOW_QUERY_THRESHOLD_MS` (`150 ms`) menandakan pertumbuhan jumlah item ekstrem atau bottleneck pada `PRODUCT_CONTRACT.getProductsBatch()`.

@@ -4,13 +4,14 @@ module: order-module
 doc_type: api-reference
 status: active
 owner: backend-order-team
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/core/exceptions/error-codes.ts
   - src/core/exceptions/app.exception.ts
   - src/core/exceptions/GlobalExceptionFilter.ts
   - src/core/guards/permissions.guard.ts
   - src/core/security/api-rate-limit.guard.ts
+  - src/modules/order/domain/cart-availability.policy.ts
   - src/modules/order/service/cart.service.ts
   - src/modules/order/service/order.service.ts
   - src/modules/order/service/parent-order.service.ts
@@ -58,12 +59,19 @@ Fungsi `resolveErrorCode()` (`src/core/exceptions/GlobalExceptionFilter.ts:16-37
 
 ## Bagian 1 — Katalog Standardized `ErrorCode` (`AppException`)
 
-Digunakan oleh `CartService`, legacy `OrderService`, `PermissionsGuard`, dan `ApiRateLimitGuard`:
+Digunakan oleh `CartService`, legacy `OrderService`, `PermissionsGuard`, dan `ApiRateLimitGuard`. Data pada `error.details` dapat berisi identifier internal untuk diagnosis; UI hanya menampilkan `message` yang aman dan tidak mengekspos detail tersebut:
 
 | `error.code` | HTTP | Sumber di Codebase | Contoh Penyebab | Recommended UI Action |
 | --- | --- | --- | --- | --- |
 | `CART_EMPTY` | `400` | `OrderService.createOrderFromCart` | Keranjang belanja kosong saat checkout legacy | Redirect ke katalog / tampilkan empty state keranjang |
-| `BAD_REQUEST` | `400` | `CartService`, `OrderService` | Stok produk tidak mencukupi saat add/update cart, alamat default tidak ditemukan, atau kurir tidak tersedia | Tampilkan toast peringatan & perbarui batas stok di UI |
+| `CART_PRODUCT_UNAVAILABLE` | `400` | `CartService.addItemToCart` / `updateCartItem` | Produk terhapus atau nonaktif; `details` dapat berisi `productId` dan `reason` | Pertahankan line pada cart read, tandai tidak tersedia, dan arahkan ke produk serupa |
+| `CART_SHOP_UNAVAILABLE` | `400` | `CartService.addItemToCart` / `updateCartItem` | Toko tidak aktif; `details` memuat `productId`, `shopId`, `shopStatus` | Tampilkan status toko; jangan retry otomatis |
+| `CART_OUT_OF_STOCK` | `400` | `CartService.addItemToCart` / `updateCartItem` | Stok efektif nol; `details` memuat stok `0` dan jumlah yang diminta | Tampilkan stok habis; item existing tetap tersimpan dan dapat pulih setelah restock |
+| `CART_INSUFFICIENT_STOCK` | `400` | `CartService.addItemToCart` / `updateCartItem` | Kuantitas melebihi stok; `details` memuat `availableStock`, `requestedQuantity`, dan bila add line existing, `existingQuantity` | Tawarkan aksi eksplisit untuk sesuaikan qty ke stok tersedia |
+| `CART_VARIANT_REQUIRED` | `400` | `CartService.addItemToCart` | Produk memiliki varian tetapi `variantId` tidak dikirim; `details.productId` | Arahkan ke PDP untuk memilih varian |
+| `CART_VARIANT_UNAVAILABLE` | `400` | `CartService.addItemToCart` / `updateCartItem` | Varian dihapus atau tidak lagi terdaftar; `details` dapat memuat `productId` dan `variantId` | Tandai varian tidak tersedia; tawarkan produk/varian alternatif |
+| `CART_LIMIT_REACHED` | `409` | `CartService.addItemToCart` | Batas 100 line unik tercapai; `details` memuat `limit` dan `currentCount` | Minta pembeli menghapus line sebelum menambah produk |
+| `BAD_REQUEST` | `400` | `CartService`, `OrderService` | Toko pada payload cart tidak cocok dengan toko kanonis produk, alamat default tidak ditemukan, atau kurir tidak tersedia | Tampilkan pesan validasi yang aman; refresh data jika state toko/produk berubah |
 | `VALIDATION_ERROR` | `400` | `ValidationAppException` / fallback HTTP 400 | Input tidak sesuai aturan validasi | Highlight field form yang bermasalah |
 | `UNAUTHORIZED` | `401` | `UnauthorizedAppException` / `JwtAuthGuard` | Token hilang atau kedaluwarsa | Jalankan silent refresh token atau redirect ke login |
 | `FORBIDDEN` | `403` | `PermissionsGuard` (`!user`) | User tidak terautentikasi di context guard | Redirect ke halaman login |
@@ -172,10 +180,28 @@ Digunakan oleh `ParentOrderService`, `VoucherController`, `OrderController`, `Sh
     "code": "Bad Request",
     "details": null
   },
+### Contoh 5: Standardized Cart Error (`400 CART_INSUFFICIENT_STOCK`)
+
+```json
+{
+  "success": false,
+  "statusCode": 400,
+  "message": "Jumlah produk melebihi stok tersedia (1 unit, termasuk 2 di keranjang)",
+  "data": null,
+  "error": {
+    "code": "CART_INSUFFICIENT_STOCK",
+    "details": {
+      "productId": "prod_laptop_01",
+      "variantId": "var_16gb_512",
+      "availableStock": 1,
+      "requestedQuantity": 3,
+      "existingQuantity": 2
+    }
+  },
   "meta": {
-    "timestamp": "2026-11-24T07:46:45.000Z",
-    "path": "/api/v1/orders/parent",
-    "requestId": "req-err-pipe"
+    "timestamp": "2026-12-09T00:15:00.000Z",
+    "path": "/api/v1/cart/items",
+    "requestId": "req-err-cart"
   }
 }
 ```

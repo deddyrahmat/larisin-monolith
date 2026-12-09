@@ -4,7 +4,7 @@ module: order-module
 doc_type: reference
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 source_of_truth:
   - docs-project/order-module/README.md
   - docs-project/order-module/MIGRATION-MAP.md
@@ -13,6 +13,22 @@ source_of_truth:
 # Changelog: Order Module & Multi-Vendor Commerce Engine
 
 Semua perubahan penting pada spesifikasi dokumentasi dan arsitektur `order-module` dicatat pada berkas ini mengacu pada [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
+
+---
+
+## [2026.4-Cart-Hardening] - 2026-12-09
+
+### Added
+
+- **Cart Availability State Machine (`ADR-0009`)**: Menambahkan evaluasi availability non-destructive pada `GET /cart`, snapshot fallback, metadata perubahan harga, dan ringkasan line aktif/unavailable.
+- **Identitas Cart & Varian**: Menambahkan satu cart per user (`Cart.userId @unique`), composite unique line `(cartId, productId, shopId, variantKey)`, validasi varian dan harga/stok kanonis, transaksi Serializable/retry untuk concurrent add, serta migrasi dedup/backfill yang memiliki mode `--dry-run`, `--dedup`, dan `--backfill-snapshots` (aman terhadap kolom `variantKey`).
+- **API & Error Contract**: Menambahkan `DELETE /cart/items/unavailable`, tujuh canonical `CART_*` errors, dan response cart dengan availability serta summary.
+- **Storefront B2C**: Menambahkan komponen reusable (`CartShopGroup`, `CartItemRow`, `UnavailableCartSection`, `CartPriceChangeBadge`) dengan SSOT `isCartItemPurchasable()`; seleksi hanya untuk item purchasable, penyesuaian eksplisit satu klik untuk stok parsial (Opsi A), pemulihan rollback utuh, dan sinkronisasi lintas tab aman `inFlightMutations`.
+
+### Changed
+
+- Perbaikan kompatibilitas `Prisma.Decimal` (`Decimal2` di Prisma 7) melalui `normalizeMoneyInput()` dengan `Decimal.isDecimal()`, serta optimasi `getCartByUserId()` (1 query upsert+include) dan `removeUnavailableItems()` (menghindari double batch hydration).
+- Navbar cart badge menghitung item di section aktif saja. Item unavailable tetap terlihat dan dapat pulih setelah restock; checkout dan payment tidak dirombak.
 
 ---
 

@@ -117,7 +117,7 @@ export const useAuthStore = create<AuthState>()(
 Endpoint `POST /api/v1/auth/login` dan `POST /api/v1/auth/login-otp/verify` sudah mengembalikan objek `data.user` lengkap (`id`, `name`, `email`, `primaryRole`, `avatarUrl`). Memanggil `GET /api/v1/auth/me` segera setelah login menambah latensi 300–800 ms tanpa nilai tambah.
 
 > [!WARNING] Implementation Note
-> Backend `CartController` (`src/modules/order/controller/cart.controller.ts`) menyediakan endpoint `GET /api/v1/cart`, `POST /api/v1/cart/items`, `PATCH /api/v1/cart/items/:itemId`, `DELETE /api/v1/cart/items/:itemId`, dan `DELETE /api/v1/cart`. **Tidak ada** endpoint `/api/v1/cart/merge` di monolith saat ini. Oleh karena itu, rekonsiliasi *guest cart* di frontend wajib mengirimkan item lokal ke `POST /api/v1/cart/items` menggunakan `Promise.allSettled` secara *non-blocking* (*fire-and-forget*) dan menangani kegagalan parsial (*partial failure*, misalnya stok produk habis atau varian sudah tidak aktif).
+> Backend `CartController` (`src/modules/order/controller/cart.controller.ts`) menyediakan endpoint `GET /api/v1/cart`, `POST /api/v1/cart/items`, `PATCH /api/v1/cart/items/:itemId`, `DELETE /api/v1/cart/items/unavailable`, `DELETE /api/v1/cart/items/:itemId`, dan `DELETE /api/v1/cart` (cache Storefront di `localStorage` memakai key `larisin-cart`). **Tidak ada** endpoint `/api/v1/cart/merge` di monolith saat ini. Oleh karena itu, rekonsiliasi *guest cart* di frontend wajib mengirimkan item lokal ke `POST /api/v1/cart/items` menggunakan `Promise.allSettled` secara *non-blocking* (*fire-and-forget*) dan menangani kegagalan parsial (*partial failure*, misalnya stok produk habis atau varian sudah tidak aktif).
 
 ```ts
 // apps/storefront/src/features/auth/lib/postLoginSync.ts

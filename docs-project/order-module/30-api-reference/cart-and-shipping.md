@@ -4,11 +4,13 @@ module: order-module
 doc_type: api-reference
 status: active
 owner: backend-order-team
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/order/controller/cart.controller.ts
   - src/modules/order/dto/cart.dto.ts
   - src/modules/order/service/cart.service.ts
+  - src/modules/order/domain/cart-availability.policy.ts
+  - src/modules/order/presenter/cart.presenter.ts
   - src/modules/order/controller/shipping.controller.ts
   - src/modules/order/dto/shipping.dto.ts
   - src/modules/order/service/shipping.service.ts
@@ -17,7 +19,7 @@ source_of_truth:
 
 # API Reference — Cart & Shipping
 
-Dokumen ini merinci seluruh **5 endpoint** pada `CartController` (`/api/v1/cart`) dan **7 endpoint** pada `ShippingController` (`/api/v1/shipping`). Keduanya menjadi fondasi tahap pra-checkout sebelum pembeli memanggil `POST /api/v1/orders/parent`.
+Dokumen ini merinci seluruh **6 endpoint** pada `CartController` (`/api/v1/cart`) dan **7 endpoint** pada `ShippingController` (`/api/v1/shipping`). Keduanya menjadi fondasi tahap pra-checkout sebelum pembeli memanggil `POST /api/v1/orders/parent`.
 
 ## Ringkasan Endpoint
 
@@ -26,6 +28,7 @@ Dokumen ini merinci seluruh **5 endpoint** pada `CartController` (`/api/v1/cart`
 | `GET` | `/api/v1/cart` | `JwtAuthGuard` | `public_read` (240/m) | `200 OK` |
 | `POST` | `/api/v1/cart/items` | `JwtAuthGuard` | `mutation` (90/m) | `201 Created` |
 | `PATCH` | `/api/v1/cart/items/:itemId` | `JwtAuthGuard` | `mutation` (90/m) | `200 OK` |
+| `DELETE` | `/api/v1/cart/items/unavailable` | `JwtAuthGuard` | `mutation` (90/m) | `200 OK` |
 | `DELETE` | `/api/v1/cart/items/:itemId` | `JwtAuthGuard` | `mutation` (90/m) | `204 No Content` |
 | `DELETE` | `/api/v1/cart` | `JwtAuthGuard` | `mutation` (90/m) | `204 No Content` |
 | `GET` | `/api/v1/shipping/provinces` | Publik | `public_read` (240/m) | `200 OK` |
@@ -40,11 +43,11 @@ Dokumen ini merinci seluruh **5 endpoint** pada `CartController` (`/api/v1/cart`
 
 ## Bagian 1 — Cart API (`CartController`)
 
-`CartService` menyimpan keranjang per `userId` di tabel `carts` dan `cart_items`, serta melakukan pengecekan stok sinkron melalui `PRODUCT_CONTRACT.checkStockAvailability()` saat menambah atau mengubah kuantitas item. Saat item yang sama sudah ada, pengecekan `POST` menggunakan jumlah kumulatif (kuantitas lama + tambahan baru).
+`CartService` menyimpan satu keranjang per `userId` di tabel `"Cart"` dan `"CartItem"`. Availability dievaluasi ulang saat `GET` melalui batch hydration paralel (`PRODUCT_CONTRACT.getProductsBatch` + `VENDOR_CONTRACT.getShopsDetailsBatch`); add/update melakukan validasi zero-trust terhadap produk, toko, varian, stok, dan harga kanonis.
 
 ### 1.1 `GET /api/v1/cart`
 
-Mengambil keranjang milik user yang sedang login. Jika user belum memiliki keranjang, backend akan membuatnya secara otomatis (lazy create). Setiap item di-hydrate dengan detail produk terbaru melalui `PRODUCT_CONTRACT.getProductsBatch()`.
+Mengambil keranjang milik user yang sedang login. Jika user belum memiliki keranjang, backend akan membuatnya secara otomatis (atomic upsert). Setiap item di-hydrate secara paralel melalui `PRODUCT_CONTRACT.getProductsBatch()` dan `VENDOR_CONTRACT.getShopsDetailsBatch()`.
 
 - **Auth**: `JwtAuthGuard` (`req.user.id`).
 - **Response `200 OK`**:
@@ -59,23 +62,51 @@ Mengambil keranjang milik user yang sedang login. Jika user belum memiliki keran
     "userId": "usr_buyer_01",
     "createdAt": "2026-11-24T06:00:00.000Z",
     "updatedAt": "2026-11-24T06:10:00.000Z",
+    "summary": {
+      "totalItemCount": 1,
+      "activeItemCount": 1,
+      "purchasableItemCount": 1,
+      "insufficientStockCount": 0,
+      "unavailableItemCount": 0,
+      "priceChangedCount": 0
+    },
     "items": [
       {
         "id": "citem_01j9xyz",
         "cartId": "cart_01j9abc",
         "productId": "prod_laptop_01",
         "shopId": "shop_gadgeton_01",
+        "shopName": "Gadgeton Official",
+        "variantId": null,
+        "variantName": null,
         "quantity": 2,
         "price": 12500000,
-        "createdAt": "2026-11-24T06:05:00.000Z",
-        "updatedAt": "2026-11-24T06:10:00.000Z",
+        "unitPrice": 12500000,
+        "addedPrice": 12500000,
+        "priceDelta": 0,
+        "priceDirection": "UNCHANGED",
+        "priceChanged": false,
+        "availableStock": 15,
+        "availabilityStatus": "AVAILABLE",
+        "section": "ACTIVE",
+        "isPurchasable": true,
+        "unavailableReason": null,
+        "productName": "Laptop Pro 14 M3",
+        "productSlug": "laptop-pro-14-m3",
+        "productImage": "https://cdn.larisin.id/products/mbp14.webp",
+        "weight": 1400,
+        "categoryId": "cat-laptop",
+        "categorySlug": "laptop-komputer",
+        "categoryName": "Laptop & Komputer",
         "product": {
           "id": "prod_laptop_01",
           "name": "Laptop Pro 14 M3",
           "price": 12500000,
           "stock": 15,
           "isActive": true
-        }
+        },
+        "createdAt": "2026-11-24T06:05:00.000Z",
+        "updatedAt": "2026-11-24T06:10:00.000Z"
       }
     ]
   },
@@ -91,21 +122,20 @@ Mengambil keranjang milik user yang sedang login. Jika user belum memiliki keran
 
 ### 1.2 `POST /api/v1/cart/items`
 
-Menambahkan item ke keranjang user. Jika `(cartId, productId, shopId)` sudah ada di keranjang, kuantitas akan dijumlahkan (`existingItem.quantity + quantity`).
+Menambahkan item ke keranjang user. Baris diidentifikasi oleh `(cartId, productId, shopId, variantKey)`; varian berbeda menjadi baris terpisah. Harga request diabaikan dan response memakai harga katalog terkini.
 
 #### Request Body (`CreateCartItemDto`)
 
 | Field | Tipe | Wajib | Validasi | Keterangan |
 | --- | --- | --- | --- | --- |
 | `productId` | `string` | Ya | `@IsString()`, `@IsNotEmpty()` | ID produk dari `ProductCatalogModule` |
-| `shopId` | `string` | Ya | `@IsString()`, `@IsNotEmpty()` | ID toko pemilik produk (diperlukan untuk split order) |
-| `quantity` | `number` | Ya | `@IsNumber()`, `@Min(1)` | Jumlah item yang ditambahkan |
-| `price` | `number` | Ya | `@IsNumber()` | Snapshot harga dari client (akan divalidasi ulang saat checkout) |
-| `variantId` | `string` | Opsional | `@IsOptional()`, `@IsString()` | Diterima oleh DTO |
-| `variantName` | `string` | Opsional | `@IsOptional()`, `@IsString()` | Diterima oleh DTO |
+| `shopId` | `string` | Tidak | `@IsOptional()`, `@IsString()` | Petunjuk toko dari client; backend mencocokkan dengan pemilik produk |
+| `quantity` | `number` | Ya | `@IsInt()`, `@Min(1)` | Jumlah item yang ditambahkan |
+| `price` | `number` | Tidak | `@IsOptional()`, `@IsInt()`, `@Min(0)` | Tidak dipercaya; harga berasal dari katalog server |
+| `variantId` | `string` | Opsional | `@IsOptional()`, `@IsString()` | Wajib secara bisnis bila produk memiliki varian |
+| `variantName` | `string` | Tidak | `@IsOptional()`, `@IsString()` | Label dari client tidak menjadi sumber kebenaran |
 
-> [!WARNING] Implementation Note
-> `CreateCartItemDto` menerima `variantId` dan `variantName`, tetapi `CartService.addItemToCart()` (`src/modules/order/service/cart.service.ts:55-99`) saat ini **tidak** menyimpan `variantId`/`variantName` ke Prisma dan melakukan deduplikasi item hanya berdasarkan `(cartId, productId, shopId)`.
+Backend memvalidasi produk aktif, status toko, keberadaan varian, stok efektif (`min(product.stock, variant.stock)`), serta limit 100 baris unik. Produk yang memiliki varian wajib menerima `variantId`.
 
 #### Contoh cURL
 
@@ -133,8 +163,28 @@ curl -X POST http://localhost:8010/api/v1/cart/items \
     "cartId": "cart_01j9abc",
     "productId": "prod_laptop_01",
     "shopId": "shop_gadgeton_01",
+    "shopName": "Gadgeton Official",
+    "variantId": null,
+    "variantName": null,
     "quantity": 1,
     "price": 12500000,
+    "unitPrice": 12500000,
+    "addedPrice": 12500000,
+    "priceDelta": 0,
+    "priceDirection": "UNCHANGED",
+    "priceChanged": false,
+    "availableStock": 15,
+    "availabilityStatus": "AVAILABLE",
+    "section": "ACTIVE",
+    "isPurchasable": true,
+    "unavailableReason": null,
+    "productName": "Laptop Pro 14 M3",
+    "productSlug": "laptop-pro-14-m3",
+    "productImage": "https://cdn.larisin.id/products/mbp14.webp",
+    "weight": 1400,
+    "categoryId": "cat-laptop",
+    "categorySlug": "laptop-komputer",
+    "categoryName": "Laptop & Komputer",
     "createdAt": "2026-11-24T07:16:00.000Z",
     "updatedAt": "2026-11-24T07:16:00.000Z"
   },
@@ -150,35 +200,54 @@ curl -X POST http://localhost:8010/api/v1/cart/items \
 
 #### Error yang Mungkin Terjadi
 
-- `400 Bad Request` (`BAD_REQUEST`): Jika produk baru tidak tersedia/stok kurang, pesannya `Produk tidak tersedia atau stok tidak mencukupi`. Jika penambahan item yang sudah ada melampaui stok, pesannya `Jumlah produk melebihi stok tersedia (termasuk yang sudah ada di keranjang)`. Keduanya tidak menyertakan CUID pada pesan dan membawa `details: { productId, requestedQuantity, existingQuantity }` untuk klien.
+- `400 Bad Request` (`CART_PRODUCT_UNAVAILABLE`, `CART_SHOP_UNAVAILABLE`, `CART_OUT_OF_STOCK`, `CART_INSUFFICIENT_STOCK`, `CART_VARIANT_REQUIRED`, `CART_VARIANT_UNAVAILABLE`): lihat [katalog error codes](./error-codes.md). Detail produk tidak memasukkan CUID ke pesan yang ditampilkan pembeli.
+- `409 Conflict` (`CART_LIMIT_REACHED`): jumlah baris unik sudah mencapai 100.
 - `400 Bad Request` (`VALIDATION_ERROR`): Field wajib kosong atau `quantity < 1`.
 - `401 Unauthorized`: Token JWT tidak ada atau kedaluwarsa.
 
 ### 1.3 `PATCH /api/v1/cart/items/:itemId`
 
-Mengubah kuantitas item tertentu di keranjang milik user yang sedang login. Ownership dicek lewat query `{ id: cartItemId, cart: { userId } }`.
+Mengubah kuantitas item tertentu di keranjang milik user yang sedang login (termasuk aksi 1-klik **Opsi A** *"Sesuaikan ke N"* saat item berstatus `INSUFFICIENT_STOCK`). Ownership dicek lewat query `{ id: cartItemId, cart: { userId } }`. Pembaruan kuantitas tidak menimpa baseline `CartItem.price` agar badge perubahan harga tetap akurat.
 
 #### Request Body (`UpdateCartItemDto`)
 
 | Field | Tipe | Wajib | Validasi | Keterangan |
 | --- | --- | --- | --- | --- |
-| `quantity` | `number` | Ya | `@IsNumber()`, `@Min(1)` | Kuantitas baru (divalidasi stoknya via `PRODUCT_CONTRACT`) |
+| `quantity` | `number` | Ya | `@IsInt()`, `@Min(1)` | Kuantitas baru (divalidasi terhadap produk, toko, varian, dan stok efektif terbaru) |
 
-#### Contoh cURL
+#### Contoh cURL & Response `200 OK`
 
 ```bash
 curl -X PATCH http://localhost:8010/api/v1/cart/items/citem_01j9xyz \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{ "quantity": 3 }'
+  -d '{ "quantity": 1 }'
 ```
+
+Mengembalikan satu objek `PresentedCartItem` terhidrasi (identik dengan elemen `items[]` pada `GET /api/v1/cart` dan `POST /api/v1/cart/items`) dalam envelope `ResponseInterceptor`.
 
 #### Error yang Mungkin Terjadi
 
-- `404 Not Found` (`NOT_FOUND`): `Item keranjang tidak ditemukan` (termasuk jika item milik user lain).
-- `400 Bad Request` (`BAD_REQUEST`): `Stok produk tidak mencukupi`.
+- `404 Not Found` (`NOT_FOUND`): `Item keranjang tidak ditemukan` (termasuk jika item milik user lain / anti-IDOR).
+- `400 Bad Request` (`CART_PRODUCT_UNAVAILABLE`): produk dihapus atau dinonaktifkan penjual.
+- `400 Bad Request` (`CART_SHOP_UNAVAILABLE`): toko sedang tidak aktif (`SUSPENDED` / `INACTIVE`).
+- `400 Bad Request` (`CART_VARIANT_UNAVAILABLE`): varian item sudah tidak tersedia.
+- `400 Bad Request` (`CART_OUT_OF_STOCK`): stok efektif saat ini `0` (`details.availableStock = 0`).
+- `400 Bad Request` (`CART_INSUFFICIENT_STOCK`): kuantitas melebihi sisa stok (`details: { cartItemId, productId, variantId, availableStock, requestedQuantity }`).
 
-### 1.4 `DELETE /api/v1/cart/items/:itemId`
+### 1.4 `DELETE /api/v1/cart/items/unavailable`
+
+Menghapus baris yang availability-nya termasuk section `UNAVAILABLE`. Item `INSUFFICIENT_STOCK` berada di section `ACTIVE` dan tidak ikut terhapus. Route statis didaftarkan sebelum `:itemId`.
+
+- **Response `200 OK`**: `{ "deletedCount": 2, "deletedItemIds": ["..."], "cart": { "id": "...", "summary": {}, "items": [] } }`.
+- **Error**: hanya mengevaluasi dan menghapus item pada cart milik user terautentikasi.
+
+```bash
+curl -X DELETE http://localhost:8010/api/v1/cart/items/unavailable \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+### 1.5 `DELETE /api/v1/cart/items/:itemId`
 
 Menghapus satu item dari keranjang user.
 
@@ -190,7 +259,7 @@ curl -i -X DELETE http://localhost:8010/api/v1/cart/items/citem_01j9xyz \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
-### 1.5 `DELETE /api/v1/cart`
+### 1.6 `DELETE /api/v1/cart`
 
 Mengosongkan seluruh `cart_items` milik user yang sedang login.
 

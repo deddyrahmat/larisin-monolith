@@ -4,7 +4,7 @@ module: order-module
 doc_type: api-reference
 status: active
 owner: backend-order-team
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/main.ts
   - src/core/interceptors/ResponseInterceptor.ts
@@ -153,11 +153,11 @@ OrderModule memiliki dua format `meta` pagination yang digunakan tergantung endp
 
 ## Master Endpoint Index (Seluruh 12 Controller)
 
-Total terdapat **12 controller class** dengan **71 handler method** (72 primary route + 34 alias tambahan pada `VoucherController`, total 106 route path terdaftar) di `OrderModule`.
+Total terdapat **12 controller class** dengan **72 handler method** (73 primary route + 34 alias tambahan pada `VoucherController`, total 107 route path terdaftar) di `OrderModule`.
 
 | No | Controller Class | Prefix | Jumlah Handler | Dokumen Referensi |
 | --- | --- | --- | --- | --- |
-| 1 | `CartController` | `/api/v1/cart` | 5 | [cart-and-shipping.md](./cart-and-shipping.md) |
+| 1 | `CartController` | `/api/v1/cart` | 6 | [cart-and-shipping.md](./cart-and-shipping.md) |
 | 2 | `ShippingController` | `/api/v1/shipping` | 7 | [cart-and-shipping.md](./cart-and-shipping.md) |
 | 3 | `OrderController` | `/api/v1/orders` | 16 (17 route) | [orders-checkout-and-buyer.md](./orders-checkout-and-buyer.md) & [admin-orders-reports-and-settings.md](./admin-orders-reports-and-settings.md) |
 | 4 | `VoucherController` | `/api/v1/` (multi-alias) | 8 (42 route) | [vouchers-and-promos.md](./vouchers-and-promos.md) |
@@ -172,7 +172,7 @@ Total terdapat **12 controller class** dengan **71 handler method** (72 primary 
 
 ### Navigasi Lengkap Folder `30-api-reference/`
 
-- [cart-and-shipping.md](./cart-and-shipping.md) — Keranjang belanja (5 endpoint) & ongkos kirim / logistik (7 endpoint).
+- [cart-and-shipping.md](./cart-and-shipping.md) — Keranjang belanja (6 endpoint) & ongkos kirim / logistik (7 endpoint).
 - [orders-checkout-and-buyer.md](./orders-checkout-and-buyer.md) — Multi-vendor Split Checkout, buyer lifecycle, dispute buyer, dan 5 endpoint legacy `/orders`.
 - [vouchers-and-promos.md](./vouchers-and-promos.md) — Voucher publik, claim, validasi keranjang, admin CRUD, matriks multi-alias, dan catatan keamanan `OptionalJwtAuthGuard`.
 - [vendor-orders-and-dashboard.md](./vendor-orders-and-dashboard.md) — Manajemen SubOrder toko, respons komplain penjual, dashboard stats (dengan aturan revenue masking), grafik, top products, dan ekspor file.

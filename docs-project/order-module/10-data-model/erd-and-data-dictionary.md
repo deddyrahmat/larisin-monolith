@@ -4,9 +4,10 @@ module: order-module
 doc_type: reference
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/prisma/order/schema.prisma
+  - scripts/migrations/2026-cart-hardening-dedup-and-backfill.ts
   - src/modules/order/repository/order-prisma.service.ts
   - src/core/database/database-pool.helper.ts
   - .env.example
@@ -35,7 +36,7 @@ erDiagram
 
     Cart {
         TEXT id PK "cuid()"
-        TEXT userId "indexed (tidak unique)"
+        TEXT userId UK "unique per buyer"
         TIMESTAMP createdAt
         TIMESTAMP updatedAt
     }
@@ -45,8 +46,19 @@ erDiagram
         TEXT cartId FK
         TEXT productId "ref ke DB product-catalog"
         TEXT shopId "ref ke DB vendor"
+        TEXT variantId "nullable"
+        TEXT variantName "nullable"
+        TEXT variantKey "default empty; composite identity"
         INT quantity "default: 1"
         DECIMAL price "Decimal(15,0)"
+        TEXT productNameSnapshot "nullable"
+        TEXT productSlugSnapshot "nullable"
+        TEXT productImageSnapshot "nullable"
+        TEXT shopNameSnapshot "nullable"
+        TEXT categoryIdSnapshot "nullable"
+        TEXT categorySlugSnapshot "nullable"
+        TEXT categoryNameSnapshot "nullable"
+        TEXT cartId_productId_shopId_variantKey UK
     }
 
     parent_orders {
@@ -189,9 +201,14 @@ Klasifikasi mengacu pada **UU PDP (UU No. 27/2022)**: **PII-Sensitif** (data kon
 
 | Tabel | Kolom | Tipe Prisma / PG | Constraint & Default | PII | Keterangan |
 |---|---|---|---|:---:|---|
-| `Cart` | `id`, `userId`, `createdAt`, `updatedAt` | `TEXT`, `TIMESTAMP(3)` | `id` PK, `@@index([userId])` | Non-PII | `userId` tidak `@unique` di schema, namun `CartService` mencari dengan `findFirst` |
-| `CartItem` | `id`, `cartId`, `productId`, `shopId` | `TEXT` | PK, FK → `Cart.id` (Cascade), indexed | Non-PII | `shopId` dipakai untuk mengelompokkan paket pengiriman per toko |
-| `CartItem` | `quantity`, `price`, `createdAt`, `updatedAt` | `INT`, `DECIMAL(15,0)`, `TIMESTAMP(3)` | `quantity @default(1)` | Non-PII | Harga awal di cart selalu diverifikasi ulang saat checkout |
+| `Cart` | `id`, `userId`, `createdAt`, `updatedAt` | `TEXT`, `TIMESTAMP(3)` | `id` PK, `userId @unique` | Non-PII | Satu Cart per user; constraint mencegah duplikasi cart saat request paralel |
+| `CartItem` | `id`, `cartId`, `productId`, `shopId` | `TEXT` | PK, FK → `Cart.id` (Cascade), indexed | Non-PII | `shopId` kanonis dipakai untuk grouping toko |
+| `CartItem` | `variantId`, `variantName`, `variantKey` | `TEXT?`, `TEXT?`, `TEXT` | `variantKey @default("")` | Non-PII | Unique key baris membedakan varian; produk tanpa varian memakai key kosong |
+| `CartItem` | `productNameSnapshot`, `productSlugSnapshot`, `productImageSnapshot`, `shopNameSnapshot`, `categoryIdSnapshot`, `categorySlugSnapshot`, `categoryNameSnapshot` | `TEXT?` | Nullable fallback metadata | Non-PII | Memungkinkan item tetap dikenali saat katalog/toko sudah tidak tersedia |
+| `CartItem` | `quantity`, `price`, `createdAt`, `updatedAt` | `INT`, `DECIMAL(15,0)`, `TIMESTAMP(3)` | `quantity @default(1)`; `@@unique([cartId, productId, shopId, variantKey])` | Non-PII | `price` menyimpan baseline saat ditambahkan; harga jual aktif selalu dibaca dari katalog |
+
+> [!NOTE] Rollout Skema & Pre-Migrasi Data Cart
+> Sebelum menerapkan `Cart.userId @unique` dan `@@unique([cartId, productId, shopId, variantKey])` pada database existing, jalankan skrip idempoten `scripts/migrations/2026-cart-hardening-dedup-and-backfill.ts` secara berurutan: `--dry-run` → backup → `--dedup` → push/migrate skema → `--backfill-snapshots`.
 
 ### B. Tabel `parent_orders` (Model `ParentOrder`)
 

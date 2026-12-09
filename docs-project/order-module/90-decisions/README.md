@@ -51,3 +51,4 @@ flowchart LR
 | [ADR-0006](./ADR-0006-phase-based-cancellation-and-7day-dispute-escrow.md) | Pembatalan Berbasis Fase, Closed-Loop Refund Delegation & Proteksi Sengketa Escrow 7 Hari | Accepted | 2026-11-24 | `@team-order` |
 | [ADR-0007](./ADR-0007-decoupled-dispute-media-and-hybrid-suborder-rbac.md) | Decoupled Dispute Media via File Gateway & Hybrid SubOrder RBAC | Accepted | 2026-11-24 | `@team-order` |
 | [ADR-0008](./ADR-0008-zero-decimal-idr-rounding-and-remainder-allocation.md) | Zero-Decimal IDR Policy, Matriks Arah Pembulatan & Hamilton Remainder Allocation | Accepted | 2026-12-08 | `@team-order` |
+| [ADR-0009](./ADR-0009-cart-availability-state-machine-and-non-destructive-lifecycle.md) | Cart Availability State Machine, Non-Destructive Evaluate-on-Read & Variant Identity | Accepted | 2026-12-08 | `@team-order` |

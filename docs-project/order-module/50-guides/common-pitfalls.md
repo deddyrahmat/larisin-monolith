@@ -262,6 +262,14 @@ if (dispute.status === 'PENDING_SELLER_REVIEW' && dispute.sellerResponseDeadline
 }
 ```
 
+---
+
+## Pitfall 12: Jebakan `Prisma.Decimal instanceof Decimal` (Prisma 7) & Falsy `0` pada Stok
+
+**Mengapa fatal?**
+1. Di Prisma 7, instance `Decimal` yang dikembalikan model database berasal dari class internal `Decimal2`, sehingga `value instanceof Decimal` (dari paket `decimal.js`) bernilai **`false`** meskipun `Decimal.isDecimal(value)` bernilai **`true`**. Unit test dengan mock JS `number` tidak akan menangkap bug ini, sementara runtime PostgreSQL nyata akan melempar `RangeError` (HTTP 500). Selalu gunakan `normalizeMoneyInput()` (`Decimal.isDecimal(value)` + cek method `.toFixed` & `.toString`).
+2. Di JavaScript/TypeScript frontend, `0 || 10` bernilai `10`. Jangan pernah memakai operator `||` untuk fallback stok (`product.stock || 10`), karena produk habis (`stock === 0`) akan terlihat masih memiliki stok `10`. Selalu pakai pengecekan numerik eksplisit atau nullish coalescing (`??`).
+
 ## Referensi Terkait
 
 - [40-security/security-controls.md](../40-security/security-controls.md) — Backlog prioritas P0–P3 untuk memperbaiki celah yang dibahas di atas.

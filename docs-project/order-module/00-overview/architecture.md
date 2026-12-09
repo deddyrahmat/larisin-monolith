@@ -4,11 +4,13 @@ module: order-module
 doc_type: explanation
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/order/order.module.ts
   - src/modules/order/contract/order.contract.ts
   - src/modules/order/contract/platform-settings.contract.ts
+  - src/modules/order/domain/cart-availability.policy.ts
+  - src/modules/order/presenter/cart.presenter.ts
   - src/modules/order/repository/order-prisma.service.ts
   - src/modules/order/service/order-event.handler.ts
   - src/modules/order/service/settings.service.ts
@@ -103,8 +105,9 @@ flowchart TD
 flowchart LR
     REQ["HTTP Request"] --> CTRL["12 Controller Classes<br/>(Cart, Order, Voucher, Shipping,<br/>Settings, DisputeMedia, VendorOrder,<br/>VendorSubOrder, VendorDashboard,<br/>AdminOrder, AdminDashboard, AdminReport)"]
     CTRL --> GUARDS["Guards & ValidationPipe<br/>(JwtAuthGuard, OptionalJwtAuthGuard,<br/>PermissionsGuard, DTOs)"]
-    GUARDS --> SVC["8 Services & Handlers<br/>(ParentOrderService, CartService,<br/>SettingsService, ShippingService,<br/>InternalShippingService, ShippingGatewayClient,<br/>OrderService, OrderEventHandler)"]
-    SVC --> DATA["Data & Integration<br/>(OrderPrismaService, RedisService,<br/>ReportExporterService, FileUploaderService,<br/>USER/VENDOR/PRODUCT/PAYMENT Contracts)"]
+    GUARDS --> SVC["Services & Handlers<br/>(ParentOrderService, CartService, VoucherService,<br/>SettingsService, ShippingService,<br/>OrderService, OrderEventHandler)"]
+    SVC --> DOMAIN["Pure Domain & Presenter<br/>(cart-availability.policy, order-pricing.policy,<br/>voucher-*.policy, cart.presenter, voucher.presenter)"]
+    DOMAIN --> DATA["Data & Integration<br/>(OrderPrismaService, RedisService,<br/>ReportExporterService, FileUploaderService,<br/>USER/VENDOR/PRODUCT/PAYMENT Contracts)"]
     SVC --> OUT["Outbound<br/>(13 Events via EventEmitter2,<br/>ORDER_CONTRACT, PLATFORM_SETTINGS_CONTRACT)"]
 ```
 

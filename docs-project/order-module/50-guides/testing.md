@@ -4,10 +4,12 @@ module: order-module
 doc_type: guide
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/order/service/parent-order.service.ts
   - src/modules/order/service/cart.service.ts
+  - src/modules/order/service/cart.service.spec.ts
+  - src/modules/order/domain/cart-availability.policy.spec.ts
   - src/modules/order/controller/voucher.controller.ts
   - src/modules/order/controller/vendor.order.controller.ts
   - src/modules/order/controller/admin.report.controller.ts
@@ -22,10 +24,14 @@ Dokumen ini memaparkan status pengujian otomatis `OrderModule` saat ini secara j
 
 ## 1. Status Unit Test Saat Ini (Transparansi)
 
-> [!WARNING] Implementation Note — 0 File `*.spec.ts` di `src/modules/order/`
-> Per `2026-11-24`, direktori `src/modules/order/` **belum memiliki satu pun file `*.spec.ts` (`0` unit test)**. Seluruh file test otomatis yang berjalan saat ini berada di lapisan inti (`src/core/guards/permissions.guard.spec.ts`, `src/core/security/api-rate-limit.guard.spec.ts`, `src/core/infrastructure/file-gateway/media-upload.policy.spec.ts`) dan modul lain.
+> [!NOTE] Cakupan Unit Test Aktif di `src/modules/order/`
+> Per `2026-12-09`, `src/modules/order/` telah memiliki unit test `node:test` pada domain & service inti:
+> - `src/modules/order/domain/cart-availability.policy.spec.ts` (7-state availability machine, `Prisma.Decimal` / `Decimal2` handling, harga IDR, varian)
+> - `src/modules/order/service/cart.service.spec.ts` (Zero-Trust add/update, Opsi A adjustment, restock auto-recovery, snapshot fallback, bulk delete unavailable, limit 100, retry `P2002`/`P2034`)
+> - `src/modules/order/domain/order-pricing.policy.spec.ts`
+> - `src/modules/order/domain/voucher-*.policy.spec.ts` & `src/modules/order/service/voucher.service.spec.ts`
 >
-> Setiap PR baru yang mengubah kalkulasi diskon/komisi, state machine `SubOrder`, klaim voucher, pembatalan, atau sengketa **wajib** mulai menambahkan unit test menggunakan standar `node:test` di bawah ini.
+> Setiap PR baru yang mengubah kalkulasi diskon/komisi, state machine `Cart`/`SubOrder`, klaim voucher, pembatalan, atau sengketa **wajib** menambahkan atau memperbarui unit test `*.spec.ts` menggunakan standar `node:test` di bawah ini.
 
 ---
 

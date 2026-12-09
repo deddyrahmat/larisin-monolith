@@ -4,12 +4,14 @@ module: order-module
 doc_type: how-to
 status: stable
 owner: "@team-order"
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-09
 source_of_truth:
   - src/modules/order/controller/cart.controller.ts
   - src/modules/order/controller/shipping.controller.ts
   - src/modules/order/controller/order.controller.ts
   - src/modules/order/service/cart.service.ts
+  - src/modules/order/domain/cart-availability.policy.ts
+  - src/modules/order/presenter/cart.presenter.ts
   - src/modules/order/service/parent-order.service.ts
   - src/modules/order/service/internal-shipping.service.ts
   - src/modules/order/dto/cart.dto.ts
@@ -29,6 +31,10 @@ Agar antarmuka belanja mudah dipelihara oleh developer junior maupun senior, pis
 
 ```text
 [ View / Presentational Layer ]
+  ├── components/cart/CartShopGroup.tsx            -> Satu grup belanja per toko
+  ├── components/cart/CartItemRow.tsx              -> Item, harga, qty, dan seleksi
+  ├── components/cart/UnavailableCartSection.tsx   -> Item yang tidak dapat dibeli
+  ├── components/cart/CartPriceChangeBadge.tsx    -> Perubahan harga katalog
   ├── components/checkout/StoreShipmentCard.tsx   -> Kartu 1 paket fisik per toko + 1 pilihan kurir
   ├── components/checkout/ShippingOptions.tsx     -> Container loop N toko
   ├── components/checkout/AddressSelector.tsx     -> Pemilihan alamat tujuan (User Module)
@@ -36,7 +42,7 @@ Agar antarmuka belanja mudah dipelihara oleh developer junior maupun senior, pis
 
 [ State & Domain Orchestration Layer ]
   ├── store/authStore.ts                          -> Session auth (optimistic rehydration)
-  ├── store/cartStore.ts                          -> Force-login guard, getGroupedItems(), totalWeight
+  ├── store/cartStore.ts                          -> Force-login guard, availability, grouping, dan seleksi aman
   └── app/checkout/page.tsx                       -> Orkestrasi submit order + double-click lock + Midtrans Snap
 
 [ Network / API Client Layer ]
@@ -50,14 +56,14 @@ Agar antarmuka belanja mudah dipelihara oleh developer junior maupun senior, pis
 
 ## 2. Kebijakan Force-Login Cart & Siklus Sesi Keranjang
 
-Larisin **tidak mendukung Guest Cart**. Setiap endpoint keranjang di `CartController` (`/api/v1/cart`, `/api/v1/cart/items`, `/api/v1/cart/items/:itemId`) dilindungi oleh `JwtAuthGuard`.
+Larisin **tidak mendukung Guest Cart**. Setiap endpoint keranjang di `CartController` (`/api/v1/cart`, `/api/v1/cart/items`, `/api/v1/cart/items/unavailable`, `/api/v1/cart/items/:itemId`) dilindungi oleh `JwtAuthGuard`.
 
 ### 2.1 Aturan Penyimpanan & Guard Autentikasi
 
 | Layer | Storage | Key | Aturan Wajib |
 |---|---|---|---|
 | Auth State (`authStore`) | `sessionStorage` | `gadgeton-auth` | Persist `user`, `status`, dan `isAuthenticated` (mencegah *Flash of Unauthenticated UI*). |
-| Cart State (`cartStore`) | `localStorage` | `gadgeton-cart` | Cache lokal untuk render cepat; **wajib** di-override oleh DB saat login dan di-wipe saat logout. |
+| Cart State (`cartStore`) | `localStorage` | `larisin-cart` | Cache lokal untuk render cepat; **wajib** di-override oleh DB saat login dan di-wipe saat logout. |
 | Canonical Cart Data | PostgreSQL (`larisin_orders`) | Tabel `Cart` & `CartItem` | *Single Source of Truth*; tetap tersimpan di server saat pembeli logout. |
 
 Helper terpusat `isUserAuthenticated()` di `cartStore.ts` wajib memeriksa kondisi optimis agar klik **"+ Keranjang"** segera setelah login tidak pernah gagal akibat jeda hidrasi:
@@ -95,7 +101,7 @@ router.replace(redirectUrl || '/');
 Saat pengguna menekan tombol **"+ Keranjang"** pada halaman produk:
 
 1. Periksa `isUserAuthenticated()`. Jika `false`, arahkan langsung ke `/login?redirect=/product/{slug}` (Force Login).
-2. Jika `true`, lakukan *optimistic update* ke `cartStore`, lalu kirim `POST /api/v1/cart/items` dengan payload `CreateCartItemDto` seperti contoh di bawah.
+2. Jika `true`, kirim `POST /api/v1/cart/items` dengan payload `CreateCartItemDto` seperti contoh di bawah. Harga request tidak dipercaya; server menghitung ulang harga, stok, toko, dan varian dari sumber katalog.
 3. Jika API mengembalikan error (misalnya `400 Bad Request` karena stok habis atau `401 Unauthorized`), lakukan rollback state lokal dan tampilkan pesan error dari `error.message` envelope backend.
 
 ```json
@@ -109,10 +115,12 @@ Saat pengguna menekan tombol **"+ Keranjang"** pada halaman produk:
 }
 ```
 
+`price` dan `variantName` hanya informasi client; backend mengabaikan keduanya sebagai sumber kebenaran. Produk dengan varian wajib mengirim `variantId`.
+
 ### 2.3 Aturan Wajib `clearCart()` di Semua 3 Titik Logout
 
 > [!CAUTION] Pencegahan Shared-Device Privacy Leak
-> Apabila salah satu tombol logout tidak memanggil `useCartStore.getState().clearCart()`, isi keranjang akun A yang tersimpan di `localStorage` (`gadgeton-cart`) akan terlihat oleh akun B di perangkat bersama sebelum `fetchCart()` selesai.
+> Apabila salah satu tombol logout tidak memanggil `useCartStore.getState().clearCart()`, isi keranjang akun A yang tersimpan di `localStorage` (`larisin-cart`) akan terlihat oleh akun B di perangkat bersama sebelum `fetchCart()` selesai.
 
 Setiap exit point logout **wajib** mengeksekusi ketiga langkah berikut secara berurutan:
 
@@ -137,7 +145,7 @@ Pastikan handler di atas terpasang konsisten pada seluruh **3 titik logout** di 
 
 ---
 
-## 3. Pengelompokan Paket per Toko (`getGroupedItems` & `StoreShipmentCard`)
+## 3. Pengelompokan Paket per Toko (`groupedActiveItems` & `StoreShipmentCard`)
 
 Larisin mengadopsi model **Single Shipment Package per Merchant (1 Paket Fisik per Toko)**. Seluruh item yang dipilih dari `shopId` yang sama digabung menjadi 1 kartu pengiriman dengan 1 pemilih kurir dan 1 akumulasi berat paket.
 
@@ -157,8 +165,26 @@ export interface CartItem {
   name: string;
   imageUrl: string;
   price: number;
+  addedPrice: number;
+  priceDelta: number;
+  priceDirection: 'UNCHANGED' | 'INCREASED' | 'DECREASED';
+  priceChanged: boolean;
   qty: number;
   maxQty: number;
+  availableStock: number;
+  availabilityStatus:
+    | 'AVAILABLE'
+    | 'INSUFFICIENT_STOCK'
+    | 'OUT_OF_STOCK'
+    | 'PRODUCT_INACTIVE'
+    | 'PRODUCT_DELETED'
+    | 'SHOP_UNAVAILABLE'
+    | 'VARIANT_UNAVAILABLE';
+  section: 'ACTIVE' | 'UNAVAILABLE';
+  isPurchasable: boolean;
+  unavailableReason?: string | null;
+  productSlug?: string | null;
+  categorySlug?: string | null;
   selected: boolean;
   weight?: number; // gram per unit; default 300g jika kosong/0
 }
@@ -171,32 +197,23 @@ export interface CartGroup {
   items: CartItem[];
 }
 
-export function getGroupedItems(items: CartItem[]): CartGroup[] {
-  const groups = new Map<string, CartGroup>();
-
-  for (const item of items.filter((i) => i.selected)) {
-    if (!groups.has(item.shopId)) {
-      groups.set(item.shopId, {
-        shopId: item.shopId,
-        shopName: item.shopName || 'Toko Mitra Larisin',
-        totalWeight: 0,
-        subtotal: 0,
-        items: [],
-      });
-    }
-
-    const group = groups.get(item.shopId)!;
-    const unitWeight = item.weight && item.weight > 0 ? item.weight : 300;
-    group.items.push(item);
-    group.totalWeight += item.qty * unitWeight;
-    group.subtotal += item.price * item.qty;
-  }
-
-  return Array.from(groups.values());
-}
+const groups = cartSelectors.groupedActiveItems({ items });
+const checkoutItems = cartSelectors.selectedItems({ items });
 ```
 
-### 3.2 Kontrak Komponen `StoreShipmentCard`
+`groupedActiveItems` mengelompokkan semua line yang masih berada di section aktif untuk presentasi; `selectedItems` hanya mengembalikan line terpilih dan purchasable untuk subtotal/checkout. Berat fallback adalah 300 gram per unit.
+
+### 3.2 Availability, Seleksi, dan Pemulihan Item
+
+- `GET /api/v1/cart` mengevaluasi ulang setiap line tanpa menghapus item. Data produk/toko live menjadi sumber status, sedangkan snapshot nama, gambar, toko, dan kategori dipakai sebagai fallback jika produk sudah dihapus.
+- State yang dikembalikan: `AVAILABLE`, `INSUFFICIENT_STOCK`, `OUT_OF_STOCK`, `PRODUCT_INACTIVE`, `PRODUCT_DELETED`, `SHOP_UNAVAILABLE`, atau `VARIANT_UNAVAILABLE`. Restock membuat item dapat dibeli lagi pada fetch berikutnya.
+- Hanya `AVAILABLE` yang purchasable dan dapat dicentang (`isCartItemPurchasable()` sebagai SSOT di frontend). `INSUFFICIENT_STOCK` berada di grup aktif namun terkunci; tombol **"Sesuaikan ke N"** mengirim PATCH langsung ke stok tersedia (Opsi A, bukan auto-clamp).
+- Section **"Produk Tidak Tersedia"** menampilkan `UNAVAILABLE` dan aksi **"Hapus Semua"** memanggil satu request `DELETE /api/v1/cart/items/unavailable`. Line partial-stock tidak ikut dihapus.
+- Navbar menghitung jumlah line di section `ACTIVE`, bukan semua line unavailable. Checkout hanya memakai item purchasable terpilih.
+- `CartPriceChangeBadge` membandingkan `addedPrice` dengan harga katalog aktif; harga current menjadi basis total. Aksi **"Cari Produk Serupa"** (`buildSimilarProductHref()`) memilih kategori, nama produk yang disanitasi, lalu fallback katalog dengan filter stok (`inStock=true`).
+- Error mutasi keranjang (`CART_PRODUCT_UNAVAILABLE`, `CART_SHOP_UNAVAILABLE`, `CART_OUT_OF_STOCK`, `CART_INSUFFICIENT_STOCK`, `CART_VARIANT_REQUIRED`, `CART_VARIANT_UNAVAILABLE`, `CART_LIMIT_REACHED`) dipetakan secara terpusat oleh `resolveAddToCartErrorMessage()` di `utils/cartError.ts` tanpa membocorkan CUID internal.
+
+### 3.3 Kontrak Komponen `StoreShipmentCard`
 
 Setiap grup di array `CartGroup[]` dirender menjadi satu komponen `StoreShipmentCard`:
 
@@ -403,9 +420,14 @@ const handleCheckoutAndPay = async () => {
 
 ## 6. Checklist Verifikasi QA Frontend
 
-- [ ] Guest mengklik **"+ Keranjang"** diarahkan ke `/login?redirect=...` tanpa menulis apa pun ke `gadgeton-cart`.
+- [ ] Guest mengklik **"+ Keranjang"** diarahkan ke `/login?redirect=...` tanpa menulis apa pun ke `larisin-cart`.
 - [ ] Login berhasil langsung berpindah halaman (< 100 ms) dan keranjang tersinkron di latar belakang.
-- [ ] Logout dari `Navbar`, `MobileMenu`, dan `/account` ketiganya mengosongkan `localStorage['gadgeton-cart']`.
+- [ ] Logout dari `Navbar`, `MobileMenu`, dan `/account` ketiganya mengosongkan `localStorage['larisin-cart']`.
+- [ ] Item out-of-stock tetap terlihat, tidak terpilih atau masuk subtotal, lalu pulih ke section aktif setelah restock dan fetch berikutnya.
+- [ ] Item partial-stock menampilkan aksi penyesuaian manual; hanya setelah qty disesuaikan item dapat dipilih.
+- [ ] Hapus semua unavailable menghapus hanya section `UNAVAILABLE`, mempertahankan active/partial-stock, dan memberi tahu tab lain untuk refresh dari API.
+- [ ] Produk bervarian memerlukan pilihan varian di PDP; varian berbeda menjadi line cart terpisah.
+- [ ] Price-change badge memakai harga katalog terbaru dan perubahan harga baseline, sementara checkout tetap memvalidasi harga server-side.
 - [ ] 3 produk dari toko yang sama hanya menampilkan **1 `StoreShipmentCard`** dengan total berat akumulatif.
 - [ ] Mengklik **"Bayar Sekarang"** 2 kali cepat hanya mengirim 1 permintaan `POST /api/v1/orders/parent`.
 - [ ] Saat script Snap diblokir DevTools/Ad-Blocker, browser otomatis berpindah di tab yang sama ke `redirectUrl`.
