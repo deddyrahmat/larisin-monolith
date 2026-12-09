@@ -15,6 +15,9 @@ import { AuthService } from './auth.service.js';
 import { BruteForceProtectionService } from './service/brute-force-protection.service.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { RegisterService } from './service/register.service.js';
+import { PasswordManagementService } from './service/password-management.service.js';
+import { SsoAuthService } from './service/sso-auth.service.js';
+import { SessionLogoutService } from './service/session-logout.service.js';
 import { AuthSessionStore } from './session/auth-session.store.js';
 import {
   assertProductionAuthSecrets,
@@ -28,10 +31,10 @@ import { isVendorAccount } from '../../core/auth/portal-policy.js';
 import { UserController } from '../user/controller/user.controller.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { PermissionsGuard } from '../../core/guards/permissions.guard.js';
+import { evaluatePasswordPolicy } from './utils/password-policy.util.js';
 
 function createAuthService(overrides: Record<string, unknown> = {}): AuthService {
-  const service = Object.create(AuthService.prototype) as AuthService;
-  Object.assign(service, {
+  const dependencies = {
     prisma: {
       user: {
         findUnique: async () => null,
@@ -58,15 +61,76 @@ function createAuthService(overrides: Record<string, unknown> = {}): AuthService
     tokenService: {
       revokeAllSessions: async () => undefined,
       revokeSession: async () => undefined,
+      revokeSessionOrGroup: async () => 0,
+      revokeAppSessions: async () => [],
     },
     trustedDeviceService: { revokeAllDevices: async () => undefined },
     securityAuditService: { recordEvent: async () => undefined },
     ...overrides,
+  };
+  const sessionLogoutService = Object.assign(
+    Object.create(SessionLogoutService.prototype) as SessionLogoutService,
+    dependencies,
+  );
+  const passwordManagementService = Object.assign(
+    Object.create(PasswordManagementService.prototype) as PasswordManagementService,
+    dependencies,
+    { sessionLogoutService },
+  );
+  const ssoAuthService = Object.assign(
+    Object.create(SsoAuthService.prototype) as SsoAuthService,
+    dependencies,
+  );
+  const service = Object.create(AuthService.prototype) as AuthService;
+  Object.assign(service, {
+    passwordAuthService: { authenticate: async () => undefined },
+    otpAuthService: {
+      requestLoginOtp: async () => undefined,
+      verifyLoginOtp: async () => undefined,
+      resendLoginOtp: async () => undefined,
+    },
+    registerService: {
+      register: async () => undefined,
+      verifyRegistrationOtp: async () => undefined,
+      resendRegistrationOtp: async () => undefined,
+    },
+    tokenService: dependencies.tokenService,
+    passwordManagementService,
+    ssoAuthService,
+    sessionLogoutService,
   });
   return service;
 }
 
 void describe('Auth hardening', () => {
+  void it('rejects passwords shorter than eight characters', () => {
+    assert.equal(evaluatePasswordPolicy('Abc123!').valid, false);
+  });
+
+  void it('accepts a compliant 72-character ASCII password', () => {
+    const password = `A${'a'.repeat(69)}1!`;
+    assert.equal(password.length, 72);
+    assert.equal(evaluatePasswordPolicy(password).valid, true);
+  });
+
+  void it('rejects passwords longer than 72 characters', () => {
+    assert.equal(evaluatePasswordPolicy(`A${'a'.repeat(70)}1!`).valid, false);
+  });
+
+  void it('rejects passwords exceeding bcrypt UTF-8 byte limit', () => {
+    assert.equal(evaluatePasswordPolicy(`A${'😀'.repeat(18)}a1!`).valid, false);
+  });
+
+  void it('requires uppercase, lowercase, and a number or symbol', () => {
+    assert.equal(evaluatePasswordPolicy('lowercase1!').hasUppercase, false);
+    assert.equal(evaluatePasswordPolicy('UPPERCASE1!').hasLowercase, false);
+    assert.equal(evaluatePasswordPolicy('PasswordOnly').hasNumberOrSymbol, false);
+  });
+
+  void it('accepts a compliant password', () => {
+    assert.equal(evaluatePasswordPolicy('StrongPass1!').valid, true);
+  });
+
   void it('keeps tenant custom roles out of global claims', () => {
     const claimsService = new AuthClaimsService({} as any);
     const claims = claimsService.buildFromUser({

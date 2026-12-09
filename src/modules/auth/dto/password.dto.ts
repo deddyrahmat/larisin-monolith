@@ -1,4 +1,5 @@
 import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
+import { PASSWORD_POLICY } from '../utils/password-policy.util.js';
 
 export class RequestStepUpOtpDto {
   @IsOptional()
@@ -18,8 +19,8 @@ export class ChangePasswordDto {
 
   @IsNotEmpty({ message: 'Password baru wajib diisi' })
   @IsString()
-  @MinLength(8, { message: 'Password baru minimal 8 karakter' })
-  @MaxLength(72, { message: 'Password baru maksimal 72 karakter' })
+  @MinLength(PASSWORD_POLICY.MIN_LENGTH, { message: 'Password baru minimal 8 karakter' })
+  @MaxLength(PASSWORD_POLICY.MAX_LENGTH, { message: 'Password baru maksimal 72 karakter' })
   newPassword!: string;
 
   @IsOptional()
@@ -88,7 +89,7 @@ export class ResetPasswordDto {
 
   @IsNotEmpty({ message: 'Password baru wajib diisi' })
   @IsString()
-  @MinLength(8, { message: 'Password baru minimal 8 karakter' })
-  @MaxLength(72, { message: 'Password baru maksimal 72 karakter' })
+  @MinLength(PASSWORD_POLICY.MIN_LENGTH, { message: 'Password baru minimal 8 karakter' })
+  @MaxLength(PASSWORD_POLICY.MAX_LENGTH, { message: 'Password baru maksimal 72 karakter' })
   password!: string;
 }

@@ -16,6 +16,9 @@ import { BruteForceProtectionService } from './service/brute-force-protection.se
 import { PasswordAuthService } from './service/password-auth.service.js';
 import { OtpAuthService } from './service/otp-auth.service.js';
 import { RegisterService } from './service/register.service.js';
+import { PasswordManagementService } from './service/password-management.service.js';
+import { SsoAuthService } from './service/sso-auth.service.js';
+import { SessionLogoutService } from './service/session-logout.service.js';
 import { AUTH_CONTRACT } from './contract/auth.contract.js';
 import { AuthContractImpl } from './contract/auth-contract.impl.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
@@ -47,6 +50,9 @@ import { AuthLifecycleListener } from './session/auth-lifecycle.listener.js';
     PasswordAuthService,
     OtpAuthService,
     RegisterService,
+    PasswordManagementService,
+    SsoAuthService,
+    SessionLogoutService,
     AuthSessionStore,
     UserPrismaService,
     AuthCookieService,

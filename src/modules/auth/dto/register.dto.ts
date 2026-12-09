@@ -10,6 +10,7 @@ import {
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { normalizeEmail } from '../../../common/utils/email.normalizer.js';
+import { PASSWORD_POLICY } from '../utils/password-policy.util.js';
 
 export class RegisterDto {
   @IsEmail({}, { message: 'Email tidak valid' })
@@ -27,9 +28,9 @@ export class RegisterDto {
 
   @IsString()
   @IsNotEmpty({ message: 'Password tidak boleh kosong' })
-  @MinLength(8, { message: 'Password minimal 8 karakter' })
-  @MaxLength(72, { message: 'Password maksimal 72 karakter' })
-  @Matches(/((?=.*\d)|(?=.*\W+))(?![.\n])(?=.*[A-Z])(?=.*[a-z]).*$/, {
+  @MinLength(PASSWORD_POLICY.MIN_LENGTH, { message: 'Password minimal 8 karakter' })
+  @MaxLength(PASSWORD_POLICY.MAX_LENGTH, { message: 'Password maksimal 72 karakter' })
+  @Matches(PASSWORD_POLICY.COMPLEXITY_REGEX, {
     message: 'Password harus mengandung huruf besar, huruf kecil, dan angka/simbol',
   })
   password!: string;

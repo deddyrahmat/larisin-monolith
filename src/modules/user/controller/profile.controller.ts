@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Patch, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import { CurrentUser, type AuthUser } from '../../../common/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard.js';
 import { UpdateProfileDto } from '../dto/create-profile.dto.js';
 import { ProfileEntity } from '../entities/profile.entity.js';
@@ -10,17 +11,15 @@ export class ProfileController {
   constructor(private readonly profileService: ProfileService) {}
 
   @Get('me')
-  async findByUserId(@Req() req: any): Promise<ProfileEntity | null> {
-    const userId = req.user.sub || req.user.userId;
-    return this.profileService.findByUserId(userId);
+  async findByUserId(@CurrentUser() user: AuthUser): Promise<ProfileEntity | null> {
+    return this.profileService.findByUserId(user.sub);
   }
 
   @Patch('me')
   async update(
-    @Req() req: any,
+    @CurrentUser() user: AuthUser,
     @Body() updateProfileDto: UpdateProfileDto,
   ): Promise<ProfileEntity> {
-    const userId = req.user.sub || req.user.userId;
-    return this.profileService.update(userId, updateProfileDto);
+    return this.profileService.update(user.sub, updateProfileDto);
   }
 }

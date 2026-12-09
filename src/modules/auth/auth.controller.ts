@@ -13,8 +13,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthService } from './auth.service.js';
-import type { ClientRequestMeta } from './service/password-auth.service.js';
-import { resolveTrustedClientIp } from '../../core/http/client-ip.util.js';
+import {
+  clearAllAuthCookies,
+  extractClientRequestMeta,
+  isMobileClient,
+  sanitizeWebAuthPayload,
+  writeWebAuthCookies,
+} from './session/auth-http.helper.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { RequestLoginOtpDto, ResendOtpDto, VerifyOtpDto } from './dto/otp.dto.js';
@@ -49,78 +54,6 @@ interface CookieCapableRequest {
   cookies?: Record<string, string | undefined>;
 }
 
-function extractClientMeta(
-  request: FastifyRequest,
-  cookieService: AuthCookieService,
-  body?: unknown,
-): ClientRequestMeta {
-  const resolvedIp = resolveTrustedClientIp(request);
-  const ipAddress = resolvedIp === 'unknown' ? undefined : resolvedIp;
-  const userAgent = request.headers['user-agent'] as string | undefined;
-
-  const cookieDevice = cookieService.readTrustedDevice(request);
-  const bodyRecord =
-    typeof body === 'object' && body !== null
-      ? (body as Record<string, unknown>)
-      : undefined;
-
-  const deviceId =
-    (request.headers['x-device-id'] as string) ||
-    (typeof bodyRecord?.deviceId === 'string' ? bodyRecord.deviceId : undefined) ||
-    cookieDevice?.deviceId;
-
-  const trustedDeviceToken =
-    (request.headers['x-device-token'] as string) ||
-    (typeof bodyRecord?.trustedDeviceToken === 'string' ? bodyRecord.trustedDeviceToken : undefined) ||
-    cookieDevice?.rawToken;
-
-  return {
-    clientType: isMobileClient(request, body) ? 'mobile' : 'web',
-    ipAddress,
-    userAgent,
-    deviceId,
-    trustedDeviceToken,
-  };
-}
-
-function isMobileClient(request: FastifyRequest, body?: unknown): boolean {
-  const bodyRecord =
-    typeof body === 'object' && body !== null
-      ? (body as Record<string, unknown>)
-      : undefined;
-
-  return (
-    request.headers['x-client-type'] === 'mobile' ||
-    bodyRecord?.clientType === 'mobile' ||
-    Boolean(bodyRecord?.refreshToken)
-  );
-}
-
-function sanitizeWebAuthPayload<
-  T extends {
-    accessToken?: unknown;
-    refreshToken?: unknown;
-    trustedDevice?: {
-      deviceId: string;
-      deviceName: string;
-      rawToken: string;
-    };
-  },
->(result: T) {
-  const { accessToken: _accessToken, refreshToken: _refreshToken, trustedDevice, ...payload } =
-    result;
-
-  return {
-    ...payload,
-    trustedDevice: trustedDevice
-      ? {
-          deviceId: trustedDevice.deviceId,
-          deviceName: trustedDevice.deviceName,
-        }
-      : undefined,
-  };
-}
-
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -135,7 +68,7 @@ export class AuthController {
     @Body() registerDto: RegisterDto,
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
-    const meta = extractClientMeta(request, this.authCookieService, registerDto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, registerDto);
     const app = resolveClientApp(request);
     if (app !== 'b2c-storefront') {
       throw new ForbiddenAppException(
@@ -162,17 +95,7 @@ export class AuthController {
           },
         };
       }
-      this.authCookieService.write(response, app, {
-        accessToken: result.accessToken,
-        refreshToken: result.refreshToken,
-      });
-      if (result.trustedDevice) {
-        this.authCookieService.writeTrustedDevice(
-          response,
-          result.trustedDevice.deviceId,
-          result.trustedDevice.rawToken,
-        );
-      }
+      writeWebAuthCookies(response, this.authCookieService, app, result);
       const webPayload: Record<string, unknown> = {
         ...dataPayload,
         user: result.user,
@@ -215,7 +138,7 @@ export class AuthController {
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const userId = user.sub || user.id;
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     // On /auth/change-password endpoint, enforce Step-Up OTP
     const result = await this.authService.changePassword(
       userId,
@@ -223,9 +146,7 @@ export class AuthController {
       { mode: 'STEP_UP_OTP' },
       meta,
     );
-    this.authCookieService.clear(response, 'b2c-storefront');
-    this.authCookieService.clear(response, 'b2b-portal');
-    this.authCookieService.clearTrustedDevice(response);
+    clearAllAuthCookies(response, this.authCookieService);
     return result;
   }
 
@@ -239,16 +160,14 @@ export class AuthController {
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const userId = user.sub || user.id;
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     const result = await this.authService.changePassword(
       userId,
       dto,
       { mode: 'DIRECT_HARDENED', tokenIssuedAt: user.iat },
       meta,
     );
-    this.authCookieService.clear(response, 'b2c-storefront');
-    this.authCookieService.clear(response, 'b2b-portal');
-    this.authCookieService.clearTrustedDevice(response);
+    clearAllAuthCookies(response, this.authCookieService);
     return result;
   }
 
@@ -258,7 +177,7 @@ export class AuthController {
     @Req() request: FastifyRequest,
     @Body() dto: ForgotPasswordDto,
   ) {
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     return this.authService.forgotPassword(dto, meta.ipAddress, meta.userAgent);
   }
 
@@ -287,11 +206,9 @@ export class AuthController {
     @Body() dto: ResetPasswordDto,
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     const result = await this.authService.resetPassword(dto, meta.ipAddress, meta.userAgent);
-    this.authCookieService.clear(response, 'b2c-storefront');
-    this.authCookieService.clear(response, 'b2b-portal');
-    this.authCookieService.clearTrustedDevice(response);
+    clearAllAuthCookies(response, this.authCookieService);
     return result;
   }
 
@@ -302,7 +219,7 @@ export class AuthController {
     @Body() dto: VerifyOtpDto,
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     const app = resolveClientApp(request);
     if (app !== 'b2c-storefront') {
       throw new ForbiddenAppException(
@@ -314,17 +231,7 @@ export class AuthController {
     const isMobile = isMobileClient(request, dto);
 
     if (!isMobile) {
-      this.authCookieService.write(response, app, {
-        accessToken: result.accessToken,
-        refreshToken: result.refreshToken,
-      });
-    }
-    if (result.trustedDevice && !isMobile) {
-      this.authCookieService.writeTrustedDevice(
-        response,
-        result.trustedDevice.deviceId,
-        result.trustedDevice.rawToken,
-      );
+      writeWebAuthCookies(response, this.authCookieService, app, result);
     }
 
     const { message, ...dataPayload } = result;
@@ -372,7 +279,7 @@ export class AuthController {
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const app = resolveClientApp(request);
-    const meta = extractClientMeta(request, this.authCookieService, loginDto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, loginDto);
     const result = await this.authService.login(loginDto, app, meta);
 
     if (result.requiresOtp) {
@@ -391,18 +298,7 @@ export class AuthController {
 
     // Write HttpOnly cookies for Web storefront / admin portal
     if (!isMobile) {
-      this.authCookieService.write(response, app, {
-        accessToken: result.accessToken,
-        refreshToken: result.refreshToken,
-      });
-
-      if (result.trustedDevice) {
-        this.authCookieService.writeTrustedDevice(
-          response,
-          result.trustedDevice.deviceId,
-          result.trustedDevice.rawToken,
-        );
-      }
+      writeWebAuthCookies(response, this.authCookieService, app, result);
     }
 
     if (isMobile) {
@@ -433,7 +329,7 @@ export class AuthController {
     @Req() request: FastifyRequest,
     @Body() dto: RequestLoginOtpDto,
   ) {
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     const result = await this.authService.requestLoginOtp(dto, meta);
     return {
       success: true,
@@ -454,24 +350,13 @@ export class AuthController {
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const app = resolveClientApp(request);
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     const result = await this.authService.verifyLoginOtp(dto, app, meta);
 
     const isMobile = isMobileClient(request, dto);
 
     if (!isMobile) {
-      this.authCookieService.write(response, app, {
-        accessToken: result.accessToken,
-        refreshToken: result.refreshToken,
-      });
-
-      if (result.trustedDevice) {
-        this.authCookieService.writeTrustedDevice(
-          response,
-          result.trustedDevice.deviceId,
-          result.trustedDevice.rawToken,
-        );
-      }
+      writeWebAuthCookies(response, this.authCookieService, app, result);
     }
 
     if (isMobile) {
@@ -498,7 +383,7 @@ export class AuthController {
   @Post(['login-otp/resend', 'resend-login-otp'])
   @HttpCode(HttpStatus.OK)
   async resendLoginOtp(@Req() request: FastifyRequest, @Body() dto: ResendOtpDto) {
-    const meta = extractClientMeta(request, this.authCookieService, dto);
+    const meta = extractClientRequestMeta(request, this.authCookieService, dto);
     const result = await this.authService.resendLoginOtp(dto, meta);
     return {
       success: true,
@@ -646,7 +531,7 @@ export class AuthController {
     @Param('deviceId') deviceId: string,
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
-    const meta = extractClientMeta(request, this.authCookieService);
+    const meta = extractClientRequestMeta(request, this.authCookieService);
     const userId = user.sub || user.id;
     const result = await this.authService.revokeTrustedDevice(userId, deviceId, meta);
     if (this.authCookieService.readTrustedDevice(request)?.deviceId === deviceId) {
@@ -663,7 +548,7 @@ export class AuthController {
     @Req() request: FastifyRequest,
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
-    const meta = extractClientMeta(request, this.authCookieService);
+    const meta = extractClientRequestMeta(request, this.authCookieService);
     const userId = user.sub || user.id;
     const result = await this.authService.revokeAllTrustedDevices(userId, meta);
     this.authCookieService.clearTrustedDevice(response);
@@ -754,9 +639,7 @@ export class AuthController {
         };
 
     if (scope === 'all') {
-      this.authCookieService.clear(response, 'b2b-portal');
-      this.authCookieService.clear(response, 'b2c-storefront');
-      this.authCookieService.clearTrustedDevice(response);
+      clearAllAuthCookies(response, this.authCookieService);
       return {
         success: true,
         message: 'Global logout berhasil',
@@ -867,16 +750,13 @@ export class AuthController {
     @Res({ passthrough: true }) response: FastifyReply,
   ) {
     const app: ClientAppId = 'b2b-portal';
-    const meta = extractClientMeta(request, this.authCookieService);
+    const meta = extractClientRequestMeta(request, this.authCookieService);
     const result = await this.authService.ssoExchange(body.ssoToken, {
       ...meta,
       clientType: 'web',
     });
 
-    this.authCookieService.write(response, app, {
-      accessToken: result.accessToken,
-      refreshToken: result.refreshToken,
-    });
+    writeWebAuthCookies(response, this.authCookieService, app, result);
 
     const { accessToken: _at, refreshToken: _rt, ...userResult } = result;
 

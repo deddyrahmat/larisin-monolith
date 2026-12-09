@@ -24,6 +24,7 @@ import { ClientRequestMeta } from './password-auth.service.js';
 import { AuthClaimsService } from '../session/auth-claims.service.js';
 import { TokenService } from './token.service.js';
 import { ClientAppId } from '../session/client-app.js';
+import { assertStrongPassword } from '../utils/password-policy.util.js';
 
 export interface RegisteredUserSummary {
   id: string;
@@ -135,12 +136,7 @@ export class RegisterService {
     meta?: ClientRequestMeta,
     app: ClientAppId = 'b2c-storefront',
   ): Promise<RegisterResult> {
-    if (Buffer.byteLength(registerDto.password, 'utf8') > 72) {
-      throw new BadRequestAppException(
-        'Password maksimal 72 byte.',
-        ErrorCode.BAD_REQUEST,
-      );
-    }
+    assertStrongPassword(registerDto.password);
 
     // 1. IP Anti-DoS Rate Limiting
     const configuredLimit = this.config.get<string | number>(
