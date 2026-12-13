@@ -55,9 +55,8 @@ export function classifyApiRateLimitTier(
   if (upperMethod === 'OPTIONS') return 'skip';
   if (
     path === '/health' ||
-    path === '/api/v1/health' ||
     path === '/metrics' ||
-    path === '/api/v1/metrics'
+    /^\/api\/v\d+\/(health|metrics)$/.test(path)
   ) {
     return 'skip';
   }

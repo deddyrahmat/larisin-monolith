@@ -44,18 +44,18 @@ export class BannersController {
 
   // --- Public Endpoints (Standard 2026: /api/v1/banners) ---
 
-  @Get(['banners', 'promos', 'api/banners', 'api/promos'])
+  @Get(['banners', 'promos'])
   async getActiveBanners(@Query() query: BannerQueryDto) {
     return this.bannersService.getActiveBanners(query);
   }
 
-  @Patch(['banners/:id/click', 'promos/:id/click', 'api/banners/:id/click'])
+  @Patch(['banners/:id/click', 'promos/:id/click'])
   @HttpCode(204)
   async trackClick(@Param('id') id: string) {
     await this.bannersService.trackClick(id);
   }
 
-  @Post(['banners/:id/click', 'promos/:id/click', 'api/banners/:id/click'])
+  @Post(['banners/:id/click', 'promos/:id/click'])
   @HttpCode(204)
   async trackClickPost(@Param('id') id: string) {
     await this.bannersService.trackClick(id);
@@ -67,7 +67,7 @@ export class BannersController {
    * Endpoint upload gambar banner (Desktop / Mobile) terpisah sesuai Standar 2026
    * POST /api/v1/admin/banners/media?target=desktop
    */
-  @Post(['admin/banners/media', 'api/admin/banners/media'])
+  @Post('admin/banners/media')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async uploadMedia(
@@ -99,7 +99,7 @@ export class BannersController {
    * Pembuatan banner dengan standard JSON Payload (Clean Architecture)
    * POST /api/v1/admin/banners
    */
-  @Post(['admin/banners', 'api/admin/banners'])
+  @Post('admin/banners')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async create(
@@ -112,14 +112,14 @@ export class BannersController {
     return this.bannersService.create(createBannerDto);
   }
 
-  @Get(['admin/banners/next-sequence', 'api/admin/banners/next-sequence'])
+  @Get('admin/banners/next-sequence')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:read', isGlobalOnly: true })
   async getNextSequence() {
     return this.bannersService.getNextSequence();
   }
 
-  @Get(['admin/banners', 'api/admin/banners'])
+  @Get('admin/banners')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:read', isGlobalOnly: true })
   async findAll(
@@ -133,7 +133,7 @@ export class BannersController {
     return this.bannersService.findAll(pageNumber, limitNumber, status, search);
   }
 
-  @Put(['admin/banners/:id', 'api/admin/banners/:id'])
+  @Put('admin/banners/:id')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async updatePut(
@@ -147,7 +147,7 @@ export class BannersController {
     return this.bannersService.update(id, updateBannerDto);
   }
 
-  @Patch(['admin/banners/:id/sequence', 'api/admin/banners/:id/sequence'])
+  @Patch('admin/banners/:id/sequence')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async reorderSequence(
@@ -158,7 +158,7 @@ export class BannersController {
     return presentReorderBannerResult(result);
   }
 
-  @Patch(['admin/banners/:id', 'api/admin/banners/:id'])
+  @Patch('admin/banners/:id')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async update(
@@ -172,7 +172,7 @@ export class BannersController {
     return this.bannersService.update(id, updateBannerDto);
   }
 
-  @Delete(['admin/banners/:id', 'api/admin/banners/:id'])
+  @Delete('admin/banners/:id')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions({ action: 'promotion:manage', isGlobalOnly: true })
   async remove(@Param('id') id: string) {

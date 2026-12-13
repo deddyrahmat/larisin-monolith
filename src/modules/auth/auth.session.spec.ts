@@ -141,7 +141,7 @@ void describe('AuthController GET /auth/session (Zero-401 Silent Probe & 3-Cooki
     assert.equal(reply.cookies.length, 3);
     assert.equal(reply.cookies[0].options.path, '/');
     assert.equal(reply.cookies[0].options.maxAge, 15 * 60);
-    assert.equal(reply.cookies[1].options.path, '/api/v1/auth');
+    assert.equal(reply.cookies[1].options.path, '/api');
     assert.equal(reply.cookies[1].options.maxAge, 30 * 86400);
     assert.equal(reply.cookies[2].value, '1');
     assert.equal(reply.cookies[2].options.path, '/');

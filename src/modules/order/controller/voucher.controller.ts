@@ -35,17 +35,12 @@ import { VoucherService } from '../service/voucher.service.js';
 export class VoucherController {
   constructor(private readonly voucherService: VoucherService) {}
 
-  @Get(['vouchers', 'orders/vouchers', 'api/vouchers', 'api/orders/vouchers'])
+  @Get(['vouchers', 'orders/vouchers'])
   async getPublicVouchers(@Query() query: PublicVoucherQueryDto) {
     return this.voucherService.getPublicVouchers(query);
   }
 
-  @Get([
-    'vouchers/my',
-    'orders/vouchers/my',
-    'api/vouchers/my',
-    'api/orders/vouchers/my',
-  ])
+  @Get(['vouchers/my', 'orders/vouchers/my'])
   @UseGuards(JwtAuthGuard)
   async getMyVouchers(
     @CurrentActor() actor: ActorContext,
@@ -55,22 +50,12 @@ export class VoucherController {
     return this.voucherService.getUserClaimedVouchers(actor.userId, includeUsed);
   }
 
-  @Get([
-    'vouchers/:id',
-    'orders/vouchers/:id',
-    'api/vouchers/:id',
-    'api/orders/vouchers/:id',
-  ])
+  @Get(['vouchers/:id', 'orders/vouchers/:id'])
   async getPublicVoucherById(@Param('id') id: string) {
     return this.voucherService.getPublicVoucherById(id);
   }
 
-  @Post([
-    'vouchers/validate',
-    'orders/vouchers/validate',
-    'api/vouchers/validate',
-    'api/orders/vouchers/validate',
-  ])
+  @Post(['vouchers/validate', 'orders/vouchers/validate'])
   @HttpCode(HttpStatus.OK)
   @RateLimitTier('mutation')
   @UseGuards(OptionalJwtAuthGuard)
@@ -81,12 +66,7 @@ export class VoucherController {
     return this.voucherService.validateVoucherForCart(dto, actor?.userId);
   }
 
-  @Post([
-    'vouchers/claim-by-code',
-    'orders/vouchers/claim-by-code',
-    'api/vouchers/claim-by-code',
-    'api/orders/vouchers/claim-by-code',
-  ])
+  @Post(['vouchers/claim-by-code', 'orders/vouchers/claim-by-code'])
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
   async claimVoucherByCode(
@@ -96,12 +76,7 @@ export class VoucherController {
     return this.voucherService.claimVoucherByCode(actor.userId, dto.code);
   }
 
-  @Post([
-    'vouchers/:id/claim',
-    'orders/vouchers/:id/claim',
-    'api/vouchers/:id/claim',
-    'api/orders/vouchers/:id/claim',
-  ])
+  @Post(['vouchers/:id/claim', 'orders/vouchers/:id/claim'])
   @UseGuards(JwtAuthGuard)
   async claimVoucher(
     @CurrentActor() actor: ActorContext,

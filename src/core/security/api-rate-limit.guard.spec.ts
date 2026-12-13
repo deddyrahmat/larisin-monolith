@@ -54,6 +54,8 @@ void describe('ApiRateLimitGuard & GlobalExceptionFilter 429 Standard', () => {
   void it('classifies routes accurately into security tiers', () => {
     assert.equal(classifyApiRateLimitTier('OPTIONS', '/api/v1/products'), 'skip');
     assert.equal(classifyApiRateLimitTier('GET', '/api/v1/health'), 'skip');
+    assert.equal(classifyApiRateLimitTier('GET', '/api/v2/health'), 'skip');
+    assert.equal(classifyApiRateLimitTier('GET', '/api/v2/metrics'), 'skip');
     assert.equal(classifyApiRateLimitTier('POST', '/api/v1/auth/login'), 'auth_sensitive');
     for (const path of [
       '/api/v1/auth/request-login-otp',
@@ -64,8 +66,9 @@ void describe('ApiRateLimitGuard & GlobalExceptionFilter 429 Standard', () => {
     ]) {
       assert.equal(classifyApiRateLimitTier('POST', path), 'auth_sensitive');
     }
-    assert.equal(classifyApiRateLimitTier('POST', '/api/v1/vouchers/v1/claim'), 'transactional_write');
+    assert.equal(classifyApiRateLimitTier('POST', '/api/v1/vouchers/vch_1/claim'), 'transactional_write');
     assert.equal(classifyApiRateLimitTier('POST', '/api/v1/orders'), 'transactional_write');
+    assert.equal(classifyApiRateLimitTier('POST', '/api/v2/orders'), 'transactional_write');
     assert.equal(classifyApiRateLimitTier('POST', '/api/v1/cart/items'), 'mutation');
     assert.equal(classifyApiRateLimitTier('GET', '/api/v1/products?q=phone'), 'public_read');
   });

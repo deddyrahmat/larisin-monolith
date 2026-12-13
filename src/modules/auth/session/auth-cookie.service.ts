@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import '@fastify/cookie';
+import { API_AUTH_COOKIE_PATH } from '../../../core/config/api-version.config.js';
 import { CLIENT_APPS, ClientAppId } from './client-app.js';
 
 interface CookieCapableReply {
@@ -46,8 +47,8 @@ export class AuthCookieService {
 
     // access token scope is global for the domain
     reply.setCookie(access, tokens.accessToken, { ...base, path: '/', maxAge: 15 * 60 });
-    // refresh token scope is limited to /api/v1/auth
-    reply.setCookie(refresh, tokens.refreshToken, { ...base, path: '/api/v1/auth', maxAge: 30 * 86400 });
+    // refresh token scope is limited to /api (supports /api/v1/auth, /api/v2/auth, etc.)
+    reply.setCookie(refresh, tokens.refreshToken, { ...base, path: API_AUTH_COOKIE_PATH, maxAge: 30 * 86400 });
     // opaque 30-day session hint cookie on Path=/ so Edge Middleware knows a refreshable session exists
     reply.setCookie(sessionHint, '1', { ...base, path: '/', maxAge: 30 * 86400 });
   }
@@ -75,7 +76,7 @@ export class AuthCookieService {
     const reply = res as unknown as CookieCapableReply;
 
     reply.setCookie(access, '', { ...base, path: '/', maxAge: 0 });
-    reply.setCookie(refresh, '', { ...base, path: '/api/v1/auth', maxAge: 0 });
+    reply.setCookie(refresh, '', { ...base, path: API_AUTH_COOKIE_PATH, maxAge: 0 });
     reply.setCookie(sessionHint, '', { ...base, path: '/', maxAge: 0 });
   }
 

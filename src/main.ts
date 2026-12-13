@@ -4,12 +4,16 @@ process.emitWarning = function(warning: any, type?: any, ...args: any[]) {
   return (originalEmitWarning as any).call(process, warning, type, ...args);
 };
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { ValidationPipe, VersioningType } from '@nestjs/common';
 import {
   FastifyAdapter,
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
 import { AppModule } from './app.module.js';
+import {
+  API_DEFAULT_VERSION,
+  API_GLOBAL_PREFIX,
+} from './core/config/api-version.config.js';
 import { ResponseInterceptor } from './core/interceptors/ResponseInterceptor.js';
 import { GlobalExceptionFilter } from './core/exceptions/GlobalExceptionFilter.js';
 import { SocketIoAdapter } from './core/adapters/socket-io.adapter.js';
@@ -38,7 +42,12 @@ async function bootstrap() {
     secret: resolveCookieSecret(process.env.COOKIE_SECRET),
   });
 
-  app.setGlobalPrefix('api/v1');
+  app.setGlobalPrefix(API_GLOBAL_PREFIX);
+  app.enableVersioning({
+    type: VersioningType.URI,
+    prefix: 'v',
+    defaultVersion: API_DEFAULT_VERSION,
+  });
 
   const defaultCorsOrigins = [
     'http://localhost:3000',
