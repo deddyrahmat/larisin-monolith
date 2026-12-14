@@ -33,6 +33,7 @@ model Product {
   description  String?
   price           Decimal
   stock           Int            @default(0)
+  reservedStock   Int            @default(0)
   discountPercent Int            @default(0)
   totalSold       Int            @default(0)
   rating          Float          @default(0)
@@ -109,9 +110,10 @@ model ProductVariant {
   color       String?  // Kompatibilitas mundur pakaian (Warna)
   size        String?  // Kompatibilitas mundur pakaian (Ukuran)
   attributes  Json?    // Atribut dinamis fleksibel (misal: { "Processor": "i7", "RAM": "16GB" })
-  priceOffset Decimal  @default(0)
-  stock       Int      @default(0)
-  sku         String?
+  priceOffset   Decimal  @default(0)
+  stock         Int      @default(0)
+  reservedStock Int      @default(0)
+  sku           String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -146,4 +148,50 @@ model Banner {
   @@index([status, sequence])                           // Urutan banner aktif (Homepage Hero Carousel)
   @@index([status, startDate, endDate])                 // Filter jadwal banner promo aktif
   @@index([status, sequence, startDate, endDate])       // Composite query & urutan banner promo
+}
+
+enum StockReservationStatus {
+  ACTIVE
+  CONFIRMED
+  RELEASED
+  EXPIRED
+}
+
+model StockReservation {
+  id          String                 @id @default(cuid())
+  orderId     String                 @unique // Idempotency key lintas DB (ParentOrder.id / Order.id)
+  orderType   String                 @default("PARENT_ORDER") // "PARENT_ORDER" | "LEGACY_ORDER"
+  userId      String?
+  status      StockReservationStatus @default(ACTIVE)
+  reason      String?
+  expiresAt   DateTime
+  confirmedAt DateTime?
+  releasedAt  DateTime?
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+
+  items       StockReservationItem[]
+
+  @@index([status, expiresAt])
+  @@index([userId, status])
+  @@map("stock_reservations")
+}
+
+model StockReservationItem {
+  id            String           @id @default(cuid())
+  reservationId String
+  subOrderId    String?          // Mendukung release parsial idempoten per SubOrder multi-vendor
+  productId     String
+  variantId     String?
+  quantity      Int
+  releasedQty   Int              @default(0)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  reservation   StockReservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+
+  @@index([reservationId])
+  @@index([subOrderId])
+  @@index([productId, variantId])
+  @@map("stock_reservation_items")
 }

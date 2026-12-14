@@ -22,7 +22,14 @@ import { PaymentAdminService } from './payment-admin.service.js';
 import { RedisService } from '../../notification/service/redis.service.js';
 import { CreatePaymentDto, CreateRefundDto } from '../dto/payment.dto.js';
 import { toIdrNumber } from '../../../core/domain/idr-money.policy.js';
-import { serializePayment } from '../utils/midtrans-metadata.util.js';
+import {
+  resolveMidtransPaymentStatus,
+  serializePayment,
+} from '../utils/midtrans-metadata.util.js';
+import {
+  isOrderReservationExpired,
+  resolvePaymentExpirationMinutes,
+} from '../../order/domain/order-expiration.policy.js';
 import {
   AdminPaymentQueryDto,
   AdminRefundQueryDto,
@@ -116,14 +123,34 @@ export class PaymentService {
       );
     }
 
-    // State Guard: Prevent paying cancelled or already-settled orders
+    // State Guard: Prevent paying cancelled, expired, or already-settled orders
     const orderStatus = String(orderData.status || '').toUpperCase();
     const orderPaymentStatus = String(orderData.paymentStatus || '').toUpperCase();
     if (orderStatus === 'CANCELLED') {
       throw new ConflictAppException(
         'Pesanan telah dibatalkan dan tidak dapat dibayar',
-        ErrorCode.PAYMENT_FAILED,
-        { orderId: dto.orderId },
+        orderPaymentStatus === 'EXPIRED'
+          ? ErrorCode.ORDER_RESERVATION_EXPIRED
+          : ErrorCode.ORDER_ALREADY_CANCELLED,
+        {
+          orderId: dto.orderId,
+          status: orderStatus,
+          expiredAt: orderData.paymentExpiresAt ?? undefined,
+        },
+      );
+    }
+    if (orderPaymentStatus === 'EXPIRED') {
+      throw new ConflictAppException(
+        'Batas waktu pemesanan telah berakhir. Silakan buat pesanan baru.',
+        ErrorCode.ORDER_RESERVATION_EXPIRED,
+        { orderId: dto.orderId, expiredAt: orderData.paymentExpiresAt ?? undefined },
+      );
+    }
+    if (isOrderReservationExpired(orderData.paymentExpiresAt)) {
+      throw new ConflictAppException(
+        'Batas waktu pemesanan telah berakhir. Silakan buat pesanan baru.',
+        ErrorCode.ORDER_RESERVATION_EXPIRED,
+        { orderId: dto.orderId, expiredAt: orderData.paymentExpiresAt },
       );
     }
     if (orderPaymentStatus === 'PAID') {
@@ -169,14 +196,7 @@ export class PaymentService {
       return this.formatPaymentResponse(existing);
     }
 
-    const expirationMinutes = Number.parseInt(
-      process.env.PAYMENT_EXPIRATION_MINUTES || '1440',
-      10,
-    );
-    const safeExpirationMinutes =
-      Number.isFinite(expirationMinutes) && expirationMinutes > 0
-        ? expirationMinutes
-        : 1440;
+    const safeExpirationMinutes = resolvePaymentExpirationMinutes(dto.paymentMethod);
 
     const transaction = (await this.midtransService.createTransaction({
       transaction_details: {
@@ -213,6 +233,14 @@ export class PaymentService {
         expiresAt,
       },
     });
+
+    await this.orderContract
+      .syncPaymentExpiration(dto.orderId, expiresAt)
+      .catch((syncErr) => {
+        this.logger.warn(
+          `[PaymentSync] Failed to sync paymentExpiresAt for orderId=${dto.orderId}: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`,
+        );
+      });
 
     return this.formatPaymentResponse(payment, transaction);
   }
@@ -456,12 +484,135 @@ export class PaymentService {
           this.logger.warn(`Failed to cancel Midtrans transaction: ${error}`),
         );
     }
-    const updated = await this.prisma.payment.update({
-      where: { id: payment.id },
-      data: { status: 'FAILED' },
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claim = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: { notIn: ['PAID', 'REFUNDED'] },
+        },
+        data: { status: 'FAILED' },
+      });
+
+      if (claim.count === 0) {
+        throw new ConflictAppException(
+          'Cannot cancel a paid payment',
+          ErrorCode.PAYMENT_FAILED,
+          { orderId },
+        );
+      }
+
+      await tx.paymentLog.create({
+        data: {
+          paymentId: payment.id,
+          status: 'cancelled_by_user',
+          message: 'Pembayaran dibatalkan oleh pengguna',
+          rawData: { userId, orderId },
+        },
+      });
+
+      return tx.payment.findUnique({
+        where: { id: payment.id },
+        include: { logs: true },
+      });
+    });
+
+    return serializePayment(updated || payment);
+  }
+
+  /**
+   * Used by OrderReservationSweeperScheduler & Order cancellation:
+   * checks Midtrans first so a just-settled payment is reconciled to PAID rather than cancelled.
+   */
+  async cancelPendingPaymentIfExists(
+    orderId: string,
+    reason: string,
+  ): Promise<{
+    outcome: 'NO_PAYMENT' | 'CANCELLED' | 'ALREADY_PAID' | 'ALREADY_FINAL';
+  }> {
+    const payment = await this.prisma.payment.findUnique({
+      where: { orderId },
       include: { logs: true },
     });
-    return serializePayment(updated);
+
+    if (!payment) {
+      return { outcome: 'NO_PAYMENT' };
+    }
+
+    if (payment.status === 'PAID' || payment.status === 'REFUNDED') {
+      return { outcome: 'ALREADY_PAID' };
+    }
+
+    if (payment.status === 'EXPIRED' || payment.status === 'FAILED') {
+      return { outcome: 'ALREADY_FINAL' };
+    }
+
+    const targetRef = payment.orderId || payment.transactionId || '';
+    if (targetRef) {
+      try {
+        const gatewayStatus = (await this.midtransService.getTransactionStatus(
+          targetRef,
+        )) as any;
+        if (gatewayStatus?.transaction_status) {
+          const resolvedStatus = resolveMidtransPaymentStatus(
+            gatewayStatus.transaction_status,
+            gatewayStatus.fraud_status ? String(gatewayStatus.fraud_status) : null,
+          );
+          if (resolvedStatus === 'PAID') {
+            await this.reconciliationService.reconcilePaymentStatus(
+              payment,
+              gatewayStatus.transaction_status,
+              gatewayStatus.transaction_id,
+              gatewayStatus,
+              {
+                logStatus: 'sweeper_precheck_settled',
+                logMessage:
+                  'Transaksi terdeteksi sudah lunas di Midtrans saat sweeper melakukan pengecekan pra-pembatalan.',
+              },
+            );
+            return { outcome: 'ALREADY_PAID' };
+          }
+        }
+      } catch {
+        // Transaction may not exist at Midtrans yet (e.g. user closed Snap before choosing channel)
+      }
+
+      await this.midtransService
+        .cancelTransaction(targetRef)
+        .catch(() => {});
+    }
+
+    const nextStatus = reason === 'PAYMENT_EXPIRED' ? 'EXPIRED' : 'FAILED';
+    const transitioned = await this.prisma.$transaction(async (tx) => {
+      const claim = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: { notIn: ['PAID', 'REFUNDED', 'EXPIRED', 'FAILED'] },
+        },
+        data: { status: nextStatus },
+      });
+      if (claim.count === 0) {
+        const current = await tx.payment.findUnique({
+          where: { id: payment.id },
+          select: { status: true },
+        });
+        return current?.status === 'PAID' || current?.status === 'REFUNDED'
+          ? ('ALREADY_PAID' as const)
+          : ('ALREADY_FINAL' as const);
+      }
+
+      await tx.paymentLog.create({
+        data: {
+          paymentId: payment.id,
+          status: nextStatus.toLowerCase(),
+          message: `Pembayaran ditandai ${nextStatus} (${reason})`,
+          rawData: { reason, orderId },
+        },
+      });
+      return 'CANCELLED' as const;
+    });
+
+    return { outcome: transitioned };
   }
 
   async createRefund(dto: CreateRefundDto, actorUser?: any) {

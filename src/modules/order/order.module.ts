@@ -27,6 +27,8 @@ import { ShippingGatewayClient } from './service/shipping-gateway.client.js';
 import { ParentOrderService } from './service/parent-order.service.js';
 import { VoucherService } from './service/voucher.service.js';
 import { OrderEventHandler } from './service/order-event.handler.js';
+import { CheckoutIdempotencyService } from './service/checkout-idempotency.service.js';
+import { OrderReservationSweeperScheduler } from './service/order-reservation-sweeper.scheduler.js';
 import { OrderPrismaService } from './repository/order-prisma.service.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { UserModule } from '../user/user.module.js';
@@ -73,6 +75,8 @@ import { ReportExporterService } from '../../core/services/report-exporter.servi
     ShippingService,
     InternalShippingService,
     ShippingGatewayClient,
+    CheckoutIdempotencyService,
+    OrderReservationSweeperScheduler,
     OrderEventHandler,
     ReportExporterService,
     {

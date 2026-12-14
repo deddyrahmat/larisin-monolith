@@ -261,3 +261,12 @@ Saat pembeli melakukan checkout multi-toko di `ParentOrderService`:
 - Skema tabel legacy `Order`, `OrderItem`, `ShippingDetails`: [ERD & Data Dictionary](../10-data-model/erd-and-data-dictionary.md)
 - Kontrol keamanan & daftar endpoint berisiko: [Security Controls](../40-security/security-controls.md)
 - Referensi API lengkap: [API Reference Overview](../30-api-reference/README.md)
+
+
+---
+
+## 7. Pembaruan Implementasi 2026-12-14 (Parity Jalur Legacy `OrderService`)
+
+- `OrderService.createOrderFromCart()` kini mendukung `Idempotency-Key` (`CheckoutIdempotencyService`), anti-hoarding guard, validasi varian & harga kanonik, serta memanggil `PRODUCT_CONTRACT.reserveStockForOrder({ orderType: 'LEGACY_ORDER', ... })` dengan `variantId`/`variantName` di dalam `prisma.$transaction`.
+- `OrderService.cancelOrder()` menggunakan conditional atomic update dan melepaskan reservasi stok via `releaseOrderReservation()` (plus membatalkan payment pending via `PAYMENT_CONTRACT`).
+- `OrderEventHandler` (`payment.expired` / `payment.failed`) dan `OrderReservationSweeperScheduler` kini turut menangani legacy `Order`.

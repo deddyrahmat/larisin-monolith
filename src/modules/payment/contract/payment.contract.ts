@@ -28,8 +28,18 @@ export interface OrderPaymentReconciliationSummary {
   status: string;
 }
 
+export type CancelPendingPaymentOutcome =
+  | 'NO_PAYMENT'
+  | 'CANCELLED'
+  | 'ALREADY_PAID'
+  | 'ALREADY_FINAL';
+
 export interface IPaymentContract {
   createPayment(orderId: string, amount: number, userId: string): Promise<any>;
+  cancelPendingPaymentIfExists(
+    orderId: string,
+    reason: string,
+  ): Promise<{ outcome: CancelPendingPaymentOutcome }>;
   getPaymentsRefundSummaryByOrderIds(
     orderIds: string[],
   ): Promise<Map<string, OrderPaymentRefundSummary>>;

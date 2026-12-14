@@ -17,6 +17,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { PRODUCT_CONTRACT } from './contract/product.contract.js';
 import { ProductContractImpl } from './contract/product-contract.impl.js';
 import { ProductEventListener } from './service/product-event.listener.js';
+import { StockReservationService } from './service/stock-reservation.service.js';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { ProductEventListener } from './service/product-event.listener.js';
     ProductCatalogService,
     CategoriesService,
     BannersService,
+    StockReservationService,
     ProductEventListener,
     {
       provide: PRODUCT_CONTRACT,

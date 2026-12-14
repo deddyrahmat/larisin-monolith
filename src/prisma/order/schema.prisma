@@ -90,6 +90,7 @@ model ParentOrder {
   // Status
   status                ParentOrderStatus @default(PENDING)
   paymentStatus         PaymentStatus @default(UNPAID)
+  paymentExpiresAt      DateTime?
   
   // Relations
   subOrders             SubOrder[]
@@ -100,6 +101,7 @@ model ParentOrder {
   @@index([userId])
   @@index([status])
   @@index([paymentStatus])
+  @@index([status, paymentStatus, paymentExpiresAt])
   @@map("parent_orders")
 }
 
@@ -242,6 +244,8 @@ model SubOrderItem {
   id               String  @id @default(cuid())
   subOrderId       String
   productId        String
+  variantId        String?
+  variantName      String?
   
   // Product Snapshot at Purchase Time
   productName       String
@@ -259,6 +263,7 @@ model SubOrderItem {
 
   @@index([subOrderId])
   @@index([productId])
+  @@index([productId, variantId])
   @@map("sub_order_items")
 }
 
@@ -294,6 +299,7 @@ model Order {
   // Status
   status                OrderStatus @default(PENDING)
   paymentStatus         PaymentStatus @default(UNPAID)
+  paymentExpiresAt      DateTime?
   
   // Tracking
   createdAt             DateTime @default(now())
@@ -304,6 +310,7 @@ model Order {
   @@index([userId])
   @@index([status])
   @@index([paymentStatus])
+  @@index([status, paymentStatus, paymentExpiresAt])
 }
 
 enum OrderStatus {
@@ -329,6 +336,8 @@ model OrderItem {
   id               String  @id @default(cuid())
   orderId          String
   productId        String
+  variantId        String?
+  variantName      String?
   
   // Product Snapshot at Purchase Time
   productName      String
@@ -344,6 +353,7 @@ model OrderItem {
 
   @@index([orderId])
   @@index([productId])
+  @@index([productId, variantId])
 }
 
 model ShippingDetails {

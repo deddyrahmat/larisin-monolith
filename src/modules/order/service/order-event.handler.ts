@@ -69,11 +69,19 @@ export class OrderEventHandler {
 
     this.logger.log(`Received payment.expired event for orderId=${orderId}`);
     try {
-      await this.parentOrderService.cancelUnpaidParentOrderFromPaymentEvent(
-        orderId,
-        'EXPIRED',
-        payload?.reason || 'Batas waktu pembayaran telah berakhir',
-      );
+      const parentResult =
+        await this.parentOrderService.cancelUnpaidParentOrderFromPaymentEvent(
+          orderId,
+          'EXPIRED',
+          payload?.reason || 'Batas waktu pembayaran telah berakhir',
+        );
+      if (!parentResult.cancelled) {
+        await this.orderService.cancelUnpaidLegacyOrderFromPaymentEvent(
+          orderId,
+          'EXPIRED',
+          payload?.reason || 'Batas waktu pembayaran telah berakhir',
+        );
+      }
     } catch (error) {
       this.logger.error(
         `Failed to process payment.expired for orderId=${orderId}: ${
@@ -91,11 +99,19 @@ export class OrderEventHandler {
 
     this.logger.log(`Received payment.failed event for orderId=${orderId}`);
     try {
-      await this.parentOrderService.cancelUnpaidParentOrderFromPaymentEvent(
-        orderId,
-        'FAILED',
-        payload?.reason || 'Pembayaran gagal diproses',
-      );
+      const parentResult =
+        await this.parentOrderService.cancelUnpaidParentOrderFromPaymentEvent(
+          orderId,
+          'FAILED',
+          payload?.reason || 'Pembayaran gagal diproses',
+        );
+      if (!parentResult.cancelled) {
+        await this.orderService.cancelUnpaidLegacyOrderFromPaymentEvent(
+          orderId,
+          'FAILED',
+          payload?.reason || 'Pembayaran gagal diproses',
+        );
+      }
     } catch (error) {
       this.logger.error(
         `Failed to process payment.failed for orderId=${orderId}: ${

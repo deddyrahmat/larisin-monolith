@@ -7,6 +7,7 @@ import {
   Body,
   Param,
   Query,
+  Headers,
   UseGuards,
   Request,
   HttpCode,
@@ -49,11 +50,16 @@ export class OrderController {
   async createParentOrder(
     @Request() req: any,
     @Body() createParentOrderDto: CreateParentOrderDto,
+    @Headers('x-idempotency-key') xIdempotencyKey?: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<ParentOrderResponseDto> {
-    return this.parentOrderService.createParentOrder({
-      ...createParentOrderDto,
-      userId: req.user.id,
-    });
+    return this.parentOrderService.createParentOrder(
+      {
+        ...createParentOrderDto,
+        userId: req.user.id,
+      },
+      xIdempotencyKey || idempotencyKey,
+    );
   }
 
   /**
@@ -225,10 +231,13 @@ export class OrderController {
   async createOrderFromCart(
     @Request() req: any,
     @Body() createOrderDto: CreateOrderDto,
+    @Headers('x-idempotency-key') xIdempotencyKey?: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return await this.orderService.createOrderFromCart(
       req.user.id,
       createOrderDto,
+      xIdempotencyKey || idempotencyKey,
     );
   }
 

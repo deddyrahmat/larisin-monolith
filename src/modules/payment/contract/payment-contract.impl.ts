@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  CancelPendingPaymentOutcome,
   IPaymentContract,
   OrderPaymentRefundSummary,
   OrderPaymentReconciliationSummary,
@@ -16,6 +17,13 @@ export class PaymentContractImpl implements IPaymentContract {
     userId: string,
   ): Promise<any> {
     return this.paymentService.createPayment({ orderId, amount, userId });
+  }
+
+  async cancelPendingPaymentIfExists(
+    orderId: string,
+    reason: string,
+  ): Promise<{ outcome: CancelPendingPaymentOutcome }> {
+    return this.paymentService.cancelPendingPaymentIfExists(orderId, reason);
   }
 
   async getPaymentsRefundSummaryByOrderIds(

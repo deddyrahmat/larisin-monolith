@@ -224,3 +224,14 @@ Setelah klien menerima `201 Created` beserta `data.id` (`parentOrderId`), klien 
 - Pengaturan `commissionRate`: [Platform Settings & Cross-Module Boundaries](./platform-settings-and-cross-module-boundaries.md)
 - Skema `ParentOrder`, `SubOrder`, `SubOrderItem`: [ERD & Data Dictionary](../10-data-model/erd-and-data-dictionary.md)
 - Daftar kontrak & event internal: [Internal Contract & Events](../30-api-reference/internal-contract-and-events.md)
+
+
+---
+
+## 8. Pembaruan Implementasi 2026-12-14 (Hardening Soft-Reservation & Idempotency)
+
+> [!NOTE]
+> Catatan implementasi lama pada Bagian 3.5 butir 1, 2, dan 5 telah **diselesaikan (`ADR-0010`)**:
+> - **Checkout Idempotency:** `OrderController.createParentOrder()` membaca header `x-idempotency-key` / `idempotency-key` via `CheckoutIdempotencyService` (Redis 24 jam + mutex 30 detik + payload fingerprint check + `409 IDEMPOTENCY_IN_PROGRESS` dengan `Retry-After: 2`).
+> - **Anti-Hoarding & Soft-Reservation Atomik:** Maksimal `ORDER_MAX_ACTIVE_UNPAID_PER_USER=3` order `PENDING/UNPAID` aktif (`ORDER_UNPAID_LIMIT_EXCEEDED`), verifikasi varian & harga kanonik via `resolveCanonicalUnitPrice`, pre-generated CUID, `PRODUCT_CONTRACT.reserveStockForOrder()` (hold awal 15 menit via `paymentExpiresAt`), serta penyimpanan `SubOrderItem.variantId`, `SubOrderItem.variantName`, dan `ParentOrder.shippingAddressCityCode`.
+> - **Auto-Expire Sweeper & Late-Payment Guard:** `OrderReservationSweeperScheduler` (`@Cron(EVERY_MINUTE)` + Redis lock) membersihkan order kedaluwarsa, sementara `markParentOrderAsPaid()` memakai `FOR UPDATE` + `tryReReserveAndConfirmOrder()` / `order.late_payment_refund_required`.

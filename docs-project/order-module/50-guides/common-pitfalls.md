@@ -246,9 +246,9 @@ const order = await this.orderContract.getOrderById(orderId);
 
 ---
 
-## Pitfall 11: Berasumsi Ada `@Cron` Scheduler untuk Dispute SLA, Auto-Complete, atau Auto-Cancel
+## Pitfall 11: `@Cron` Scheduler Wajib Memakai Redis Distributed Lock (Dispute SLA vs Reservation Sweeper)
 
-**Mengapa fatal?** `OrderModule` saat ini memiliki **0 `@Cron` scheduler**. Jangan berasumsi sistem otomatis menyelesaikan pesanan yang sudah `DELIVERED`, membatalkan pesanan `PENDING` kedaluwarsa, atau mengeksekusi SLA dispute 3x24 jam di latar belakang. Saat ini `evaluateExpiredDisputes()` **hanya** terpanggil secara *lazy* ketika vendor membuka `GET /api/v1/shops/:shopId/orders`.
+**Status per 2026-12-14:** `OrderModule` kini memiliki `OrderReservationSweeperScheduler` (`@Cron(CronExpression.EVERY_MINUTE)` dengan Redis distributed lock `lock:order:reservation-sweeper`) untuk membatalkan pesanan `PENDING/UNPAID` yang melewati `paymentExpiresAt` dan merilis `StockReservation`. Namun untuk Dispute SLA (`evaluateExpiredDisputes()`), evaluasi tetap bersifat *lazy* saat vendor membuka `GET /api/v1/shops/:shopId/orders`. Jangan pernah menambahkan `@Cron` baru tanpa Redis distributed lock.
 
 ```ts
 // SALAH (Bad): Mengasumsikan dispute berstatus PENDING_SELLER_REVIEW pasti sudah otomatis

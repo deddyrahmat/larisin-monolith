@@ -65,7 +65,14 @@ export interface IProductContract {
    * (mis. Wishlist) dapat menampilkan status "tidak tersedia" alih-alih menghilangkan item.
    */
   getPublicProductsBatch(productIds: string[]): Promise<Map<string, any>>;
-  checkStockAvailability(productId: string, quantity: number): Promise<boolean>;
+  checkStockAvailability(productId: string, quantity: number, variantId?: string): Promise<boolean>;
+  reserveStockForOrder(command: ReserveOrderStockCommand): Promise<OrderStockReservationResult>;
+  extendOrderReservation(orderId: string, newExpiresAt: Date): Promise<{ extended: boolean; expiresAt?: Date }>;
+  confirmOrderReservation(orderId: string): Promise<ConfirmReservationResult>;
+  tryReReserveAndConfirmOrder(orderId: string): Promise<ConfirmReservationResult>;
+  releaseOrderReservation(orderId: string, targetStatus: 'RELEASED' | 'EXPIRED', reason?: string): Promise<{ released: boolean; restoredItemCount: number }>;
+  releaseSubOrderStock(command: ReleaseSubOrderStockCommand): Promise<{ released: boolean; restoredItemCount: number }>;
+  sweepOrphanExpiredReservations(graceSeconds: number, limit?: number): Promise<{ sweptCount: number }>;
   updateProductStock(
     productId: string,
     quantityDelta: number,

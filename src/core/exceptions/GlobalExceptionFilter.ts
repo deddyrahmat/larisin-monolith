@@ -153,18 +153,25 @@ export class GlobalExceptionFilter implements ExceptionFilter {
             : { name: exception.name, stack: exception.stack }
           : null;
 
-    // RFC 9110 Standard: Always attach Retry-After header on 429 Too Many Requests responses
-    if (status === HttpStatus.TOO_MANY_REQUESTS && !response.getHeader('retry-after')) {
+    const resolvedCode = resolveErrorCode(status, exception, errorResponse);
+
+    // RFC 9110 Standard: Attach Retry-After header on 429 Too Many Requests and 409 IDEMPOTENCY_IN_PROGRESS
+    if (
+      (status === HttpStatus.TOO_MANY_REQUESTS ||
+        resolvedCode === 'IDEMPOTENCY_IN_PROGRESS') &&
+      !response.getHeader('retry-after')
+    ) {
       const detailsRecord =
         typeof details === 'object' && details !== null
           ? (details as Record<string, unknown>)
           : undefined;
       const rawRetry =
         detailsRecord?.retryAfterSeconds ?? detailsRecord?.remainingSeconds;
+      const defaultRetry = resolvedCode === 'IDEMPOTENCY_IN_PROGRESS' ? 2 : 60;
       const retrySec =
         typeof rawRetry === 'number' && Number.isFinite(rawRetry) && rawRetry > 0
           ? Math.ceil(rawRetry)
-          : 60;
+          : defaultRetry;
       response.header('Retry-After', String(retrySec));
     }
 
@@ -174,7 +181,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       message,
       data: null,
       error: {
-        code: resolveErrorCode(status, exception, errorResponse),
+        code: resolvedCode,
         details,
       },
       meta: {

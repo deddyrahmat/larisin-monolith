@@ -223,3 +223,12 @@ Contoh respons sukses (`201 Created` via `ResponseInterceptor`):
 - Alur hulu pembuatan pesanan: [Multi-Store Split Checkout](../../order-module/20-business-flows/multi-store-split-checkout.md)
 - Model data & Redis keys: [ERD & Data Dictionary](../10-data-model/erd-and-data-dictionary.md) dan [Redis Keys](../10-data-model/redis-keys.md)
 - Kontrak API & kode error: [API Reference](../30-api-reference/README.md) dan [Error Codes](../30-api-reference/error-codes.md)
+
+
+---
+
+## 8. Pembaruan Implementasi 2026-12-14 (2-Phase Adaptive Hold & Late-Payment Auto-Refund)
+
+- `PaymentService.createPayment()` menolak inisiasi pembayaran jika `orderData.paymentExpiresAt` sudah lewat (`409 ORDER_RESERVATION_EXPIRED`), menghitung durasi adaptif via `resolvePaymentExpirationMinutes()` (`PAYMENT_EXPIRATION_INSTANT_MINUTES=15` untuk QRIS/E-Wallet/Card, `PAYMENT_EXPIRATION_VA_MINUTES=1440` untuk VA/Snap umum), dan menyinkronkan ke `ORDER_CONTRACT.syncPaymentExpiration()`.
+- `IPaymentContract.cancelPendingPaymentIfExists()` mengecek status transaksi ke Midtrans terlebih dahulu sebelum membatalkan agar transaksi yang baru saja `settlement` langsung direkonsiliasi ke `PAID`.
+- `PaymentRefundService` mendengarkan `@OnEvent('order.late_payment_refund_required')` untuk menjalankan *closed-loop auto-refund* idempoten bila webhook `settlement` tiba setelah order kedaluwarsa dan stok sudah habis.

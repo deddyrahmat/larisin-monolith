@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Decimal } from 'decimal.js';
 import {
   BadRequestAppException,
@@ -358,6 +358,64 @@ export class PaymentRefundService {
     } catch (error) {
       this.logger.error(
         `[AutoRefund] Gagal memproses refund otomatis untuk SubOrder #${payload.subOrderId}`,
+        error,
+      );
+    }
+  }
+
+  /**
+   * Closed-loop auto-refund triggered when a late settlement webhook arrives after
+   * the reservation expired and stock has already been sold to another buyer.
+   */
+  @OnEvent('order.late_payment_refund_required')
+  async handleLatePaymentRefund(payload: {
+    orderId: string;
+    amount: number;
+    reason?: string;
+    userId?: string;
+  }) {
+    try {
+      this.logger.warn(
+        `[LatePaymentAutoRefund] Memproses refund otomatis orderId=${payload.orderId} amount=Rp ${payload.amount}`,
+      );
+
+      const payment = await this.prisma.payment.findUnique({
+        where: { orderId: payload.orderId },
+      });
+
+      if (!payment || (payment.status !== 'PAID' && payment.status !== 'REFUNDED')) {
+        this.logger.warn(
+          `[LatePaymentAutoRefund] Payment belum berstatus PAID untuk orderId=${payload.orderId}`,
+        );
+        return;
+      }
+
+      const refund = await this.executeClosedLoopRefund({
+        paymentId: payment.id,
+        requestedAmount: payload.amount || Number(payment.amount),
+        reason:
+          payload.reason ||
+          'Pembayaran diterima setelah batas waktu reservasi berakhir dan stok telah habis',
+        logStatus: 'late_payment_auto_refund',
+        logMessagePrefix:
+          'Pengembalian dana otomatis akibat pembayaran terlambat & stok habis sebesar',
+        idempotencyKey: `ref-late-${payment.id}`,
+        clampToRemaining: true,
+        auditMeta: {
+          orderId: payload.orderId,
+          userId: payload.userId,
+          reason: payload.reason,
+        },
+      });
+
+      if (refund) {
+        this.logger.log(
+          `[LatePaymentAutoRefund] Refund tercatat Rp ${refund.amount} untuk orderId=${payload.orderId}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `[LatePaymentAutoRefund] Gagal memproses auto-refund orderId=${payload.orderId}`,
         error,
       );
     }

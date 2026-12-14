@@ -297,7 +297,7 @@ export class ProductCatalogService {
       }
     }
 
-    return this.formatProductResponse(product);
+    return this.formatProductResponse(product, { includeInventoryBreakdown: true });
   }
 
   private async resolveCategoryIds(identifier: string): Promise<string[]> {
@@ -515,6 +515,7 @@ export class ProductCatalogService {
           isFlashSale:
             (filters.productType === '_deals' || filters.sort === SortOption.DISCOUNT_DESC) &&
             ((item as any).discountPercent ?? 0) > 0,
+          includeInventoryBreakdown: isOwnerVendor,
         }),
       ),
       meta: {
@@ -567,7 +568,9 @@ export class ProductCatalogService {
       );
     }
 
-    return this.formatProductResponse(product);
+    return this.formatProductResponse(product, {
+      includeInventoryBreakdown: isOwnerVendor,
+    });
   }
 
   async findOne(id: string, userContext?: PublicReadUserContext) {
@@ -599,7 +602,9 @@ export class ProductCatalogService {
       );
     }
 
-    return this.formatProductResponse(product);
+    return this.formatProductResponse(product, {
+      includeInventoryBreakdown: isOwnerVendor,
+    });
   }
 
   async search(query: string, limit: number) {
@@ -884,10 +889,13 @@ export class ProductCatalogService {
       }
     }
 
-    return this.formatProductResponse(updated);
+    return this.formatProductResponse(updated, { includeInventoryBreakdown: true });
   }
 
-  private formatProductResponse<T extends any>(product: T, options: { isFlashSale?: boolean } = {}): any {
+  private formatProductResponse<T extends any>(
+    product: T,
+    options: { isFlashSale?: boolean; includeInventoryBreakdown?: boolean } = {},
+  ): any {
     // Delegasi ke presenter bersama agar bentuk MappedProduct konsisten lintas modul (Catalog, Wishlist, dll).
     return toPublicProduct(product, options);
   }

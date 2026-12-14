@@ -200,3 +200,15 @@ sequenceDiagram
 - Arsitektur Modul & Komunikasi Lintas Modul: [architecture.md](../00-overview/architecture.md)
 - ADR Batas Kontrak & Presenter: [ADR-0001-product-contract-and-presenter-boundary.md](../90-decisions/ADR-0001-product-contract-and-presenter-boundary.md)
 - Jebakan Umum & Remediasi Stok: [common-pitfalls.md](../50-guides/common-pitfalls.md)
+
+
+---
+
+## 8. Pembaruan Implementasi 2026-12-14 (`StockReservation` Ledger & `reservedStock`)
+
+> [!NOTE]
+> Catatan implementasi lama pada Bagian 6 (terkait pengurangan stok asinkron dan pengabaian `ProductVariant.stock`) telah **diselesaikan**:
+> - `Product` dan `ProductVariant` kini memiliki kolom `reservedStock Int @default(0)` dengan invarian `physicalStock = stock + reservedStock` (`stock` = *available-to-sell*) serta SQL constraint `CHECK (stock >= 0 AND "reservedStock" >= 0)`.
+> - Checkout sinkron (`ParentOrderService.createParentOrder()` dan legacy `OrderService.createOrderFromCart()`) memanggil `PRODUCT_CONTRACT.reserveStockForOrder()` yang menulis ledger idempoten `StockReservation` & `StockReservationItem` (menyimpan `subOrderId` & `variantId`).
+> - `ProductEventListener.handleParentOrderCreated()` melewati dekremen bila `payload.stockReserved === true`, dan `handleSuborderCancelled()` melewati restock ganda bila `payload.stockReleased === true`.
+> - `ProductPresenter.toPublicProduct()` hanya mengekspos `reservedStock` & `physicalStock` untuk konteks owner/vendor (`includeInventoryBreakdown: true`), dan menyembunyikannya dari katalog publik.

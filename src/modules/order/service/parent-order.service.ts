@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   Injectable,
   NotFoundException,
@@ -30,8 +31,18 @@ import type {
 } from '../../payment/contract/payment.contract.js';
 import { InternalShippingService } from './internal-shipping.service.js';
 import { VoucherService } from './voucher.service.js';
+import { CheckoutIdempotencyService } from './checkout-idempotency.service.js';
 import { resolveSubOrderAllocatedDiscount } from '../domain/voucher-allocation.policy.js';
 import { calculateCheckoutPricing } from '../domain/order-pricing.policy.js';
+import {
+  resolveCanonicalUnitPrice,
+  resolveVariantLabel,
+} from '../domain/cart-availability.policy.js';
+import {
+  resolveInitialReservationExpiresAt,
+  resolveMaxActiveUnpaidPerUser,
+} from '../domain/order-expiration.policy.js';
+import { mapReservationFailureToErrorCode } from '../../product-catalog/domain/stock-reservation.policy.js';
 import {
   allocateProrataIdr,
   computeDiscountedUnitPrice,
@@ -103,7 +114,13 @@ export class ParentOrderService {
     @Optional()
     @Inject(forwardRef(() => PAYMENT_CONTRACT))
     private readonly paymentContract?: IPaymentContract,
+    @Optional()
+    private readonly checkoutIdempotencyService?: CheckoutIdempotencyService,
   ) {}
+
+  private generateOrderId(): string {
+    return `c${randomBytes(12).toString('hex')}`;
+  }
 
   /**
    * Mengelompokkan item keranjang berdasarkan shopId
@@ -142,39 +159,114 @@ export class ParentOrderService {
    */
   async createParentOrder(
     createParentOrderDto: CreateParentOrderDto,
+    idempotencyKey?: string,
   ): Promise<ParentOrderResponseDto> {
-    // 1. Ambil snapshot data produk dari database katalog untuk validasi harga, diskon toko, dan kategori
-    const productIds = Array.from(
-      new Set(
-        (createParentOrderDto.items || [])
-          .map((i) => i.productId)
-          .filter(Boolean),
-      ),
-    );
-    const productMap =
-      productIds.length > 0
-        ? await this.productContract.getProductsBatch(productIds)
-        : new Map();
-
-    // [Zero-Trust Security] Anti-Price-Tampering: Enforce catalog price & store discount
-    for (const item of createParentOrderDto.items || []) {
-      const realProd = productMap.get(item.productId);
-      if (realProd) {
-        const realPrice = computeDiscountedUnitPrice(
-          realProd.price,
-          realProd.discountPercent || 0,
-        );
-        if (Number(realPrice) !== Number(item.price)) {
-          this.logger.warn(
-            `[Anti-Price Tampering] Item ${item.productId} client price ${item.price} overridden with catalog price ${realPrice.toString()}`,
+    const userIdForIdempotency = createParentOrderDto.userId || 'anonymous';
+    const executeCheckout = async (): Promise<ParentOrderResponseDto> => {
+      const now = new Date();
+      const maxActiveUnpaid = resolveMaxActiveUnpaidPerUser();
+      if (createParentOrderDto.userId && createParentOrderDto.userId !== 'anonymous') {
+        const activeUnpaidOrders = await this.prisma.parentOrder.findMany({
+          where: {
+            userId: createParentOrderDto.userId,
+            status: 'PENDING',
+            paymentStatus: { in: ['UNPAID', 'PENDING'] },
+            OR: [{ paymentExpiresAt: null }, { paymentExpiresAt: { gt: now } }],
+          },
+          select: { id: true },
+          orderBy: { createdAt: 'desc' },
+          take: maxActiveUnpaid + 1,
+        });
+        if (activeUnpaidOrders.length >= maxActiveUnpaid) {
+          throw new ConflictAppException(
+            `Anda masih memiliki ${activeUnpaidOrders.length} pesanan yang menunggu pembayaran. Selesaikan atau batalkan salah satu pesanan terlebih dahulu.`,
+            ErrorCode.ORDER_UNPAID_LIMIT_EXCEEDED,
+            {
+              maxActiveUnpaidOrders: maxActiveUnpaid,
+              activeOrderCount: activeUnpaidOrders.length,
+              activeOrderIds: activeUnpaidOrders.map((o) => o.id),
+            },
           );
         }
-        item.price = realPrice.toNumber();
+      }
+
+      // 1. Ambil snapshot data produk dari database katalog untuk validasi harga, varian, diskon toko, dan kategori
+      const productIds = Array.from(
+        new Set(
+          (createParentOrderDto.items || [])
+            .map((i) => i.productId)
+            .filter(Boolean),
+        ),
+      );
+      const productMap =
+        productIds.length > 0
+          ? await this.productContract.getProductsBatch(productIds)
+          : new Map();
+
+      // [Zero-Trust Security] Anti-Price-Tampering + Variant Validation: Enforce catalog & variant price
+      for (const item of createParentOrderDto.items || []) {
+        const realProd = productMap.get(item.productId);
+        if (!realProd || !realProd.isActive || realProd.deletedAt) {
+          throw new ConflictAppException(
+            `Produk "${realProd?.name || item.productName || 'yang dipilih'}" sudah tidak tersedia atau dinonaktifkan.`,
+            ErrorCode.ORDER_PRODUCT_UNAVAILABLE,
+            {
+              items: [
+                {
+                  productId: item.productId,
+                  productName: realProd?.name || item.productName,
+                  variantId: item.variantId ?? null,
+                  variantName: item.variantName ?? null,
+                  requestedQuantity: item.quantity,
+                  availableStock: 0,
+                  reason: 'PRODUCT_UNAVAILABLE',
+                },
+              ],
+            },
+          );
+        }
+
+        const prodVariants = Array.isArray(realProd.variants) ? realProd.variants : [];
+        let matchedVariant: any = null;
+        if (prodVariants.length > 0) {
+          matchedVariant = item.variantId
+            ? prodVariants.find((v: any) => v.id === item.variantId)
+            : null;
+          if (!matchedVariant) {
+            throw new ConflictAppException(
+              `Varian produk "${realProd.name}" tidak valid atau sudah tidak tersedia.`,
+              ErrorCode.ORDER_PRODUCT_UNAVAILABLE,
+              {
+                items: [
+                  {
+                    productId: item.productId,
+                    productName: realProd.name,
+                    variantId: item.variantId ?? null,
+                    variantName: item.variantName ?? null,
+                    requestedQuantity: item.quantity,
+                    availableStock: 0,
+                    reason: 'PRODUCT_UNAVAILABLE',
+                  },
+                ],
+              },
+            );
+          }
+          if (!item.variantName) {
+            item.variantName = resolveVariantLabel(matchedVariant) || undefined;
+          }
+        }
+
+        const realPrice = resolveCanonicalUnitPrice(realProd, matchedVariant);
+        if (Number(realPrice) !== Number(item.price)) {
+          this.logger.warn(
+            `[Anti-Price Tampering] Item ${item.productId} client price ${item.price} overridden with catalog price ${realPrice}`,
+          );
+        }
+        item.price = realPrice;
         if (!item.productName && realProd.name) {
           item.productName = realProd.name;
         }
       }
-    }
 
     // Kelompokkan item berdasarkan toko sambil mempertahankan indeks asli untuk kunci prorata yang stabil
     const indexedItems = (createParentOrderDto.items || []).map((item, originalIndex) => ({
@@ -357,39 +449,75 @@ export class ParentOrderService {
       shopTotals,
     } = checkoutPricing;
 
-    // P0-5: Synchronous atomic stock reservation BEFORE persisting orders (anti-overselling / anti-TOCTOU)
+    // Pre-generate deterministic CUIDs so StockReservation ledger links 1:1 with ParentOrder & SubOrders
+    const parentOrderId = this.generateOrderId();
+    const subOrderIdByShop = new Map<string, string>();
+    for (const shopId of itemsByShop.keys()) {
+      subOrderIdByShop.set(shopId, this.generateOrderId());
+    }
+    const initialExpiresAt = resolveInitialReservationExpiresAt(new Date());
+
+    // Soft-Reservation Atomik (Database-Backed Ledger + PostgreSQL Transaction)
     const stockReservationItems: StockReservationItem[] = (
       createParentOrderDto.items || []
     ).map((item) => ({
+      subOrderId: subOrderIdByShop.get(item.shopId),
       productId: item.productId,
       ...(item.variantId ? { variantId: item.variantId } : {}),
       quantity: item.quantity,
     }));
 
-    const reservation = await this.productContract.reserveStockAtomic(
-      stockReservationItems,
-      'checkout_parent_order',
-    );
+    const reservation = await this.productContract.reserveStockForOrder({
+      orderId: parentOrderId,
+      orderType: 'PARENT_ORDER',
+      userId: createParentOrderDto.userId,
+      expiresAt: initialExpiresAt,
+      items: stockReservationItems,
+      reason: 'checkout_parent_order',
+    });
     if (!reservation.reserved) {
-      const failedProd = reservation.failedItem
-        ? productMap.get(reservation.failedItem.productId)
-        : undefined;
-      const productLabel = failedProd?.name
-        ? `"${failedProd.name}"`
-        : 'yang dipilih';
+      const failed = reservation.failedItem;
+      const failedProd = failed ? productMap.get(failed.productId) : undefined;
+      const productName = failed?.productName || failedProd?.name || 'yang dipilih';
+      const variantLabel =
+        failed?.variantName ||
+        (failed?.variantId && failedProd?.variants
+          ? resolveVariantLabel(
+              failedProd.variants.find((v: any) => v.id === failed.variantId),
+            )
+          : undefined);
+      const itemLabel = variantLabel
+        ? `"${productName}" (${variantLabel})`
+        : `"${productName}"`;
+      const avail = failed?.availableStock;
       const userMessage =
-        reservation.failedItem?.reason === 'PRODUCT_UNAVAILABLE'
-          ? `Produk ${productLabel} sudah tidak tersedia atau dinonaktifkan.`
-          : `Stok produk ${productLabel} tidak mencukupi untuk jumlah pesanan Anda.`;
+        failed?.reason === 'PRODUCT_UNAVAILABLE'
+          ? `Produk ${itemLabel} sudah tidak tersedia atau dinonaktifkan.`
+          : typeof avail === 'number'
+            ? avail <= 0
+              ? `Stok produk ${itemLabel} telah habis.`
+              : `Stok produk ${itemLabel} hanya tersisa ${avail} unit.`
+            : `Stok produk ${itemLabel} tidak mencukupi untuk jumlah pesanan Anda.`;
+
       throw new ConflictAppException(
         userMessage,
-        ErrorCode.UNPROCESSABLE_ENTITY,
-        reservation.failedItem,
+        mapReservationFailureToErrorCode(failed?.reason),
+        {
+          items: failed
+            ? [
+                {
+                  ...failed,
+                  productName,
+                  ...(variantLabel ? { variantName: variantLabel } : {}),
+                },
+              ]
+            : [],
+        },
       );
     }
 
     // Eksekusi atomik database transaction untuk ParentOrder, SubOrders, Items, dan Voucher
-    // Saga Compensating Rollback: kembalikan stok jika transaksi order gagal
+    // Saga Compensating Rollback: kembalikan reservasi stok jika transaksi order gagal
     let parentOrder: Awaited<ReturnType<OrderPrismaService['parentOrder']['create']>>;
     try {
       parentOrder = await this.prisma.$transaction(async (tx) => {
@@ -404,12 +532,14 @@ export class ParentOrderService {
 
         const createdParent = await tx.parentOrder.create({
           data: {
+            id: parentOrderId,
             userId: createParentOrderDto.userId || 'anonymous',
             customerName: createParentOrderDto.customerName,
             customerEmail: createParentOrderDto.customerEmail,
             shippingAddressId: createParentOrderDto.shippingAddressId,
             shippingAddressStreet: createParentOrderDto.shippingAddressStreet,
             shippingAddressCity: createParentOrderDto.shippingAddressCity,
+            shippingAddressCityCode: createParentOrderDto.shippingAddressCityCode,
             shippingAddressProvince: createParentOrderDto.shippingAddressProvince,
             shippingAddressPostalCode:
               createParentOrderDto.shippingAddressPostalCode,
@@ -422,6 +552,7 @@ export class ParentOrderService {
             totalAmount,
             status: 'PENDING',
             paymentStatus: 'UNPAID',
+            paymentExpiresAt: initialExpiresAt,
           },
         });
 
@@ -434,6 +565,7 @@ export class ParentOrderService {
 
           await tx.subOrder.create({
             data: {
+              id: subOrderIdByShop.get(shopId)!,
               parentOrderId: createdParent.id,
               shopId,
               userId: createParentOrderDto.userId!,
@@ -454,6 +586,8 @@ export class ParentOrderService {
                     itemDiscounts.get(item.__prorataKey) ?? new Decimal(0);
                   return {
                     productId: item.productId,
+                    variantId: item.variantId || null,
+                    variantName: item.variantName || null,
                     productName: item.productName,
                     productImage:
                       item.productImage || item.imageUrl || null,
@@ -473,7 +607,11 @@ export class ParentOrderService {
       });
     } catch (txError) {
       await this.productContract
-        .releaseStockAtomic(stockReservationItems, 'checkout_parent_order_rollback')
+        .releaseOrderReservation(
+          parentOrderId,
+          'RELEASED',
+          'checkout_parent_order_rollback',
+        )
         .catch((releaseErr) => {
           this.logger.error(
             `[STOCK_ROLLBACK_FAILED] Failed to release reserved stock after order transaction error: ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`,
@@ -489,6 +627,7 @@ export class ParentOrderService {
       this.eventEmitter.emit('parent_order.created', {
         parentOrderId: parentOrder.id,
         stockReserved: true,
+        paymentExpiresAt: initialExpiresAt.toISOString(),
         userId: parentOrder.userId,
         customerName: createParentOrderDto.customerName,
         customerEmail: createParentOrderDto.customerEmail,
@@ -504,6 +643,8 @@ export class ParentOrderService {
           shopName: so.shopName,
           items: so.items.map((it) => ({
             productId: it.productId,
+            variantId: it.variantId || undefined,
+            variantName: it.variantName || undefined,
             productName: it.productName,
             quantity: it.quantity,
             price: Number(it.price),
@@ -527,6 +668,8 @@ export class ParentOrderService {
           customerEmail: createParentOrderDto.customerEmail,
           items: so.items.map((it) => ({
             productId: it.productId,
+            variantId: it.variantId || undefined,
+            variantName: it.variantName || undefined,
             productName: it.productName,
             quantity: it.quantity,
             price: Number(it.price),
@@ -544,7 +687,19 @@ export class ParentOrderService {
       );
     }
 
-    return this.getParentOrderById(parentOrder.id);
+      return this.getParentOrderById(parentOrder.id);
+    };
+
+    if (this.checkoutIdempotencyService && idempotencyKey?.trim()) {
+      return this.checkoutIdempotencyService.execute(
+        userIdForIdempotency,
+        idempotencyKey,
+        createParentOrderDto,
+        executeCheckout,
+      );
+    }
+
+    return executeCheckout();
   }
 
   /**
@@ -2609,8 +2764,20 @@ export class ParentOrderService {
       subOrder.paymentStatus === 'PAID';
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const sub = await tx.subOrder.update({
-        where: { id: subOrderId },
+      const claim = await tx.subOrder.updateMany({
+        where: {
+          id: subOrderId,
+          status: {
+            notIn: [
+              'CANCELLED',
+              'RETURNED',
+              'SHIPPED',
+              'DELIVERED',
+              'COMPLETED',
+              'PACKED',
+            ],
+          },
+        },
         data: {
           status: 'CANCELLED',
           paymentStatus: isPaid ? 'REFUNDED' : subOrder.paymentStatus,
@@ -2620,6 +2787,18 @@ export class ParentOrderService {
           cancelledBy: 'BUYER',
           cancelledAt: new Date(),
         },
+      });
+
+      if (claim.count === 0) {
+        throw new ConflictAppException(
+          'Pesanan sudah dibatalkan atau statusnya telah berubah.',
+          ErrorCode.ORDER_ALREADY_CANCELLED,
+          { subOrderId },
+        );
+      }
+
+      const sub = await tx.subOrder.findUniqueOrThrow({
+        where: { id: subOrderId },
         include: { items: true, parentOrder: true, dispute: true },
       });
 
@@ -2652,36 +2831,68 @@ export class ParentOrderService {
         }
       }
 
-      return sub;
+      return { sub, allSubOrdersFinal: remainingActiveSubOrders.length === 0 };
     });
 
-    // Publikasikan event suborder.cancelled ke Kafka / EventEmitter2
+    const cancelledSub = updated.sub;
+    const mappedCancelItems = cancelledSub.items.map((it) => ({
+      productId: it.productId,
+      ...(it.variantId ? { variantId: it.variantId } : {}),
+      quantity: it.quantity,
+    }));
+
+    let stockReleased = false;
+    try {
+      await this.productContract.releaseSubOrderStock({
+        orderId: cancelledSub.parentOrderId,
+        subOrderId: cancelledSub.id,
+        isPaid,
+        reason: reasonCode,
+        fallbackItems: mappedCancelItems,
+      });
+      stockReleased = true;
+    } catch (releaseErr) {
+      this.logger.error(
+        `[STOCK_RELEASE_FAILED] subOrderId=${cancelledSub.id}: ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`,
+      );
+    }
+
+    if (updated.allSubOrdersFinal && !isPaid && this.paymentContract) {
+      await this.paymentContract
+        .cancelPendingPaymentIfExists(cancelledSub.parentOrderId, reasonCode)
+        .catch((err) => {
+          this.logger.warn(
+            `[PaymentCancelSkipped] parentOrderId=${cancelledSub.parentOrderId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+
+    // Publikasikan event suborder.cancelled ke EventEmitter2
     this.eventEmitter.emit('suborder.cancelled', {
-      subOrderId: updated.id,
-      parentOrderId: updated.parentOrderId,
-      shopId: updated.shopId,
-      userId: updated.userId,
-      customerName: updated.parentOrder?.customerName,
-      customerEmail: updated.parentOrder?.customerEmail,
+      subOrderId: cancelledSub.id,
+      parentOrderId: cancelledSub.parentOrderId,
+      shopId: cancelledSub.shopId,
+      userId: cancelledSub.userId,
+      customerName: cancelledSub.parentOrder?.customerName,
+      customerEmail: cancelledSub.parentOrder?.customerEmail,
       reason,
       reasonCode,
       note,
-      totalAmount: updated.totalAmount?.toString(),
+      isPaid,
+      stockReleased,
+      totalAmount: cancelledSub.totalAmount?.toString(),
       buyerPaidAmount: effectiveBuyerPaidAmount,
-      items: updated.items.map((it) => ({
-        productId: it.productId,
-        quantity: it.quantity,
-      })),
+      items: mappedCancelItems,
       timestamp: new Date().toISOString(),
     });
 
     // Jika pesanan sudah lunas, picu pengembalian dana tertutup via Midtrans sebesar buyerPaidAmount riil
     if (isPaid && effectiveBuyerPaidAmount > 0) {
       this.eventEmitter.emit('suborder.cancelled_refund_required', {
-        subOrderId: updated.id,
-        parentOrderId: updated.parentOrderId,
-        shopId: updated.shopId,
-        userId: updated.userId,
+        subOrderId: cancelledSub.id,
+        parentOrderId: cancelledSub.parentOrderId,
+        shopId: cancelledSub.shopId,
+        userId: cancelledSub.userId,
         amount: effectiveBuyerPaidAmount,
         reason: reason || 'Dibatalkan oleh pembeli sebelum pengiriman',
         reasonCode,
@@ -2690,7 +2901,7 @@ export class ParentOrderService {
       });
     }
 
-    return this.formatSubOrderResponse(updated);
+    return this.formatSubOrderResponse(cancelledSub);
   }
 
   /**
@@ -2755,8 +2966,11 @@ export class ParentOrderService {
     const isPaid = subOrder.status === 'PAID' || subOrder.paymentStatus === 'PAID';
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const sub = await tx.subOrder.update({
-        where: { id: subOrderId },
+      const claim = await tx.subOrder.updateMany({
+        where: {
+          id: subOrderId,
+          status: { in: ['PAID', 'PROCESSING', 'PACKED'] },
+        },
         data: {
           status: 'CANCELLED',
           paymentStatus: isPaid ? 'REFUNDED' : subOrder.paymentStatus,
@@ -2766,6 +2980,18 @@ export class ParentOrderService {
           cancelledBy: 'SELLER',
           cancelledAt: new Date(),
         },
+      });
+
+      if (claim.count === 0) {
+        throw new ConflictAppException(
+          'Pesanan sudah dibatalkan atau statusnya telah berubah.',
+          ErrorCode.ORDER_ALREADY_CANCELLED,
+          { subOrderId },
+        );
+      }
+
+      const sub = await tx.subOrder.findUniqueOrThrow({
+        where: { id: subOrderId },
         include: { items: true, parentOrder: true, dispute: true },
       });
 
@@ -2813,6 +3039,28 @@ export class ParentOrderService {
       return sub;
     });
 
+    const mappedCancelItems = updated.items.map((it) => ({
+      productId: it.productId,
+      ...(it.variantId ? { variantId: it.variantId } : {}),
+      quantity: it.quantity,
+    }));
+
+    let stockReleased = false;
+    try {
+      await this.productContract.releaseSubOrderStock({
+        orderId: updated.parentOrderId,
+        subOrderId: updated.id,
+        isPaid,
+        reason: reasonCode,
+        fallbackItems: mappedCancelItems,
+      });
+      stockReleased = true;
+    } catch (releaseErr) {
+      this.logger.error(
+        `[STOCK_RELEASE_FAILED] vendorCancel subOrderId=${updated.id}: ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`,
+      );
+    }
+
     // Publikasikan event suborder.cancelled
     this.eventEmitter.emit('suborder.cancelled', {
       subOrderId: updated.id,
@@ -2824,12 +3072,11 @@ export class ParentOrderService {
       reason,
       reasonCode,
       note,
+      isPaid,
+      stockReleased,
       totalAmount: updated.totalAmount?.toString(),
       buyerPaidAmount: effectiveBuyerPaidAmount,
-      items: updated.items.map((it) => ({
-        productId: it.productId,
-        quantity: it.quantity,
-      })),
+      items: mappedCancelItems,
       timestamp: new Date().toISOString(),
     });
 
@@ -4135,25 +4382,133 @@ export class ParentOrderService {
   async markParentOrderAsPaid(
     parentOrderId: string,
   ): Promise<ParentOrderResponseDto> {
-    const parentOrder = await this.prisma.parentOrder.update({
-      where: { id: parentOrderId },
-      data: {
-        status: 'PAID',
-        paymentStatus: 'PAID',
-        subOrders: {
-          updateMany: {
-            where: {
-              parentOrderId,
-              status: { notIn: ['CANCELLED', 'RETURNED'] },
+    const txResult = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: string;
+          paymentStatus: string;
+          userId: string;
+          totalAmount: any;
+        }>
+      >`
+        SELECT id, status, "paymentStatus", "userId", "totalAmount"
+        FROM parent_orders
+        WHERE id = ${parentOrderId}
+        FOR UPDATE
+      `;
+
+      if (!locked || locked.length === 0) {
+        throw new NotFoundException('Pesanan tidak ditemukan');
+      }
+
+      const current = locked[0];
+      if (current.status === 'PAID' || current.paymentStatus === 'PAID') {
+        const existing = await tx.parentOrder.findUniqueOrThrow({
+          where: { id: parentOrderId },
+          include: { subOrders: { include: { items: true } } },
+        });
+        return { outcome: 'ALREADY_PAID' as const, parentOrder: existing };
+      }
+
+      // Late-Payment Safety Net: if order was already CANCELLED/EXPIRED, attempt atomic re-reserve
+      if (
+        current.status === 'CANCELLED' ||
+        current.paymentStatus === 'EXPIRED' ||
+        current.paymentStatus === 'FAILED'
+      ) {
+        const reReserve = await this.productContract.tryReReserveAndConfirmOrder(
+          parentOrderId,
+        );
+        if (!reReserve.confirmed) {
+          const cancelledOrder = await tx.parentOrder.findUniqueOrThrow({
+            where: { id: parentOrderId },
+            include: { subOrders: { include: { items: true } } },
+          });
+          return {
+            outcome: 'LATE_PAYMENT_REFUND_REQUIRED' as const,
+            parentOrder: cancelledOrder,
+            amount: Number(current.totalAmount),
+            userId: current.userId,
+          };
+        }
+
+        const reactivated = await tx.parentOrder.update({
+          where: { id: parentOrderId },
+          data: {
+            status: 'PAID',
+            paymentStatus: 'PAID',
+            subOrders: {
+              updateMany: {
+                where: {
+                  parentOrderId,
+                  OR: [
+                    { status: { notIn: ['CANCELLED', 'RETURNED'] } },
+                    { cancelledBy: 'SYSTEM' },
+                  ],
+                },
+                data: {
+                  status: 'PAID',
+                  paymentStatus: 'PAID',
+                  cancelledBy: null,
+                  cancelledAt: null,
+                  cancelReasonCode: null,
+                  cancelReason: null,
+                },
+              },
             },
-            data: { status: 'PAID', paymentStatus: 'PAID' },
+          },
+          include: { subOrders: { include: { items: true } } },
+        });
+
+        return { outcome: 'TRANSITIONED_PAID' as const, parentOrder: reactivated };
+      }
+
+      await this.productContract.confirmOrderReservation(parentOrderId);
+
+      const parentOrder = await tx.parentOrder.update({
+        where: { id: parentOrderId },
+        data: {
+          status: 'PAID',
+          paymentStatus: 'PAID',
+          subOrders: {
+            updateMany: {
+              where: {
+                parentOrderId,
+                status: { notIn: ['CANCELLED', 'RETURNED'] },
+              },
+              data: { status: 'PAID', paymentStatus: 'PAID' },
+            },
           },
         },
-      },
-      include: { subOrders: { include: { items: true } } },
+        include: { subOrders: { include: { items: true } } },
+      });
+
+      return { outcome: 'TRANSITIONED_PAID' as const, parentOrder };
     });
 
-    // Publish event 'payment.success' → product-catalog-service (potong stok) & vendor-service (notifikasi)
+    if (txResult.outcome === 'ALREADY_PAID') {
+      return this.formatParentOrderResponse(txResult.parentOrder);
+    }
+
+    if (txResult.outcome === 'LATE_PAYMENT_REFUND_REQUIRED') {
+      this.logger.warn(
+        `[LatePaymentGuard] Order=${parentOrderId} sudah CANCELLED dan stok telah habis terjual. Memicu closed-loop auto-refund.`,
+      );
+      this.eventEmitter.emit('order.late_payment_refund_required', {
+        orderId: parentOrderId,
+        userId: txResult.userId,
+        amount: txResult.amount,
+        reason:
+          'Pembayaran diterima setelah batas waktu reservasi berakhir dan stok telah habis terjual',
+        timestamp: new Date().toISOString(),
+      });
+      return this.formatParentOrderResponse(txResult.parentOrder);
+    }
+
+    const { parentOrder } = txResult;
+
+    // Publish event 'payment.success' → notification & analytics
     this.eventEmitter.emit('payment.success', {
       parentOrderId: parentOrder.id,
       userId: parentOrder.userId,
@@ -4161,13 +4516,15 @@ export class ParentOrderService {
       timestamp: new Date().toISOString(),
     });
 
-    // Emit order.paid for each sub-order (Sangat Krusial untuk vendor-service wallet)
+    // Emit order.paid for each non-cancelled sub-order (Sangat Krusial untuk vendor-service wallet)
     for (const subOrder of parentOrder.subOrders) {
-      this.eventEmitter.emit('order.paid', {
-        orderId: subOrder.id,
-        amount: Number(subOrder.totalAmount.toString()),
-        shopId: subOrder.shopId,
-      });
+      if (subOrder.status !== 'CANCELLED' && subOrder.status !== 'RETURNED') {
+        this.eventEmitter.emit('order.paid', {
+          orderId: subOrder.id,
+          amount: Number(subOrder.totalAmount.toString()),
+          shopId: subOrder.shopId,
+        });
+      }
     }
 
     return this.formatParentOrderResponse(parentOrder);
@@ -4275,7 +4632,23 @@ export class ParentOrderService {
       return { cancelled: false, voucherRestored: false };
     }
 
-    // Emit suborder.cancelled agar ProductCatalogModule melepaskan reserved stock
+    const targetReservationStatus =
+      paymentStatus === 'EXPIRED' ? 'EXPIRED' : 'RELEASED';
+    let stockReleased = false;
+    try {
+      const releaseRes = await this.productContract.releaseOrderReservation(
+        parentOrderId,
+        targetReservationStatus,
+        cancelReasonCode,
+      );
+      stockReleased = releaseRes.released;
+    } catch (releaseErr) {
+      this.logger.error(
+        `[STOCK_RELEASE_FAILED] paymentAutoCancel parentOrderId=${parentOrderId}: ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`,
+      );
+    }
+
+    // Emit suborder.cancelled agar listener mengetahui varian & flag stockReleased (anti double-restock)
     for (const sub of txResult.cancelledSubOrders) {
       this.eventEmitter.emit('suborder.cancelled', {
         subOrderId: sub.id,
@@ -4287,10 +4660,13 @@ export class ParentOrderService {
         reason: cancelReason,
         reasonCode: cancelReasonCode,
         note: null,
+        isPaid: false,
+        stockReleased,
         totalAmount: sub.totalAmount?.toString(),
         buyerPaidAmount: 0,
         items: (sub.items || []).map((it: any) => ({
           productId: it.productId,
+          ...(it.variantId ? { variantId: it.variantId } : {}),
           quantity: it.quantity,
         })),
         timestamp: now.toISOString(),
@@ -4980,6 +5356,9 @@ export class ParentOrderService {
       totalAmount: toIdrNumber(parentOrder.totalAmount, 'HALF_UP'),
       status: parentOrder.status,
       paymentStatus: parentOrder.paymentStatus,
+      paymentExpiresAt: parentOrder.paymentExpiresAt
+        ? new Date(parentOrder.paymentExpiresAt).toISOString()
+        : null,
       subOrders: formattedSubOrders,
       productImages: parentImages,
       createdAt: parentOrder.createdAt,
@@ -5004,6 +5383,8 @@ export class ParentOrderService {
         id: item.id,
         subOrderId: item.subOrderId,
         productId: item.productId,
+        variantId: item.variantId ?? null,
+        variantName: item.variantName ?? null,
         productName: item.productName,
         productImage: img,
         imageUrl: img,
@@ -5378,6 +5759,9 @@ export class ParentOrderService {
       shippingEstimate: subOrder.shippingEstimate,
       status: subOrder.status,
       paymentStatus: subOrder.paymentStatus,
+      paymentExpiresAt: parent?.paymentExpiresAt
+        ? new Date(parent.paymentExpiresAt).toISOString()
+        : null,
       items: formattedItems,
       productImages: itemImages,
       statusLogs: logs,

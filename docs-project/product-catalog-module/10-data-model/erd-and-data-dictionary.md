@@ -46,7 +46,8 @@ erDiagram
         String slug UK "Unique slug URL"
         String description "Nullable deskripsi"
         Decimal price "Harga dasar IDR"
-        Int stock "Default: 0 (NO DB CHECK)"
+        Int stock "Default: 0 (Available-to-Sell, CHECK >= 0)"
+        Int reservedStock "Default: 0 (Ditahan checkout, CHECK >= 0)"
         Int discountPercent "Default: 0 (0..90)"
         Int totalSold "Default: 0"
         Float rating "Arithmetic Mean UI (Default: 0)"
@@ -92,7 +93,8 @@ erDiagram
         String size "Nullable backward-compat"
         Json attributes "Nullable dynamic JSON map"
         Decimal priceOffset "Default: 0"
-        Int stock "Default: 0 (NOT updated on checkout)"
+        Int stock "Default: 0 (Available-to-Sell, CHECK >= 0)"
+        Int reservedStock "Default: 0 (Ditahan checkout, CHECK >= 0)"
         String sku "Nullable SKU (NO index / NO unique)"
         DateTime createdAt "Default: now()"
         DateTime updatedAt "Auto-updated"
@@ -111,6 +113,25 @@ erDiagram
         Int clickCount "Default: 0 (CTR)"
         DateTime createdAt "Default: now()"
         DateTime updatedAt "Auto-updated"
+    }
+
+    StockReservation {
+        String id PK "cuid()"
+        String orderId UK "ParentOrder.id / Order.id"
+        String orderType "PARENT_ORDER | LEGACY_ORDER"
+        String userId "Nullable"
+        StockReservationStatus status "ACTIVE | CONFIRMED | RELEASED | EXPIRED"
+        DateTime expiresAt "Batas hold reservasi"
+    }
+
+    StockReservationItem {
+        String id PK "cuid()"
+        String reservationId FK "-> stock_reservations.id"
+        String subOrderId "Nullable SubOrder.id"
+        String productId "Product.id"
+        String variantId "Nullable ProductVariant.id"
+        Int quantity "Qty ditahan"
+        Int releasedQty "Default: 0 (idempotent release)"
     }
 ```
 

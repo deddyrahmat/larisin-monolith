@@ -8,11 +8,14 @@
  *
  * Pure function: tanpa I/O, tanpa dependency NestJS → mudah di-test & dipakai ulang.
  */
+import { resolvePhysicalStock } from '../domain/stock-reservation.policy.js';
+
 export const PRODUCT_IMAGE_PLACEHOLDER =
   'https://placehold.co/300x300/f3f4f6/9ca3af?text=Gadget';
 
 export interface PresentProductOptions {
   isFlashSale?: boolean;
+  includeInventoryBreakdown?: boolean;
 }
 
 export function toPublicProduct<T>(
@@ -35,8 +38,31 @@ export function toPublicProduct<T>(
   else if (totalSold >= 50) badges.push('Hot');
   if (discountPercent >= 20) badges.push('Sale');
 
+  const rawVariants = Array.isArray(p.variants) ? p.variants : [];
+  const formattedVariants = rawVariants.map((variant: any) => {
+    const { reservedStock: variantReservedRaw, ...variantRest } = variant || {};
+    const variantReserved = Math.max(0, Number(variantReservedRaw) || 0);
+    if (options.includeInventoryBreakdown) {
+      return {
+        ...variantRest,
+        reservedStock: variantReserved,
+        physicalStock: resolvePhysicalStock(variant?.stock, variantReserved),
+      };
+    }
+    return variantRest;
+  });
+
+  const { reservedStock: productReservedRaw, ...productRest } = p;
+  const productReserved = Math.max(0, Number(productReservedRaw) || 0);
+
   return {
-    ...p,
+    ...productRest,
+    ...(options.includeInventoryBreakdown
+      ? {
+          reservedStock: productReserved,
+          physicalStock: resolvePhysicalStock(p.stock, productReserved),
+        }
+      : {}),
     status: p.status || (p.isActive ? 'ACTIVE' : 'INACTIVE'),
     basePrice,
     finalPrice,
@@ -47,7 +73,7 @@ export function toPublicProduct<T>(
     imageUrl,
     badges,
     isFlashSale: options.isFlashSale ?? discountPercent > 0,
-    variants: p.variants ?? [],
+    variants: formattedVariants,
   };
 }
 

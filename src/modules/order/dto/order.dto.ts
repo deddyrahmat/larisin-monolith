@@ -143,6 +143,8 @@ export class SubOrderItemResponseDto {
   id!: string;
   subOrderId!: string;
   productId!: string;
+  variantId?: string | null;
+  variantName?: string | null;
   productName!: string;
   productImage?: string | null;
   imageUrl?: string | null;
@@ -199,6 +201,7 @@ export class SubOrderResponseDto {
   shippingEstimate?: string;
   status!: SubOrderStatus;
   paymentStatus!: PaymentStatus;
+  paymentExpiresAt?: string | null;
   items!: SubOrderItemResponseDto[];
   productImages?: string[];
   statusLogs?: any[];
@@ -270,6 +273,8 @@ export class ParentOrderResponseDto {
   totalAmount!: number;
   status!: ParentOrderStatus;
   paymentStatus!: PaymentStatus;
+  paymentExpiresAt?: string | null;
+  reservationStatus?: 'ACTIVE' | 'CONFIRMED' | 'RELEASED' | 'EXPIRED';
   subOrders!: SubOrderResponseDto[];
   productImages?: string[];
   createdAt!: Date;
@@ -305,6 +310,8 @@ export class OrderItemResponseDto {
   id!: string;
   orderId!: string;
   productId!: string;
+  variantId?: string | null;
+  variantName?: string | null;
   productName!: string;
   productImage?: string | null;
   imageUrl?: string | null;
@@ -333,6 +340,7 @@ export class OrderResponseDto {
   totalAmount!: number;
   status!: OrderStatus;
   paymentStatus!: PaymentStatus;
+  paymentExpiresAt?: string | null;
   items!: OrderItemResponseDto[];
   createdAt!: Date;
   updatedAt!: Date;

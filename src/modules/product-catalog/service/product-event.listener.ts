@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { ProductPrismaService } from '../repository/product-prisma.service.js';
 import { ProductCatalogService } from './product-catalog.service.js';
+import { StockReservationService } from './stock-reservation.service.js';
 
 @Injectable()
 export class ProductEventListener {
@@ -10,6 +11,7 @@ export class ProductEventListener {
   constructor(
     private readonly prisma: ProductPrismaService,
     private readonly productCatalogService: ProductCatalogService,
+    @Optional() private readonly stockReservationService?: StockReservationService,
   ) {}
 
   @OnEvent('review.rating.updated')
@@ -119,10 +121,40 @@ export class ProductEventListener {
   @OnEvent('suborder.cancelled')
   async handleSuborderCancelled(payload: {
     subOrderId: string;
+    parentOrderId?: string;
+    isPaid?: boolean;
+    stockReleased?: boolean;
+    reason?: string;
     items: Array<{ productId: string; variantId?: string; quantity: number }>;
   }) {
     this.logger.log(`Handling suborder.cancelled for SubOrder ${payload.subOrderId}`);
+    // Anti double-restock guard: when OrderModule already released stock synchronously
+    // via PRODUCT_CONTRACT, skip duplicate restock and only refresh catalog cache.
+    if (payload.stockReleased) {
+      this.productCatalogService.invalidateCatalogCache();
+      return;
+    }
+
     try {
+      if (payload.parentOrderId && this.stockReservationService) {
+        await this.stockReservationService.releaseSubOrderStock({
+          orderId: payload.parentOrderId,
+          subOrderId: payload.subOrderId,
+          isPaid: Boolean(payload.isPaid),
+          reason: payload.reason || 'suborder_cancelled_event',
+          fallbackItems: payload.items,
+        });
+        return;
+      }
+
+      if (payload.items && this.stockReservationService) {
+        await this.stockReservationService.releaseStockAtomic(
+          payload.items,
+          payload.reason || 'suborder_cancelled_legacy_event',
+        );
+        return;
+      }
+
       if (payload.items) {
         for (const item of payload.items) {
           if (!Number.isFinite(item.quantity) || item.quantity <= 0) {

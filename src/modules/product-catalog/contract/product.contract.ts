@@ -1,6 +1,7 @@
 export const PRODUCT_CONTRACT = 'PRODUCT_CONTRACT';
 
 export interface StockReservationItem {
+  subOrderId?: string;
   productId: string;
   variantId?: string;
   quantity: number;
@@ -8,14 +9,47 @@ export interface StockReservationItem {
 
 export interface StockReservationFailure {
   productId: string;
+  productName?: string;
   variantId?: string;
+  variantName?: string;
   requestedQuantity: number;
+  availableStock?: number;
   reason: 'PRODUCT_UNAVAILABLE' | 'INSUFFICIENT_STOCK' | 'VARIANT_INSUFFICIENT_STOCK';
 }
 
 export interface StockReservationResult {
   reserved: boolean;
   failedItem?: StockReservationFailure;
+}
+
+export interface ReserveOrderStockCommand {
+  orderId: string;
+  orderType?: 'PARENT_ORDER' | 'LEGACY_ORDER';
+  userId?: string;
+  expiresAt: Date;
+  items: StockReservationItem[];
+  reason?: string;
+}
+
+export interface OrderStockReservationResult extends StockReservationResult {
+  reservationId?: string;
+  expiresAt?: Date;
+  idempotentHit?: boolean;
+}
+
+export interface ConfirmReservationResult {
+  confirmed: boolean;
+  alreadyConfirmed?: boolean;
+  status?: string;
+  reason?: string;
+}
+
+export interface ReleaseSubOrderStockCommand {
+  orderId: string;
+  subOrderId: string;
+  isPaid: boolean;
+  reason?: string;
+  fallbackItems?: StockReservationItem[];
 }
 
 export interface CategorySummaryWithDescendants {
@@ -57,6 +91,27 @@ export interface IProductContract {
     items: StockReservationItem[],
     reason?: string,
   ): Promise<void>;
+  reserveStockForOrder(
+    command: ReserveOrderStockCommand,
+  ): Promise<OrderStockReservationResult>;
+  extendOrderReservation(
+    orderId: string,
+    newExpiresAt: Date,
+  ): Promise<{ extended: boolean; expiresAt?: Date }>;
+  confirmOrderReservation(orderId: string): Promise<ConfirmReservationResult>;
+  tryReReserveAndConfirmOrder(orderId: string): Promise<ConfirmReservationResult>;
+  releaseOrderReservation(
+    orderId: string,
+    targetStatus: 'RELEASED' | 'EXPIRED',
+    reason?: string,
+  ): Promise<{ released: boolean; restoredItemCount: number }>;
+  releaseSubOrderStock(
+    command: ReleaseSubOrderStockCommand,
+  ): Promise<{ released: boolean; restoredItemCount: number }>;
+  sweepOrphanExpiredReservations(
+    graceSeconds: number,
+    limit?: number,
+  ): Promise<{ sweptCount: number }>;
   updateProductStock(
     productId: string,
     quantityDelta: number,

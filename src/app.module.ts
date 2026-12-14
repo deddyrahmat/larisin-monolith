@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { ApiRateLimitGuard } from './core/security/api-rate-limit.guard.js';
@@ -25,6 +26,7 @@ import { MediaModule } from './modules/media/media.module.js';
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     EventEmitterModule.forRoot({ wildcard: true }),
+    ScheduleModule.forRoot(),
     RedisModule,
     AuthModule,
     AddressModule,

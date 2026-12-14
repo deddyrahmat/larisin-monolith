@@ -15,11 +15,16 @@ export interface OrderPaymentSnapshot {
   userId: string;
   status: string;
   paymentStatus: string;
+  paymentExpiresAt?: Date | null;
 }
 
 export interface IOrderContract {
   checkActiveOrders(productId: string, vendorId: string): Promise<{ hasActiveOrders: boolean }>;
   getOrderById(orderId: string): Promise<OrderPaymentSnapshot | null>;
+  syncPaymentExpiration(
+    orderId: string,
+    expiresAt: Date,
+  ): Promise<{ synced: boolean; expiresAt?: Date }>;
   verifyCompletedSubOrderItem(
     userId: string,
     subOrderId: string,
