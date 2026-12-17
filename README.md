@@ -1,5 +1,6 @@
 # Larisin Monolith — Enterprise Multi-Vendor Commerce & Fintech Core Engine
 
+[![CI](https://github.com/deddyrahmat/larisin-monolith/actions/workflows/ci.yml/badge.svg)](https://github.com/deddyrahmat/larisin-monolith/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/Node.js-24_LTS-339933?style=flat-square&logo=node.js&logoColor=white)
 ![NestJS](https://img.shields.io/badge/NestJS-12_+_Fastify-E0234E?style=flat-square&logo=nestjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-6.0_ESM-3178C6?style=flat-square&logo=typescript&logoColor=white)
@@ -16,10 +17,10 @@
 > | Layanan | URL Lingkungan | Keterangan |
 > | --- | --- | --- |
 > | **Core Backend API (Repositori Ini)** | `https://api-larisin.projectsdeddy.my.id/` | REST API `/api/v1/*`, WebSocket `/socket.io/`, & Webhook Gateway |
-> | **B2C Storefront & Blog** | `https://larisin.projectsdeddy.my.id/` | Etalase belanja publik & Content-to-Commerce ([Repo Frontend](https://github.com/deddyrahmat/microfrontend-larisin)) |
-> | **B2B Seller & Admin Portal** | `https://b2b-larisin.projectsdeddy.my.id/` | Seller Center & Back-Office Command Center ([Repo Frontend](https://github.com/deddyrahmat/microfrontend-larisin)) |
+> | **B2C Storefront & Blog** | `https://larisin.projectsdeddy.my.id/` | Etalase belanja publik & Content-to-Commerce ([Repo Frontend](https://github.com/deddyrahmat/frontend-larisin)) |
+> | **B2B Seller & Admin Portal** | `https://b2b-larisin.projectsdeddy.my.id/` | Seller Center & Back-Office Command Center ([Repo Frontend](https://github.com/deddyrahmat/frontend-larisin)) |
 >
-> *Catatan: Seluruh lingkungan di atas telah melalui uji rilis end-to-end. Saat ini layanan publik sedang nonaktif sementara karena penyesuaian infrastruktur server dan dapat diaktifkan kembali kapan saja untuk sesi live demo atau evaluasi klien.*
+> *Catatan: Seluruh lingkungan di atas di-host secara mandiri pada home server STB (efisiensi RAM < 1 GB) melalui Cloudflare Tunnel dan aktif pada jam operasional siang hingga ~20:00 WIB. Dapat diaktifkan kapan saja di luar jam tersebut untuk sesi technical review atau live demo.*
 
 ---
 
@@ -171,7 +172,7 @@ Seluruh spesifikasi di bawah ini terverifikasi langsung dari `package.json`, `Do
 
 ### Prasyarat
 
-- **Node.js 24 LTS** & **pnpm** (atau `npm`)
+- **Node.js 24 LTS** & **npm**
 - **Docker & Docker Compose** (untuk PostgreSQL 16 + 9 DB dan Redis 7)
 
 ### 1. Menjalankan Lingkungan Pengembangan Lokal
@@ -184,16 +185,19 @@ cp .env.example .env
 docker compose -f infra-monolith/docker-compose.yml up -d postgres redis
 
 # 3. Install dependensi & generate 9 Prisma Client (otomatis via postinstall)
-pnpm install
+npm install --legacy-peer-deps
 
 # 4. Sinkronkan seluruh 9 skema Prisma ke PostgreSQL
 node scripts/push-schemas.mjs
 
 # 5. Isi master data baseline (wilayah RI, akun QA, 30 toko, ~480 produk, voucher, artikel)
-pnpm run seed
+npm run seed
 
 # 6. Jalankan server pengembangan (hot-reload)
-pnpm run start:dev
+npm run start:dev
+
+# 7. Verifikasi kualitas kode (type-check, lint, & unit tests)
+npm run typecheck && npm run lint && npm run test:unit
 ```
 
 Verifikasi API aktif:
